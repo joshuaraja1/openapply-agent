@@ -8,11 +8,11 @@ submission or form manifest.
 On create, the store copies the answer, checks its SHA-256 against the
 job-seeker-reviewed record, and puts it in a create-only encrypted
 `CandidateVault` artifact. A DynamoDB transaction then checks the candidate's
-deletion marker, exact run/job and consent version, and the trusted prompt's
+deletion marker, exact run/job and consent version, the current run lease, and the trusted prompt's
 candidate/run/job, form and question fingerprints, state, and expiry. It writes
 only the artifact pointer, digest, and scope to the ledger. A losing concurrent
 create purges its own artifact. It reports an identical active retry only when
-DynamoDB says the four authorization checks passed and the final create-only
+DynamoDB says the five authorization checks passed and the final create-only
 Put alone collided. Revoked consent, a changed run, an expired prompt, or a
 deletion fails closed even if an old matching row exists. A different or revoked
 row is a conflict. The expiry check uses a fresh trusted clock after S3/KMS

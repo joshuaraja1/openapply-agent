@@ -2,7 +2,7 @@ import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
 import { officialJobKey } from "../src/cloud/durable-journal.js";
-import { DynamoQuestionPromptStore } from "../src/hosted/aws-question-prompt-store.js";
+import { canonicalQuestionPromptPayload, questionSnapshotDigest, DynamoQuestionPromptStore } from "../src/hosted/aws-question-prompt-store.js";
 
 const candidateId = "00000000-0000-4000-8000-000000000001";
 const runId = "00000000-0000-4000-8000-000000000002";
@@ -19,28 +19,33 @@ const question = { name: "question_1", id: "question_1", kind: "text",
   required: true, choices: [] };
 const digest = (value: unknown) => createHash("sha256")
   .update(JSON.stringify(value)).digest("hex");
-const formFingerprint = "a".repeat(64);
+const hiddenNames = ["utf8"];
+const formFingerprint = digest({ version: 1, jobKey,
+  embedUrl: "https://job-boards.greenhouse.io/embed/job_app?for=example&token=12345",
+  postUrl: "https://boards.greenhouse.io/example/jobs/12345/apply",
+  hiddenNames, questions: [question] });
 const questionFingerprint = digest({ version: 1, formFingerprint, question });
 const snapshot = { jobKey,
   embedUrl: "https://job-boards.greenhouse.io/embed/job_app?for=example&token=12345",
   postUrl: "https://boards.greenhouse.io/example/jobs/12345/apply",
-  formFingerprint, questions: [{ ...question, fingerprint: questionFingerprint }] };
+  formFingerprint, hiddenNames, questions: [{ ...question, fingerprint: questionFingerprint }] };
 const base = {
   candidateId, runId, subjectId: "user-1", promptId, leaseToken,
   consentVersion: 1, jobKey,
   embedUrl: "https://job-boards.greenhouse.io/embed/job_app?for=example&token=12345",
   postUrl: "https://boards.greenhouse.io/example/jobs/12345/apply",
-  formFingerprint, snapshotSha256: digest(snapshot), snapshot,
+  formFingerprint, snapshotSha256: questionSnapshotDigest(snapshot), snapshot,
   question, questionFingerprint,
   capturedAtEpoch: 1_800_000_000, expiresAtEpoch: 1_800_000_900,
   attestedBy: reviewer,
 };
 function signed(payload: typeof base = base) {
-  return { payload, signatureBase64: sign(null, Buffer.from(JSON.stringify(payload)),
+  return { payload, signatureBase64: sign(null, canonicalQuestionPromptPayload(payload),
     privateKey).toString("base64") };
 }
 function fixture(overrides: { deleted?: boolean; action?: Record<string, unknown>;
-  consent?: Record<string, unknown>; prompt?: Record<string, unknown>; now?: number } = {}) {
+  consent?: Record<string, unknown>; prompt?: Record<string, unknown>;
+  lease?: Record<string, unknown>; now?: number } = {}) {
   const run = { candidateId, runId, subjectId: base.subjectId, jobKey,
     consentVersion: 1, job };
   const action = overrides.action ?? { state: "reviewed", candidateId, runId,
@@ -51,6 +56,8 @@ function fixture(overrides: { deleted?: boolean; action?: Record<string, unknown
       const sk = command.input.Key?.sk;
       if (sk === "DELETED") return { Item: overrides.deleted ? { pk: "deleted" } : undefined };
       if (sk === `RUN#${runId}`) return { Item: run };
+      if (sk === "LEASE") return { Item: overrides.lease ?? { ownerToken: leaseToken, runId,
+        expiresAt: 1_800_000_900 } };
       if (sk === `CONSENT#${runId}`) return { Item: overrides.consent ?? {
         runId, version: 1, state: "granted", scope: "apply-one-job" } };
       if (sk === `QUESTION_PROMPT#${runId}#${promptId}`) return { Item: overrides.prompt };
@@ -106,6 +113,35 @@ describe("trusted question prompt ledger", () => {
   });
 
 
+
+
+  it("uses canonical signing bytes across property order changes", async () => {
+    const attestation = signed();
+    const reordered = Object.fromEntries(Object.entries(attestation.payload).reverse()) as typeof base;
+    reordered.snapshot = Object.fromEntries(Object.entries(base.snapshot).reverse()) as typeof base.snapshot;
+    reordered.question = Object.fromEntries(Object.entries(base.question).reverse()) as typeof base.question;
+    attestation.payload = reordered;
+    const { store, send } = fixture();
+    await store.createSignedPrompt(attestation);
+    expect(send.mock.calls.some(([command]) => command instanceof TransactWriteCommand)).toBe(true);
+  });
+
+  it("recomputes the exact #334 form hash and rejects duplicate question field names", async () => {
+    const hiddenChanged = structuredClone(base);
+    hiddenChanged.snapshot.hiddenNames = ["changed_hidden"];
+    hiddenChanged.snapshotSha256 = questionSnapshotDigest(hiddenChanged.snapshot);
+    const duplicateName = structuredClone(base);
+    const second = { ...question, label: "Other", question: "Other question?" };
+    duplicateName.snapshot.questions.push({ ...second,
+      fingerprint: digest({ version: 1, formFingerprint, question: second }) });
+    duplicateName.snapshotSha256 = questionSnapshotDigest(duplicateName.snapshot);
+    for (const payload of [hiddenChanged, duplicateName]) {
+      const { store, send } = fixture();
+      await expect(store.createSignedPrompt(signed(payload))).rejects.toThrow();
+      expect(send.mock.calls.some(([command]) => command instanceof TransactWriteCommand)).toBe(false);
+    }
+  });
+
   it("reads only a matching current prompt and suppresses stale or deleted rows", async () => {
     const prompt = { pk: `CANDIDATE#${candidateId}`,
       sk: `QUESTION_PROMPT#${runId}#${promptId}`,
@@ -124,6 +160,8 @@ describe("trusted question prompt ledger", () => {
       { prompt, consent: { runId, version: 1, state: "revoked", scope: "apply-one-job" } },
       { prompt: { ...prompt, questionText: "" } },
       { prompt, now: base.expiresAtEpoch },
+      { prompt, lease: { ownerToken: promptId, runId, expiresAt: base.expiresAtEpoch } },
+      { prompt, lease: { ownerToken: leaseToken, runId, expiresAt: base.capturedAtEpoch } },
     ]) {
       const { store } = fixture(options);
       expect(await store.loadTrustedPrompt(candidateId, runId, promptId)).toBeUndefined();

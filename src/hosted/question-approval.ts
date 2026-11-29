@@ -26,6 +26,7 @@ export interface TrustedQuestionPrompt {
   capturedAtEpoch: number;
   expiresAtEpoch: number;
   consentVersion: number;
+  leaseToken: string;
   state: "needs_human";
 }
 
@@ -38,6 +39,7 @@ export interface StoredQuestionApproval {
   questionFingerprint: string;
   answerSha256: string;
   consentVersion: number;
+  leaseToken: string;
   useScope: "this-run-only";
   version: 1;
   createdAtEpoch: number;
@@ -69,7 +71,8 @@ export async function approveExactQuestion(candidateId: string, subjectId: strin
     || prompt.runId !== input.runId || prompt.promptId !== input.promptId
     || prompt.state !== "needs_human" || prompt.formFingerprint !== input.formFingerprint
     || prompt.questionFingerprint !== input.questionFingerprint
-    || !prompt.questionText.trim() || !Number.isSafeInteger(prompt.consentVersion)
+    || !prompt.questionText.trim() || !uuid.safeParse(prompt.leaseToken).success
+    || !Number.isSafeInteger(prompt.consentVersion)
     || prompt.consentVersion < 1 || !Number.isSafeInteger(prompt.capturedAtEpoch)
     || !Number.isSafeInteger(prompt.expiresAtEpoch) || !Number.isSafeInteger(nowEpoch)
     || nowEpoch < prompt.capturedAtEpoch || nowEpoch >= prompt.expiresAtEpoch
@@ -84,7 +87,7 @@ export async function approveExactQuestion(candidateId: string, subjectId: strin
       jobKey: officialJobKey(prompt.job), formFingerprint: input.formFingerprint,
       questionFingerprint: input.questionFingerprint,
       answerSha256: createHash("sha256").update(answer).digest("hex"),
-      consentVersion: prompt.consentVersion, useScope: "this-run-only", version: 1,
+      consentVersion: prompt.consentVersion, leaseToken: prompt.leaseToken, useScope: "this-run-only", version: 1,
       createdAtEpoch: nowEpoch,
     };
     const outcome = await ports.createApproval(record, answer);
