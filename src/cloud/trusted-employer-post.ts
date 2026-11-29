@@ -102,48 +102,56 @@ export async function captureTrustedGreenhousePost(request: InterceptedEmployerP
       || /[\r\n\0]/.test(request.cookie)))) {
     throw new Error("Employer POST payload is unavailable");
   }
-  const binding = await ports.loadAuthorizedBinding(candidateId, runId, leaseToken);
-  if (!binding || binding.candidateId !== candidateId || binding.runId !== runId
-    || binding.leaseToken !== leaseToken
-    || binding.job.provider.toLowerCase() !== "greenhouse"
-    || !uuid.safeParse(binding.receiptArtifactId).success
-    || trustedGreenhouseUrl(binding.postUrl) !== trustedGreenhouseUrl(request.url)) {
-    throw new Error("Employer POST is not bound to an authorized run");
-  }
-  const manifest = await ports.loadApprovedFormManifest(binding);
-  if (!manifest || !await matchesApprovedEmployerForm(request, binding, manifest)) {
-    throw new Error("Employer POST does not match approved form data");
-  }
-  if (!await ports.claimOneSend(binding)) return "needs_reconciliation";
-
-  // A claim is never released. Every error or timeout after this point is
-  // ambiguous and requires reconciliation rather than a second employer POST.
+  // The intercepted request is browser-owned and mutable. Capture its bytes
+  // and headers before the first await; compare and send this same snapshot.
   const formBytes = Buffer.from(request.body);
+  const intercepted: InterceptedEmployerPost = { candidateId, runId, leaseToken,
+    url: request.url, contentType: request.contentType,
+    ...(request.cookie === undefined ? {} : { cookie: request.cookie }),
+    body: formBytes };
   try {
-    const response = await ports.sendOnce(binding.postUrl, formBytes,
-      request.contentType, request.cookie);
-    if (!Number.isInteger(response.status) || response.status < 200 || response.status >= 300
-      || response.url !== binding.postUrl || response.body.byteLength > MAX_RESPONSE_BYTES) {
-      return "needs_reconciliation";
+    const binding = await ports.loadAuthorizedBinding(candidateId, runId, leaseToken);
+    if (!binding || binding.candidateId !== candidateId || binding.runId !== runId
+      || binding.leaseToken !== leaseToken
+      || binding.job.provider.toLowerCase() !== "greenhouse"
+      || !uuid.safeParse(binding.receiptArtifactId).success
+      || trustedGreenhouseUrl(binding.postUrl) !== trustedGreenhouseUrl(intercepted.url)) {
+      throw new Error("Employer POST is not bound to an authorized run");
     }
-    const confirmation = await ports.parseExactConfirmation(response, binding.job);
-    if (!confirmation || officialJobKey(confirmation.job) !== officialJobKey(binding.job)
-      || !confirmation.confirmation.trim() || confirmation.confirmation.length > 2_000) {
-      return "needs_reconciliation";
+    const manifest = await ports.loadApprovedFormManifest(binding);
+    if (!manifest || !await matchesApprovedEmployerForm(intercepted, binding, manifest)) {
+      throw new Error("Employer POST does not match approved form data");
     }
-    const plaintext = Buffer.from(JSON.stringify({ version: 1, job: binding.job,
-      url: binding.postUrl, confirmation: confirmation.confirmation.trim() }));
+    if (!await ports.claimOneSend(binding)) return "needs_reconciliation";
+
+    // A claim is never released. Every error or timeout after this point is
+    // ambiguous and requires reconciliation rather than a second employer POST.
     try {
-      const sha256 = createHash("sha256").update(plaintext).digest("hex");
-      await ports.writeReceiptCreateOnly(binding, plaintext);
-      await ports.attestCreateOnly(binding, sha256, response.status);
-      await ports.triggerVerifier(candidateId, runId);
-      return "captured";
-    } finally {
-      plaintext.fill(0);
+      const response = await ports.sendOnce(binding.postUrl, formBytes,
+        intercepted.contentType, intercepted.cookie);
+      if (!Number.isInteger(response.status) || response.status < 200 || response.status >= 300
+        || response.url !== binding.postUrl || response.body.byteLength > MAX_RESPONSE_BYTES) {
+        return "needs_reconciliation";
+      }
+      const confirmation = await ports.parseExactConfirmation(response, binding.job);
+      if (!confirmation || officialJobKey(confirmation.job) !== officialJobKey(binding.job)
+        || !confirmation.confirmation.trim() || confirmation.confirmation.length > 2_000) {
+        return "needs_reconciliation";
+      }
+      const plaintext = Buffer.from(JSON.stringify({ version: 1, job: binding.job,
+        url: binding.postUrl, confirmation: confirmation.confirmation.trim() }));
+      try {
+        const sha256 = createHash("sha256").update(plaintext).digest("hex");
+        await ports.writeReceiptCreateOnly(binding, plaintext);
+        await ports.attestCreateOnly(binding, sha256, response.status);
+        await ports.triggerVerifier(candidateId, runId);
+        return "captured";
+      } finally {
+        plaintext.fill(0);
+      }
+    } catch {
+      return "needs_reconciliation";
     }
-  } catch {
-    return "needs_reconciliation";
   } finally {
     formBytes.fill(0);
   }
