@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { canonicalizeApprovedEmployerForm } from "../src/cloud/canonical-approved-form.js";
+import { matchesApprovedEmployerForm } from "../src/cloud/approved-employer-form.js";
 import { officialJobKey } from "../src/cloud/durable-journal.js";
 import type { TrustedPostBinding } from "../src/cloud/trusted-employer-post.js";
 
@@ -34,6 +35,8 @@ describe("canonical approved form serializer", () => {
     expect(result?.cookie).toBe("session=known");
     expect(new TextDecoder().decode(result?.body)).toBe(
       "authenticity_token=abc%2B123&first_name=Taylor+Smith");
+    expect(await matchesApprovedEmployerForm({ ...request, cookie: result!.cookie!,
+      contentType: result!.contentType, body: result!.body }, binding, manifest)).toBe(true);
     result?.body.fill(0);
   });
 
@@ -59,6 +62,8 @@ describe("canonical approved form serializer", () => {
     expect(sentFile).toBeInstanceOf(File);
     expect(createHash("sha256").update(new Uint8Array(await (sentFile as File).arrayBuffer()))
       .digest("hex")).toBe(approved.files[0]!.sha256);
+    expect(await matchesApprovedEmployerForm({ ...request,
+      contentType: result!.contentType, body: result!.body }, binding, approved)).toBe(true);
     result?.body.fill(0);
   });
 
