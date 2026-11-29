@@ -144,7 +144,10 @@ export function assertDedicatedOwnerDnsBoundary(snapshot) {
       && rule.FirewallDomainListId === listId
       && rule.Action === "BLOCK" && rule.BlockResponse === "NODATA"
       && rule.Priority === 100), "DNS Firewall rules changed");
-  assert(Array.isArray(domains) && domains.length === 1 && domains[0] === "*",
+  // Resolver returns the root wildcard as `*.` and FQDNs with a final dot.
+  // Accept only that DNS presentation normalization; never broaden a pattern.
+  assert(Array.isArray(domains) && domains.length === 1
+    && (domains[0] === "*" || domains[0] === "*."),
     "DNS Firewall wildcard changed");
   const expectedDomains = [
     `api.ecr.${snapshot.region}.amazonaws.com`,
@@ -152,8 +155,12 @@ export function assertDedicatedOwnerDnsBoundary(snapshot) {
     `logs.${snapshot.region}.amazonaws.com`,
     `prod-${snapshot.region}-starport-layer-bucket.s3.${snapshot.region}.amazonaws.com`,
   ];
+  const canonicalDomain = domain => typeof domain === "string"
+    && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\.?$/i.test(domain)
+    ? `${domain.replace(/\.$/, "").toLowerCase()}.` : null;
   assert(Array.isArray(allowed) && allowed.length === expectedDomains.length
-    && expectedDomains.every(domain => allowed.includes(domain)),
+    && new Set(allowed.map(canonicalDomain)).size === expectedDomains.length
+    && expectedDomains.every(domain => allowed.map(canonicalDomain).includes(`${domain}.`)),
   "private service DNS allowlist changed");
   return { vpcId, subnetId, groupId, associationId };
 }
