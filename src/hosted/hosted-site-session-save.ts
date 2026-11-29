@@ -23,6 +23,8 @@ export async function saveHostedSiteSession(candidateId: string, handoffId: stri
     assertCandidateActive(candidateId: string): Promise<void>;
     capture(candidateId: string, handoffId: string,
       siteHost: string, expectedTaskArn: string): Promise<TrustedSiteBrowserCapture>;
+    /** Must return only after this exact sign-in owner is ECS STOPPED. */
+    stopOwner(candidateId: string, ownerTaskArn: string): Promise<void>;
   }, clock: () => Date = () => new Date()): Promise<{ artifactId: string; expiresAt: string }> {
   const siteHost = canonicalSiteHost(siteHostInput);
   const now = clock();
@@ -83,6 +85,9 @@ export async function saveHostedSiteSession(candidateId: string, handoffId: stri
         throw new Error("Site session activation requires reconciliation", { cause: activationError });
       }
     }
+    // Keep the saving intent on the due index until the sign-in browser is
+    // confirmed stopped. An ambiguous stop is reconciled by a later sweep.
+    await ports.stopOwner(candidateId, intent.ownerTaskArn);
     await ports.intents.markSaved(candidateId, handoffId, artifactId, siteHost,
       (prior?.revision ?? 0) + 1, activationEpoch);
     return { artifactId, expiresAt };

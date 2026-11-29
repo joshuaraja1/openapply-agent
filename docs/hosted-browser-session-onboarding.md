@@ -97,7 +97,8 @@ itself checks both the exact saving intent and the permanent
 job seeker deletion marker in one DynamoDB transaction; final save marking
 checks the marker and exact active site revision in its own transaction.
 Neither write runs without the deletion ledger
-table. Recovery still needs a scheduled Lambda,
+table. The ordinary successful save also requires confirmed owner-task stop
+before clearing its due index entry. Recovery still needs a scheduled Lambda,
 task-stop adapter, staging crash drill, and full account-deletion cleanup of
 site-session registry rows. Both the page and
 Cloudflare proxy switches remain off until these gates and provider login
