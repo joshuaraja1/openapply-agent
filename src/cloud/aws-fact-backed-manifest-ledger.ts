@@ -16,6 +16,8 @@ import { ManifestVersionRejectedError, type ExactQuestionAnswer,
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const hex = z.string().regex(/^[a-f0-9]{64}$/);
+const fieldName = z.string().regex(/^[A-Za-z][A-Za-z0-9_\[\].-]{0,127}$/);
+const safeFilename = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/);
 const jobKeySchema = z.string().regex(/^JOB#[a-f0-9]{64}$/);
 const jobSchema = z.object({ provider: z.literal("greenhouse"),
   employerId: z.string().min(1), requisitionId: z.string().regex(/^\d{1,20}$/) });
@@ -53,7 +55,10 @@ const recordSchema = z.object({ version: z.literal(1), artifactId: uuid,
   approvedQuestions: z.array(z.object({ promptId: uuid, sourceRunId: uuid,
     sourceLeaseToken: uuid, sourceConsentVersion: z.number().int().positive(),
     questionFingerprint: hex, answerSha256: hex,
-    reviewedLeadFingerprint: hex })).max(35) });
+    reviewedLeadFingerprint: hex })).max(35),
+  providerMaterials: z.object({ attestationId: uuid, sha256: hex,
+    fileArtifactId: uuid.optional(), capturedAtEpoch: z.number().int().nonnegative(),
+    expiresAtEpoch: z.number().int().positive() }).optional() });
 const conditional = (error: unknown) => {
   const value = error as { name?: string; CancellationReasons?: { Code?: string }[] } | null;
   if (value?.name === "ConditionalCheckFailedException") return true;
@@ -390,14 +395,25 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
       const manifest = z.object({ candidateId: uuid, runId: uuid,
         leaseToken: uuid, jobKey: jobKeySchema, leadId: uuid,
         consentVersion: z.number().int().positive(), postUrl: z.url(),
-        answers: z.array(z.object({ name: z.string(), value: z.string() })).min(1).max(100),
-        providerTokens: z.array(z.never()).max(0), files: z.array(z.never()).max(0),
+        answers: z.array(z.object({ name: fieldName, value: z.string().max(16_384) })).min(1).max(100),
+        providerTokens: z.array(z.object({ name: fieldName,
+          value: z.string().min(1).max(4096).refine(value =>
+            !/[\u0000-\u001f\u007f]/.test(value)) })).max(20),
+        files: z.array(z.object({ name: fieldName, filename: safeFilename,
+          contentType: z.literal("application/pdf"), sha256: hex })).max(1),
         cookie: z.never().optional() }).strict().parse(JSON.parse(manifestBytes.toString("utf8")));
       if (manifest.candidateId !== record.candidateId || manifest.runId !== record.runId
         || manifest.leaseToken !== record.leaseToken || manifest.jobKey !== record.jobKey
         || manifest.leadId !== record.leadId || manifest.consentVersion !== record.consentVersion
         || manifest.postUrl !== record.postUrl
-        || new Set(manifest.answers.map(answer => answer.name)).size !== manifest.answers.length) {
+        || new Set([...manifest.answers, ...manifest.providerTokens, ...manifest.files]
+          .map(item => item.name)).size !== manifest.answers.length
+          + manifest.providerTokens.length + manifest.files.length
+        || (record.providerMaterials
+          ? createHash("sha256").update(JSON.stringify({ providerTokens: manifest.providerTokens,
+            files: manifest.files })).digest("hex") !== record.providerMaterials.sha256
+            || Boolean(record.providerMaterials.fileArtifactId) !== (manifest.files.length === 1)
+          : manifest.providerTokens.length > 0 || manifest.files.length > 0)) {
         throw new ManifestVersionRejectedError("Encrypted manifest binding changed");
       }
     } finally { manifestBytes.fill(0); }
@@ -413,6 +429,13 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
       throw new ManifestVersionRejectedError("Current run changed before manifest commit");
     }
     const now = this.nowEpoch();
+    if (record.providerMaterials
+      && (record.providerMaterials.capturedAtEpoch > now
+        || record.providerMaterials.expiresAtEpoch <= now
+        || record.providerMaterials.expiresAtEpoch
+          - record.providerMaterials.capturedAtEpoch > 600)) {
+      throw new ManifestVersionRejectedError("Provider material attestation expired");
+    }
     const pk = `CANDIDATE#${record.candidateId}`;
     const [action, permit, lead] = await Promise.all([
       this.read(pk, `REVIEWED_FORM_ACTION#${record.runId}`),
@@ -504,6 +527,20 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
       { ":intent": "submit_intent", ":run": record.runId,
         ":owner": record.leaseToken, ":version": record.consentVersion,
         ":receipt": record.receiptArtifactId }, { "#state": "state" });
+    if (record.providerMaterials) {
+      const materials = record.providerMaterials;
+      check(`PROVIDER_INPUTS#${record.runId}#${materials.attestationId}`,
+        "candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND leaseToken=:owner AND consentVersion=:version AND postUrl=:url AND formFingerprint=:form AND materialsSha256=:digest AND capturedAtEpoch=:captured AND expiresAtEpoch=:expiry AND expiresAtEpoch>:now AND #state=:attested"
+          + (materials.fileArtifactId ? " AND fileArtifactId=:file" : " AND attribute_not_exists(fileArtifactId)"),
+        { ":candidate": record.candidateId, ":run": record.runId,
+          ":job": record.jobKey, ":lead": record.leadId,
+          ":owner": record.leaseToken, ":version": record.consentVersion,
+          ":url": record.postUrl, ":form": record.formFingerprint,
+          ":digest": materials.sha256, ":captured": materials.capturedAtEpoch,
+          ":expiry": materials.expiresAtEpoch, ":now": now, ":attested": "attested",
+          ...(materials.fileArtifactId ? { ":file": materials.fileArtifactId } : {}) },
+        { "#state": "state" });
+    }
     if (current.reviewedFromRunId) {
       const source = await this.loadReviewedApprovalSource(record.candidateId,
         current.reviewedFromRunId, record.runId);

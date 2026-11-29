@@ -32,7 +32,13 @@ function question(name: string, label: string, required = true) {
     multiple: false, accept: null, group: null, label, question: label,
     required, choices: [] };
 }
-function snapshot(questions = [question("email", "Email")], hiddenNames: string[] = []) {
+function fileQuestion(name = "resume", required = true) {
+  return { name, id: name, kind: "file" as const, inputType: "file",
+    multiple: false, accept: "application/pdf", group: null, label: "Resume",
+    question: "Resume", required, choices: [] };
+}
+function snapshot(questions: Array<ReturnType<typeof question> | ReturnType<typeof fileQuestion>>
+  = [question("email", "Email")], hiddenNames: string[] = []) {
   const formFingerprint = digest({ version: 1, jobKey, embedUrl, postUrl, hiddenNames, questions });
   return { jobKey, embedUrl, postUrl, hiddenNames, formFingerprint,
     questions: questions.map(item => ({ ...item,
@@ -101,6 +107,65 @@ describe("fact-backed form manifest issuer", () => {
       reviewedLeadFingerprint }]);
   });
 
+  it("includes only attested hidden values and the exact verified job PDF metadata", async () => {
+    const form = snapshot([question("email", "Email"), fileQuestion()],
+      ["authenticity_token"]);
+    const { ports, put } = fixture(form);
+    const fileBytes = Buffer.from("%PDF-1.4\nreviewed job-specific resume\n");
+    const materials = { attestationId: "00000000-0000-4000-8000-000000000012",
+      candidateId, runId, jobKey, leadId: run.leadId, leaseToken,
+      consentVersion: 1, postUrl, formFingerprint: form.formFingerprint,
+      capturedAtEpoch: Math.floor(Date.now() / 1000) - 1,
+      expiresAtEpoch: Math.floor(Date.now() / 1000) + 300,
+      hiddenValues: [{ name: "authenticity_token", value: "provider-token-123" }],
+      files: [{ name: "resume", artifactId: "00000000-0000-4000-8000-000000000013",
+        filename: "resume.pdf", contentType: "application/pdf" as const,
+        sha256: createHash("sha256").update(fileBytes).digest("hex"),
+        sizeBytes: fileBytes.byteLength }] };
+    ports.loadVerifiedProviderMaterials = vi.fn(async () => materials);
+    let saved: Buffer | undefined;
+    put.mockImplementationOnce(async (_candidate, _run, _artifact, bytes) => {
+      saved = Buffer.from(bytes);
+    });
+    const record = await issueFactBackedFormManifest(candidateId, runId, ports);
+    const manifest = JSON.parse(saved!.toString("utf8"));
+    expect(manifest.providerTokens).toEqual(materials.hiddenValues);
+    expect(manifest.files).toEqual([{ name: "resume", filename: "resume.pdf",
+      contentType: "application/pdf", sha256: materials.files[0]!.sha256 }]);
+    expect(record.providerMaterials?.attestationId).toBe(materials.attestationId);
+    expect(record.providerMaterials?.fileArtifactId).toBe(materials.files[0]!.artifactId);
+    expect(record.providerMaterials?.sha256).toBe(digest({
+      providerTokens: manifest.providerTokens, files: manifest.files }));
+  });
+
+  it("fails closed for missing or mismatched provider provenance", async () => {
+    const form = snapshot([question("email", "Email"), fileQuestion()],
+      ["authenticity_token"]);
+    const { ports, put } = fixture(form);
+    await expect(issueFactBackedFormManifest(candidateId, runId, ports))
+      .rejects.toThrow("Verified provider materials unavailable");
+    const common = { attestationId: "00000000-0000-4000-8000-000000000012",
+      candidateId, runId, jobKey, leadId: run.leadId, leaseToken,
+      consentVersion: 1, postUrl, formFingerprint: form.formFingerprint,
+      capturedAtEpoch: Math.floor(Date.now() / 1000) - 1,
+      expiresAtEpoch: Math.floor(Date.now() / 1000) + 300,
+      hiddenValues: [{ name: "authenticity_token", value: "provider-token-123" }],
+      files: [{ name: "resume", artifactId: "00000000-0000-4000-8000-000000000013",
+        filename: "resume.pdf", contentType: "application/pdf" as const,
+        sha256: "a".repeat(64), sizeBytes: 100 }] };
+    for (const changed of [
+      { ...common, jobKey: "JOB#" + "0".repeat(64) },
+      { ...common, hiddenValues: [{ name: "authenticity_token", value: "bad\nvalue" }] },
+      { ...common, hiddenValues: [{ name: "unreviewed", value: "provider-token-123" }] },
+      { ...common, expiresAtEpoch: Math.floor(Date.now() / 1000) - 1 },
+    ]) {
+      ports.loadVerifiedProviderMaterials = vi.fn(async () => changed);
+      await expect(issueFactBackedFormManifest(candidateId, runId, ports))
+        .rejects.toThrow("Verified provider materials unavailable");
+    }
+    expect(put).not.toHaveBeenCalled();
+  });
+
   it("uses an old exact approval only through both reviewed retry pointers", async () => {
     const oldRunId = "00000000-0000-4000-8000-000000000007";
     const oldLeaseToken = "00000000-0000-4000-8000-000000000008";
@@ -149,7 +214,7 @@ describe("fact-backed form manifest issuer", () => {
     await expect(issueFactBackedFormManifest(candidateId, runId, bad.ports)).rejects.toThrow();
     const hidden = fixture(snapshot([question("email", "Email")], ["authenticity_token"]));
     await expect(issueFactBackedFormManifest(candidateId, runId, hidden.ports))
-      .rejects.toThrow("Complete attested employer form unavailable");
+      .rejects.toThrow("Verified provider materials unavailable");
     const changedForm = snapshot([question("email", "Email")]);
     changedForm.questions[0]!.fingerprint = "0".repeat(64);
     await expect(issueFactBackedFormManifest(candidateId, runId, fixture(changedForm).ports))
