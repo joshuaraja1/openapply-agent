@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { chromium, type Frame } from "playwright";
-import { snapshotGreenhouseQuestions } from "../src/browser/greenhouse-question-snapshot.js";
+import { greenhouseFormFingerprint, snapshotGreenhouseQuestions }
+  from "../src/browser/greenhouse-question-snapshot.js";
 
 const embedUrl = "https://job-boards.greenhouse.io/embed/job_app?for=acme&token=12345";
 const postUrl = "https://job-boards.greenhouse.io/acme/jobs/12345/apply";
@@ -71,6 +72,8 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
         expect(first.questions.map(item => item.name)).toEqual([
           "first_name", "work_auth", "location", "resume",
         ]);
+        expect(first.hiddenNames).toEqual(["authenticity_token"]);
+        expect(greenhouseFormFingerprint(first)).toBe(first.formFingerprint);
         expect(first.questions[1]).toMatchObject({ kind: "radio", required: true,
           question: "Are you authorized to work?", choices: [
             { id: "auth_yes", label: "Yes", value: "yes" },
@@ -80,6 +83,32 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
         expect(JSON.stringify(first)).not.toContain("secret-token");
         expect(first.formFingerprint).toMatch(/^[a-f0-9]{64}$/);
         expect(first.questions.every(item => /^[a-f0-9]{64}$/.test(item.fingerprint))).toBe(true);
+      } finally { await f.close(); }
+    }, 30_000);
+
+    it("binds hidden field names while excluding their values", async () => {
+      const f = await fixture(form());
+      try {
+        const first = await snapshotGreenhouseQuestions(f.frame, { job, embedUrl, postUrl });
+        await f.page.locator('input[name="authenticity_token"]').evaluate(element => {
+          (element as HTMLInputElement).value = "rotated-secret";
+        });
+        const rotated = await snapshotGreenhouseQuestions(f.frame, { job, embedUrl, postUrl });
+        expect(rotated.formFingerprint).toBe(first.formFingerprint);
+        await f.page.locator("form").evaluate(element => {
+          const hidden = document.createElement("input");
+          hidden.type = "hidden";
+          hidden.name = "csrf_nonce";
+          hidden.value = "do-not-capture";
+          element.appendChild(hidden);
+        });
+        const added = await snapshotGreenhouseQuestions(f.frame, { job, embedUrl, postUrl });
+        expect(added.hiddenNames).toEqual(["authenticity_token", "csrf_nonce"]);
+        expect(added.formFingerprint).not.toBe(first.formFingerprint);
+        expect(greenhouseFormFingerprint(added)).toBe(added.formFingerprint);
+        expect(JSON.stringify(added)).not.toContain("do-not-capture");
+        expect(greenhouseFormFingerprint({ ...added, hiddenNames: ["other"] }))
+          .not.toBe(added.formFingerprint);
       } finally { await f.close(); }
     }, 30_000);
 
