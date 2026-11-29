@@ -59,11 +59,16 @@ It must still pass a deployed latency, reconnection, and isolation drill.
    browser WebSocket APIs cannot set a custom `Authorization` header. On the
    upgrade, the Cloudflare Worker checks the exact `Origin`, atomically
    redeems the ticket with the account service, strips the cookie, and sends
-   the gateway a short-lived, signed internal assertion. The gateway verifies
-   that assertion, its audience, subject, task and site, and the current
-   handoff/deletion state. A direct ALB request cannot mint the assertion.
-   Do not put the ticket or assertion in a URL, referrer, analytics event, or
-   access log.
+   the gateway a signed internal assertion for this one upgrade. It binds a
+   unique assertion ID, a fresh upgrade nonce, method, canonical stream path,
+   checked `Origin`, candidate, handoff, site, and task ARN, with an expiry of
+   at most 15 seconds. The gateway verifies the assertion signature, audience,
+   all bound request fields, and current handoff/deletion state, then atomically
+   consumes its assertion ID before opening the task connection. A second
+   upgrade with the same assertion fails even if the first socket closes; a
+   reconnect requires a fresh ticket and assertion. A direct ALB request
+   cannot mint the assertion. Do not put the ticket, assertion, or nonce in a
+   URL, referrer, analytics event, or access log.
 5. The gateway resolves the verified task's private ENI and forwards only
    bounded visual frames and bounded pointer, keyboard, and scroll messages.
    The task owns Playwright and exposes a purpose-built interaction protocol;
@@ -84,10 +89,18 @@ It must still pass a deployed latency, reconnection, and isolation drill.
    proof. The save transaction checks the deletion marker and exact intent,
    writes only host-scoped browser state to the candidate KMS vault, and
    retains a recovery pointer until ECS confirms the sign-in task `STOPPED`.
-8. Disconnect, expiry, account deletion, timeout, or loss of authorization
-   closes the socket, requests task stop, waits for exact `STOPPED`, revokes
-   the registry row, and purges all encrypted object versions. Any ambiguous
-   stop or write remains due for reconciliation and blocks deletion completion.
+   After that stop, the consented vault state remains available to later
+   authorized runs for this job seeker and site, subject to its retention
+   deadline; the ephemeral task profile and capture buffer are removed.
+8. A socket disconnect, handoff timeout, or loss of live authorization closes
+   the stream and requests task stop. The reconciler waits for exact ECS
+   `STOPPED`, revokes the handoff registry row, and removes transient task
+   state. **It does not delete a previously saved, consented site session.**
+   An explicit **Disconnect site** action, account deletion, or the saved
+   session's retention expiry fences new uses, waits for every exact task and
+   in-flight writer to stop, then purges all encrypted object versions and
+   session registry rows. Any ambiguous stop or write remains due for
+   reconciliation and blocks deletion completion.
 
 BrowserOS Neo remains a local browser used by the local workflow. Its
 password manager, cookies, cache, downloads, and user-data directory are not
@@ -104,6 +117,11 @@ import of employer receipts or an authorized provider export.
 - The ticket is single-use and short-lived; a reconnect requires a fresh
   ticket tied to the same still-running task and intent. A changed task ARN,
   deletion marker, expired intent, or revoked entitlement denies reconnect.
+- The gateway's assertion redemption is a separate one-use boundary from the
+  public ticket redemption. Its conditional consume must be shared across
+  gateway replicas and survive a restart; a process-local cache is insufficient.
+  The accepted assertion is bound to the one upgrade and cannot authorize a
+  second socket, a different path, origin, task, or candidate.
 - A sign-in task has an absolute lifetime, an idle timeout, and a maximum
   frame rate and message size. Ping/data frames must stay within the
   configured ALB idle timeout; its default is 60 seconds and is adjustable
@@ -133,15 +151,20 @@ this handoff. Neither is a runtime dependency.
    exact task identity checks. Pin immutable images and gateway/Lambda ZIPs.
 2. Provision the gateway/ALB and private task security group with switches
    off. Verify a direct ALB request, foreign candidate ticket, replayed
-   ticket, wrong task, expired intent, and cross-site redirect all fail.
+   ticket, replayed gateway assertion (including simultaneous upgrades on two
+   gateway replicas), changed upgrade nonce/path/origin, wrong task, expired
+   intent, and cross-site redirect all fail.
 3. Run a synthetic two-job-seeker test: duplicate starts, lost `RunTask`
    response, reconnect, gateway restart, task crash, deletion during login,
    and a slow save. Prove no other job seeker's screen or cookies are visible,
-   no orphan task survives, and no state is purged while a writer may still
-   commit.
+   no orphan task survives, no state is purged while a writer may still
+   commit, ordinary socket closure preserves a consented saved site session,
+   and explicit **Disconnect site** purges it only after exact task stop.
 4. With explicit consent, sign in to one supported real site, perform MFA
-   manually, save, restart the browser task, reuse only that site's encrypted
-   state, then disconnect and confirm S3 versions and registry rows are gone.
+   manually, save, restart the browser task, and reuse only that site's
+   encrypted state. Close the socket and verify the saved state remains;
+   then invoke **Disconnect site** and confirm S3 versions and session
+   registry rows are gone.
    Audit logs and traces for secret values and verify exact ECS `STOPPED`.
 5. Independently review the deployed identity, origin, network, capture,
    deletion, and replay boundaries before beta. Keep employer Submit off
