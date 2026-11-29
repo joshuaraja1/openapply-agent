@@ -1,7 +1,8 @@
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { GetCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
 import { DynamoFactBackedManifestLedger } from "../src/cloud/aws-fact-backed-manifest-ledger.js";
+import { CandidateVault, questionApprovalObjectKey } from "../src/cloud/candidate-vault.js";
 import { officialJobKey } from "../src/cloud/durable-journal.js";
 import { officialLeadReviewFingerprint } from "../src/cloud/real-submission-permit.js";
 import type { ManifestVersionRecord } from "../src/cloud/fact-backed-form-manifest.js";
@@ -19,6 +20,7 @@ const leadId = "00000000-0000-4000-8000-000000000008";
 const promptId = "00000000-0000-4000-8000-000000000009";
 const artifactId = "00000000-0000-4000-8000-000000000010";
 const answerArtifactId = "00000000-0000-4000-8000-000000000011";
+const receiptArtifactId = "00000000-0000-4000-8000-000000000012";
 const job = { provider: "greenhouse" as const, employerId: "example", requisitionId: "12345" };
 const jobKey = officialJobKey(job);
 const postUrl = "https://boards.greenhouse.io/example/jobs/12345/apply";
@@ -88,8 +90,8 @@ function fixture(overrides: { source?: Record<string, unknown>;
     if (command instanceof QueryCommand) return { Items: [rows.get(`QUESTION_APPROVAL#${sourceRunId}#${promptId}`)] };
     return {};
   });
-  const vault = { read: vi.fn(async (_candidateId: string, artifact: string) =>
-      Buffer.from(artifact === profileArtifactId ? "reviewed profile" : "Yes")),
+  const vault = { read: vi.fn(async () => Buffer.from("reviewed profile")),
+    readQuestionApproval: vi.fn(async () => Buffer.from("Yes")),
     putApprovedForm: vi.fn(async () => {}),
     readApprovedFormVerified: vi.fn(async () => Buffer.from(JSON.stringify({
       candidateId, runId: retryRunId, leaseToken, jobKey, leadId,
@@ -123,7 +125,7 @@ describe("trusted manifest ledger", () => {
     expect(await ledger.loadExactAnswer(candidateId, sourceRunId,
       questionFingerprint)).toMatchObject({ runId: sourceRunId,
       leaseToken: sourceLeaseToken, answer: "Yes", answerSha256 });
-    vault.read.mockResolvedValueOnce(Buffer.from("No"));
+    vault.readQuestionApproval.mockResolvedValueOnce(Buffer.from("No"));
     expect(await ledger.loadExactAnswer(candidateId, sourceRunId,
       questionFingerprint)).toBeNull();
     const revoked = fixture({ approval: { ...approval, state: "revoked" } });
@@ -136,10 +138,54 @@ describe("trusted manifest ledger", () => {
       questionFingerprint)).toBeNull();
   });
 
+  it("reads the purpose-bound encrypted approval from its real vault path", async () => {
+    const wrappedKeys = new Map<string, { key: Buffer; context: string }>();
+    const objects = new Map<string, Buffer>();
+    const vault = new CandidateVault({
+      async generate(context) {
+        const key = randomBytes(32); const wrapped = randomBytes(32);
+        wrappedKeys.set(wrapped.toString("hex"), { key: Buffer.from(key),
+          context: JSON.stringify(context) });
+        return { plaintext: key, wrapped };
+      },
+      async unwrap(wrapped, context) {
+        const item = wrappedKeys.get(Buffer.from(wrapped).toString("hex"));
+        if (!item || item.context !== JSON.stringify(context)) throw new Error("KMS context mismatch");
+        return Buffer.from(item.key);
+      },
+    }, {
+      async putCreateOnly(key, body) {
+        if (objects.has(key)) throw new Error("Object exists");
+        objects.set(key, Buffer.from(body));
+      },
+      async get(key) {
+        const item = objects.get(key);
+        if (!item) throw new Error("Object missing");
+        return Buffer.from(item);
+      },
+      async purgeVersions(prefix, exactKey) {
+        for (const key of objects.keys()) {
+          if (exactKey ? key === prefix : key.startsWith(prefix)) objects.delete(key);
+        }
+      },
+    });
+    const answer = Buffer.from("Yes");
+    await vault.putQuestionApproval(candidateId, answerArtifactId, answer);
+    expect(objects.has(questionApprovalObjectKey(candidateId, answerArtifactId))).toBe(true);
+    await expect(vault.read(candidateId, answerArtifactId)).rejects.toThrow();
+    const { send } = fixture();
+    const reader = new DynamoFactBackedManifestLedger({ send } as never,
+      "openapply-staging-run-ledger", "openapply-staging-entitlements", vault,
+      new Map([[attester, publicKey.export({ type: "spki", format: "pem" }).toString()]]),
+      () => now);
+    expect(await reader.loadExactAnswer(candidateId, sourceRunId,
+      questionFingerprint)).toMatchObject({ answer: "Yes", answerSha256 });
+  });
+
   it("transactionally checks retry links, prompt, approval, permit, and entitlement revision", async () => {
     const { ledger, send } = fixture();
     vi.spyOn(ledger, "loadCurrentRun").mockResolvedValue({ ...retryRun,
-      leaseToken, postUrl });
+      leaseToken, postUrl, receiptArtifactId });
     vi.spyOn(ledger, "loadExactAnswer").mockResolvedValue({ promptId,
       candidateId, runId: sourceRunId, jobKey, leadId,
       reviewedLeadFingerprint: leadFingerprint, formFingerprint,
@@ -158,6 +204,7 @@ describe("trusted manifest ledger", () => {
     const record: ManifestVersionRecord = { version: 1, artifactId,
       sha256: "d".repeat(64), candidateId, runId: retryRunId,
       subjectId: "user-1", jobKey, leadId, profileArtifactId,
+      receiptArtifactId,
       profileSha256: createHash("sha256").update("reviewed profile").digest("hex"),
       formFingerprint, postUrl,
       leaseToken, consentVersion: 1,
@@ -165,6 +212,7 @@ describe("trusted manifest ledger", () => {
         sourceLeaseToken, sourceConsentVersion: 1,
         questionFingerprint, answerSha256,
         reviewedLeadFingerprint: leadFingerprint }] };
+    let committed = false;
     const originalRead = (ledger as unknown as { read: Function }).read.bind(ledger);
     (ledger as unknown as { read: Function }).read = async (key: string, sk: string) => {
       if (key === `LEAD#${leadId}` && sk === "VERIFIED") return lead;
@@ -173,18 +221,53 @@ describe("trusted manifest ledger", () => {
       if (sk === `REAL_SUBMISSION_PERMIT#${retryRunId}`) return { taskDefinitionArn: taskArn,
         approvedAtEpoch: now - 10, expiresAtEpoch: now + 100,
         reviewedLeadFingerprint: leadFingerprint, reviewedPostingUrl: lead.canonicalUrl };
+      if (sk === `APPROVED_FORM_MANIFEST#${retryRunId}`) return committed ? record : undefined;
+      if (sk === `APPROVED_FORM_ATTEMPT#${retryRunId}`) return {
+        ...record, state: committed ? "committed" : "reserved", reservedAtEpoch: now - 10 };
       return originalRead(key, sk);
     };
     await ledger.commitManifestVersion(record);
     const transaction = send.mock.calls.map(([command]) => command)
       .find(command => command instanceof TransactWriteCommand) as TransactWriteCommand;
     const entries = transaction.input.TransactItems ?? [];
-    const keys = entries.map(entry => entry.ConditionCheck?.Key?.sk ?? entry.Put?.Item?.sk);
+    const keys = entries.map(entry => entry.ConditionCheck?.Key?.sk
+      ?? entry.Update?.Key?.sk ?? entry.Put?.Item?.sk);
     expect(keys).toContain(`DISPATCH#${sourceRunId}`);
     expect(keys).toContain(`QUESTION_APPROVAL#${sourceRunId}#${promptId}`);
     expect(keys).toContain(`REAL_SUBMISSION_PERMIT#${retryRunId}`);
+    expect(entries.find(entry => entry.ConditionCheck?.Key?.sk === jobKey)
+      ?.ConditionCheck?.ConditionExpression).toContain("receiptArtifactId=:receipt");
+    expect(keys).toContain(`APPROVED_FORM_ATTEMPT#${retryRunId}`);
     expect(keys).toContain(`APPROVED_FORM_MANIFEST#${retryRunId}`);
     expect(entries.some(entry => entry.ConditionCheck?.Key?.sk === "ACCESS_STATE"
       && entry.ConditionCheck.TableName === "openapply-staging-entitlements")).toBe(true);
+    committed = true;
+    const originalSend = send.getMockImplementation()!;
+    send.mockImplementation(async command => {
+      if (command instanceof TransactWriteCommand) {
+        throw Object.assign(new Error("response lost after commit"), {
+          name: "TransactionCanceledException",
+          CancellationReasons: [{ Code: "ConditionalCheckFailed" }],
+        });
+      }
+      return originalSend(command);
+    });
+    await expect(ledger.commitManifestVersion(record)).resolves.toBeUndefined();
+  });
+
+  it("tombstones a stale attempt before deleting its encrypted object", async () => {
+    const { ledger, vault, rows, send } = fixture();
+    rows.set(`APPROVED_FORM_ATTEMPT#${retryRunId}`, {
+      candidateId, runId: retryRunId, artifactId, sha256: "d".repeat(64),
+      state: "reserved", reservedAtEpoch: now - 4000 });
+    expect(await ledger.reconcileStaleManifestAttempt(candidateId, retryRunId))
+      .toBe("cleaned");
+    const transaction = send.mock.calls.map(([command]) => command)
+      .find(command => command instanceof TransactWriteCommand) as TransactWriteCommand;
+    expect(transaction.input.TransactItems?.some(item => item.ConditionCheck?.Key?.sk
+      === `APPROVED_FORM_MANIFEST#${retryRunId}`)).toBe(true);
+    expect(transaction.input.TransactItems?.some(item => item.Update?.Key?.sk
+      === `APPROVED_FORM_ATTEMPT#${retryRunId}`)).toBe(true);
+    expect(vault.deleteApprovedForm).toHaveBeenCalledWith(candidateId, retryRunId, artifactId);
   });
 });

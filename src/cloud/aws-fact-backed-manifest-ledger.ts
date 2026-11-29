@@ -47,7 +47,7 @@ const approvalSchema = z.object({ candidateId: uuid, runId: uuid,
   version: z.literal(1), createdAtEpoch: z.number().int().positive() });
 const recordSchema = z.object({ version: z.literal(1), artifactId: uuid,
   sha256: hex, candidateId: uuid, runId: uuid, subjectId: z.string().min(1),
-  jobKey: jobKeySchema, leadId: uuid, profileArtifactId: uuid,
+  jobKey: jobKeySchema, leadId: uuid, receiptArtifactId: uuid, profileArtifactId: uuid,
   profileSha256: hex, formFingerprint: hex, postUrl: z.url(),
   leaseToken: uuid, consentVersion: z.number().int().positive(),
   approvedQuestions: z.array(z.object({ promptId: uuid, sourceRunId: uuid,
@@ -67,13 +67,15 @@ const conditional = (error: unknown) => {
  * QUESTION_APPROVAL, QUESTION_PROMPT, and APPROVED_FORM_MANIFEST writes. */
 export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPorts,
   "loadCurrentRun" | "loadReviewedApprovalSource" | "loadExactAnswer"
-  | "putEncryptedManifest" | "deleteEncryptedManifest" | "commitManifestVersion"> {
+  | "putEncryptedManifest" | "readEncryptedManifestVerified"
+  | "reserveManifestAttempt" | "commitManifestVersion"> {
   private readonly plans: DynamoCandidatePlanStatus;
   private readonly attesterKeys = new Map<string, ReturnType<typeof createPublicKey>>();
   constructor(private readonly db: Pick<DynamoDBDocumentClient, "send">,
     private readonly ledgerTable: string, private readonly entitlementTable: string,
     private readonly vault: Pick<CandidateVault,
-      "read" | "putApprovedForm" | "readApprovedFormVerified" | "deleteApprovedForm">,
+      "read" | "readQuestionApproval" | "putApprovedForm"
+      | "readApprovedFormVerified" | "deleteApprovedForm">,
     trustedAttesters: ReadonlyMap<string, string>,
     private readonly nowEpoch: () => number = () => Math.floor(Date.now() / 1000)) {
     if (ledgerTable !== "openapply-staging-run-ledger" || !entitlementTable
@@ -106,6 +108,7 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
     if (deleted || !parsed.success || parsed.data.candidateId !== candidateId
       || parsed.data.runId !== runId || parsed.data.jobKey !== officialJobKey(parsed.data.job)) return null;
     const run = parsed.data;
+    const intent = await this.read(pk, run.jobKey);
     if (consent?.runId !== runId || consent.version !== run.consentVersion
       || consent.state !== "granted" || consent.scope !== "apply-one-job"
       || lease?.runId !== runId || !uuid.safeParse(lease.ownerToken).success
@@ -123,6 +126,11 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
       || permit.approvedAtEpoch > now || permit.expiresAtEpoch <= now
       || permit.expiresAtEpoch - permit.approvedAtEpoch > 900
       || action.taskDefinitionArn !== permit.taskDefinitionArn) return null;
+    if (intent?.state !== "submit_intent" || intent.runId !== runId
+      || intent.ownerToken !== lease.ownerToken
+      || intent.consentVersion !== run.consentVersion
+      || !uuid.safeParse(intent.receiptArtifactId).success
+      || intent.receiptSha256 !== undefined) return null;
     const lead = await this.read(`LEAD#${run.leadId}`, "VERIFIED");
     let leadFingerprint;
     try { leadFingerprint = officialLeadReviewFingerprint(lead); }
@@ -144,6 +152,7 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
     return { candidateId, runId, subjectId: run.subjectId,
       profileArtifactId: run.profileArtifactId, leaseToken: lease.ownerToken,
       consentVersion: run.consentVersion, leadId: run.leadId, job: run.job,
+      receiptArtifactId: intent.receiptArtifactId,
       postUrl: action.postUrl,
       ...(run.reviewedFromRunId ? { reviewedFromRunId: run.reviewedFromRunId } : {}) };
   }
@@ -245,7 +254,7 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
       || a.leaseToken !== p.leaseToken || a.consentVersion !== p.consentVersion
       || a.createdAtEpoch < p.capturedAtEpoch || a.createdAtEpoch >= p.expiresAtEpoch
       || !this.attesterKeys.has(p.attestedBy)) return null;
-    const bytes = await this.vault.read(candidateId, a.answerArtifactId);
+    const bytes = await this.vault.readQuestionApproval(candidateId, a.answerArtifactId);
     try {
       if (bytes.byteLength < 1 || bytes.byteLength > 8_000
         || createHash("sha256").update(bytes).digest("hex") !== a.answerSha256) return null;
@@ -263,8 +272,108 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
     artifactId: string, bytes: Uint8Array) {
     await this.vault.putApprovedForm(candidateId, runId, artifactId, bytes);
   }
-  async deleteEncryptedManifest(candidateId: string, runId: string, artifactId: string) {
-    await this.vault.deleteApprovedForm(candidateId, runId, artifactId);
+  async readEncryptedManifestVerified(candidateId: string, runId: string,
+    artifactId: string, sha256: string) {
+    return this.vault.readApprovedFormVerified(candidateId, runId, artifactId, sha256);
+  }
+
+  async reserveManifestAttempt(value: ManifestVersionRecord): Promise<"created" | "existing"> {
+    const record = recordSchema.parse(value);
+    const pk = `CANDIDATE#${record.candidateId}`;
+    const sk = `APPROVED_FORM_ATTEMPT#${record.runId}`;
+    const now = this.nowEpoch();
+    try {
+      await this.db.send(new TransactWriteCommand({ TransactItems: [
+        { ConditionCheck: { TableName: this.ledgerTable, Key: { pk, sk: "DELETED" },
+          ConditionExpression: "attribute_not_exists(pk)" } },
+        { ConditionCheck: { TableName: this.ledgerTable, Key: { pk, sk: "LEASE" },
+          ConditionExpression: "runId=:run AND ownerToken=:owner AND expiresAt>:now",
+          ExpressionAttributeValues: { ":run": record.runId, ":owner": record.leaseToken,
+            ":now": now } } },
+        { ConditionCheck: { TableName: this.ledgerTable, Key: { pk, sk: record.jobKey },
+          ConditionExpression: "#state=:intent AND runId=:run AND ownerToken=:owner AND consentVersion=:version AND receiptArtifactId=:receipt AND attribute_not_exists(receiptSha256)",
+          ExpressionAttributeNames: { "#state": "state" },
+          ExpressionAttributeValues: { ":intent": "submit_intent", ":run": record.runId,
+            ":owner": record.leaseToken, ":version": record.consentVersion,
+            ":receipt": record.receiptArtifactId } } },
+        { Put: { TableName: this.ledgerTable, Item: { pk, sk, ...record,
+          state: "reserved", reservedAtEpoch: now },
+          ConditionExpression: "attribute_not_exists(pk)" } },
+      ] }));
+      return "created";
+    } catch (error) {
+      if (!conditional(error)) throw error;
+      const [attempt, version, deleted, lease, intent] = await Promise.all([
+        this.read(pk, sk), this.read(pk, `APPROVED_FORM_MANIFEST#${record.runId}`),
+        this.read(pk, "DELETED"), this.read(pk, "LEASE"), this.read(pk, record.jobKey),
+      ]);
+      if (deleted || !attempt || !["reserved", "committed"].includes(attempt.state)
+        || lease?.runId !== record.runId || lease.ownerToken !== record.leaseToken
+        || lease.expiresAt <= this.nowEpoch()
+        || intent?.state !== "submit_intent" || intent.runId !== record.runId
+        || intent.ownerToken !== record.leaseToken
+        || intent.receiptArtifactId !== record.receiptArtifactId
+        || intent.receiptSha256 !== undefined
+        || Object.entries(record).some(([field, item]) =>
+          JSON.stringify(attempt[field]) !== JSON.stringify(item))
+        || (version && (version.artifactId !== record.artifactId
+          || version.sha256 !== record.sha256))) {
+        throw new ManifestVersionRejectedError("Manifest attempt conflict");
+      }
+      return "existing";
+    }
+  }
+
+  /** Scheduled trusted cleanup only. The attempt is tombstoned before object
+   * deletion; a concurrent commit conditions on state=reserved and loses. */
+  async reconcileStaleManifestAttempt(candidateIdInput: string,
+    runIdInput: string): Promise<"pending" | "committed" | "cleaned"> {
+    const candidateId = uuid.parse(candidateIdInput);
+    const runId = uuid.parse(runIdInput);
+    const pk = `CANDIDATE#${candidateId}`;
+    const key = `APPROVED_FORM_ATTEMPT#${runId}`;
+    const attempt = await this.read(pk, key);
+    if (!attempt) return "cleaned";
+    const artifactId = uuid.safeParse(attempt.artifactId);
+    if (!artifactId.success || attempt.runId !== runId
+      || attempt.candidateId !== candidateId) throw new Error("Manifest attempt identity changed");
+    const version = await this.read(pk, `APPROVED_FORM_MANIFEST#${runId}`);
+    if (version) {
+      if (version.artifactId !== artifactId.data || version.sha256 !== attempt.sha256) {
+        throw new Error("Manifest version and attempt disagree");
+      }
+      return "committed";
+    }
+    if (attempt.state === "abandoned") {
+      await this.vault.deleteApprovedForm(candidateId, runId, artifactId.data);
+      return "cleaned";
+    }
+    const now = this.nowEpoch();
+    if (attempt.state !== "reserved" || !Number.isSafeInteger(attempt.reservedAtEpoch)
+      || now - attempt.reservedAtEpoch < 3600) return "pending";
+    try {
+      await this.db.send(new TransactWriteCommand({ TransactItems: [
+        { ConditionCheck: { TableName: this.ledgerTable,
+          Key: { pk, sk: `APPROVED_FORM_MANIFEST#${runId}` },
+          ConditionExpression: "attribute_not_exists(pk)" } },
+        { ConditionCheck: { TableName: this.ledgerTable, Key: { pk, sk: "LEASE" },
+          ConditionExpression: "attribute_not_exists(pk) OR runId<>:run OR expiresAt<=:now",
+          ExpressionAttributeValues: { ":run": runId, ":now": now } } },
+        { Update: { TableName: this.ledgerTable, Key: { pk, sk: key },
+          UpdateExpression: "SET #state=:abandoned, abandonedAtEpoch=:now",
+          ConditionExpression: "#state=:reserved AND artifactId=:artifact AND reservedAtEpoch<=:stale",
+          ExpressionAttributeNames: { "#state": "state" },
+          ExpressionAttributeValues: { ":reserved": "reserved",
+            ":abandoned": "abandoned", ":artifact": artifactId.data,
+            ":now": now, ":stale": now - 3600 } } },
+      ] }));
+    } catch (error) {
+      if (!conditional(error)) throw error;
+      const latest = await this.read(pk, key);
+      if (latest?.state !== "abandoned" || latest.artifactId !== artifactId.data) return "pending";
+    }
+    await this.vault.deleteApprovedForm(candidateId, runId, artifactId.data);
+    return "cleaned";
   }
 
   async commitManifestVersion(value: ManifestVersionRecord): Promise<void> {
@@ -297,6 +406,7 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
       || current.profileArtifactId !== record.profileArtifactId
       || current.leaseToken !== record.leaseToken
       || current.leadId !== record.leadId
+      || current.receiptArtifactId !== record.receiptArtifactId
       || current.consentVersion !== record.consentVersion
       || current.postUrl !== record.postUrl
       || officialJobKey(current.job) !== record.jobKey) {
@@ -389,7 +499,11 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
       ExpressionAttributeValues: { ":open": "open", ":lead": record.leadId,
         ":job": record.jobKey, ":posting": lead.canonicalUrl,
         ":provenance": lead.provenance, ":source": lead.sourceKey, ":now": now } } });
-    check(record.jobKey, "attribute_not_exists(pk)", {});
+    check(record.jobKey,
+      "#state=:intent AND runId=:run AND ownerToken=:owner AND consentVersion=:version AND receiptArtifactId=:receipt AND attribute_not_exists(receiptSha256)",
+      { ":intent": "submit_intent", ":run": record.runId,
+        ":owner": record.leaseToken, ":version": record.consentVersion,
+        ":receipt": record.receiptArtifactId }, { "#state": "state" });
     if (current.reviewedFromRunId) {
       const source = await this.loadReviewedApprovalSource(record.candidateId,
         current.reviewedFromRunId, record.runId);
@@ -453,6 +567,15 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
       Key: { pk: entitlement.pk, sk: entitlementStateKey },
       ConditionExpression: "revision=:revision",
       ExpressionAttributeValues: { ":revision": stable.revision } } });
+    checks.push({ Update: { TableName: this.ledgerTable,
+      Key: { pk, sk: `APPROVED_FORM_ATTEMPT#${record.runId}` },
+      UpdateExpression: "SET #state=:committed, committedAtEpoch=:now",
+      ConditionExpression: "#state=:reserved AND artifactId=:artifact AND sha256=:digest AND leaseToken=:owner AND receiptArtifactId=:receipt",
+      ExpressionAttributeNames: { "#state": "state" },
+      ExpressionAttributeValues: { ":reserved": "reserved", ":committed": "committed",
+        ":artifact": record.artifactId, ":digest": record.sha256,
+        ":owner": record.leaseToken, ":receipt": record.receiptArtifactId,
+        ":now": now } } });
     checks.push({ Put: { TableName: this.ledgerTable,
       Item: { pk, sk: `APPROVED_FORM_MANIFEST#${record.runId}`, ...record,
         entitlementRevision: stable.revision, entitlementKey: entitlement.sk,
@@ -461,7 +584,19 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
     if (checks.length > 100) throw new ManifestVersionRejectedError("Too many approval checks");
     try { await this.db.send(new TransactWriteCommand({ TransactItems: checks })); }
     catch (error) {
-      if (conditional(error)) throw new ManifestVersionRejectedError("Manifest version rejected");
+      if (conditional(error)) {
+        // A lost response may have committed. A create-only winner is safe to
+        // report only when both durable rows exactly match this attempt.
+        const [attempt, version] = await Promise.all([
+          this.read(pk, `APPROVED_FORM_ATTEMPT#${record.runId}`),
+          this.read(pk, `APPROVED_FORM_MANIFEST#${record.runId}`),
+        ]);
+        if (attempt?.state === "committed" && version
+          && Object.entries(record).every(([field, item]) =>
+            JSON.stringify(attempt[field]) === JSON.stringify(item)
+            && JSON.stringify(version[field]) === JSON.stringify(item))) return;
+        throw new ManifestVersionRejectedError("Manifest version rejected");
+      }
       throw error;
     }
   }

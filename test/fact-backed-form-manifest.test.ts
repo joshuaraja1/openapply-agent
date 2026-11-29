@@ -7,6 +7,7 @@ import { issueFactBackedFormManifest, ManifestVersionRejectedError,
 const candidateId = "00000000-0000-4000-8000-000000000001";
 const runId = "00000000-0000-4000-8000-000000000002";
 const profileArtifactId = "00000000-0000-4000-8000-000000000003";
+const receiptArtifactId = "00000000-0000-4000-8000-000000000011";
 const leaseToken = "00000000-0000-4000-8000-000000000004";
 const reviewedLeadFingerprint = "a".repeat(64);
 const promptId = "00000000-0000-4000-8000-000000000005";
@@ -17,6 +18,7 @@ const postUrl = "https://boards.greenhouse.io/example/jobs/12345/apply";
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const run = { candidateId, runId, subjectId: "user-1", profileArtifactId,
   leaseToken, consentVersion: 1, leadId: "00000000-0000-4000-8000-000000000006",
+  receiptArtifactId,
   job, postUrl };
 const profile = Buffer.from(JSON.stringify({ version: 1,
   provenance: "candidate-entered-and-reviewed", candidateId,
@@ -49,7 +51,8 @@ function fixture(form = snapshot()) {
     loadVerifiedSnapshot: vi.fn(async () => form),
     loadExactAnswer: vi.fn(async () => null),
     putEncryptedManifest: put, commitManifestVersion: commit,
-    deleteEncryptedManifest: remove,
+    reserveManifestAttempt: vi.fn(async () => "created" as const),
+    readEncryptedManifestVerified: vi.fn(async () => Buffer.from("not-needed")),
   };
   return { ports, put, commit, remove };
 }
@@ -154,11 +157,27 @@ describe("fact-backed form manifest issuer", () => {
     const raced = fixture();
     raced.commit.mockRejectedValue(new ManifestVersionRejectedError("lost lease"));
     await expect(issueFactBackedFormManifest(candidateId, runId, raced.ports)).rejects.toThrow("lost lease");
-    expect(raced.remove).toHaveBeenCalledOnce();
+    expect(raced.remove).not.toHaveBeenCalled();
     const ambiguous = fixture();
     ambiguous.commit.mockRejectedValue(new Error("network timeout"));
     await expect(issueFactBackedFormManifest(candidateId, runId, ambiguous.ports))
       .rejects.toThrow("network timeout");
     expect(ambiguous.remove).not.toHaveBeenCalled();
+  });
+
+  it("recovers an ambiguous create-only upload through the durable attempt", async () => {
+    const { ports, put, commit } = fixture();
+    let stored: Buffer | undefined;
+    put.mockImplementationOnce(async (_candidate, _run, _artifact, bytes) => {
+      stored = Buffer.from(bytes);
+      throw new Error("S3 response lost after create");
+    });
+    ports.readEncryptedManifestVerified = vi.fn(async () => Buffer.from(stored!));
+    const first = await issueFactBackedFormManifest(candidateId, runId, ports);
+    expect(commit).toHaveBeenCalledOnce();
+    ports.reserveManifestAttempt = vi.fn(async () => "existing" as const);
+    const second = await issueFactBackedFormManifest(candidateId, runId, ports);
+    expect(second).toEqual(first);
+    expect(put).toHaveBeenCalledOnce();
   });
 });

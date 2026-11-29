@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { GreenhouseQuestionSnapshot, GreenhouseQuestion } from "../browser/greenhouse-question-snapshot.js";
 import { greenhouseFormFingerprint } from "../browser/greenhouse-question-snapshot.js";
@@ -15,7 +15,7 @@ const fieldName = /^[A-Za-z][A-Za-z0-9_\[\].-]{0,127}$/;
 export interface FactBackedRun {
   candidateId: string; runId: string; subjectId: string;
   profileArtifactId: string; leaseToken: string; consentVersion: number;
-  leadId: string; job: OfficialJobIdentity; postUrl: string;
+  leadId: string; receiptArtifactId: string; job: OfficialJobIdentity; postUrl: string;
   /** Trusted run-creator value from #348, never from the browser task. */
   reviewedFromRunId?: string;
 }
@@ -59,16 +59,20 @@ export interface FactBackedManifestPorts {
   /** KMS-encrypted, create-only object under approved-forms/. */
   putEncryptedManifest(candidateId: string, runId: string,
     artifactId: string, bytes: Uint8Array): Promise<void>;
+  /** Create once before the object upload. Existing requires identical record. */
+  reserveManifestAttempt(record: ManifestVersionRecord): Promise<"created" | "existing">;
+  /** Verify an existing object after an ambiguous create-only put. */
+  readEncryptedManifestVerified(candidateId: string, runId: string,
+    artifactId: string, sha256: string): Promise<Uint8Array>;
   /** Atomic create-only version row with current RUN, PROFILE, consent, lease,
    * action, and approval conditions. A conflicting version must fail closed. */
   commitManifestVersion(record: ManifestVersionRecord): Promise<void>;
-  /** Remove an orphaned encrypted object if the version transaction fails. */
-  deleteEncryptedManifest(candidateId: string, runId: string, artifactId: string): Promise<void>;
 }
 
 export interface ManifestVersionRecord {
   version: 1; artifactId: string; sha256: string; candidateId: string;
   runId: string; subjectId: string; jobKey: string; leadId: string;
+  receiptArtifactId: string;
   profileArtifactId: string; profileSha256: string; formFingerprint: string;
   postUrl: string; leaseToken: string; consentVersion: number;
   approvedQuestions: { promptId: string; sourceRunId: string;
@@ -139,6 +143,7 @@ export async function issueFactBackedFormManifest(candidateId: string, runId: st
   const run = await ports.loadCurrentRun(candidateId, runId);
   if (!run || run.candidateId !== candidateId || run.runId !== runId
     || !uuid.safeParse(run.profileArtifactId).success || !uuid.safeParse(run.leaseToken).success
+    || !uuid.safeParse(run.receiptArtifactId).success
     || !Number.isSafeInteger(run.consentVersion) || run.consentVersion < 1
     || !run.subjectId || !run.leadId || run.job.provider !== "greenhouse"
     || !exactClassicGreenhousePost(run.postUrl, run.job.employerId, run.job.requisitionId)) {
@@ -218,22 +223,39 @@ export async function issueFactBackedFormManifest(candidateId: string, runId: st
     consentVersion: run.consentVersion, postUrl: run.postUrl,
     answers, providerTokens: [], files: [] };
   const bytes = Buffer.from(JSON.stringify(manifest));
-  const artifactId = randomUUID();
+  const artifactId = (() => {
+    const digest = createHash("sha256").update(JSON.stringify({ candidateId, runId,
+      profileSha256, formFingerprint: snapshot.formFingerprint,
+      manifestSha256: createHash("sha256").update(bytes).digest("hex") })).digest();
+    digest[6] = (digest[6]! & 0x0f) | 0x50;
+    digest[8] = (digest[8]! & 0x3f) | 0x80;
+    const hex = digest.subarray(0, 16).toString("hex");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  })();
   const record: ManifestVersionRecord = { version: 1, artifactId,
     sha256: createHash("sha256").update(bytes).digest("hex"), candidateId, runId,
     subjectId: run.subjectId, jobKey, leadId: run.leadId,
+    receiptArtifactId: run.receiptArtifactId,
     profileArtifactId: run.profileArtifactId, profileSha256,
     formFingerprint: snapshot.formFingerprint, postUrl: run.postUrl,
     leaseToken: run.leaseToken, consentVersion: run.consentVersion, approvedQuestions };
   try {
-    await ports.putEncryptedManifest(candidateId, runId, artifactId, bytes);
-    try { await ports.commitManifestVersion(record); }
-    catch (error) {
-      if (error instanceof ManifestVersionRejectedError) {
-        await ports.deleteEncryptedManifest(candidateId, runId, artifactId);
+    const attempt = await ports.reserveManifestAttempt(record);
+    if (attempt === "created") {
+      try { await ports.putEncryptedManifest(candidateId, runId, artifactId, bytes); }
+      catch {
+        const existing = await ports.readEncryptedManifestVerified(candidateId,
+          runId, artifactId, record.sha256);
+        try { if (!Buffer.from(existing).equals(bytes)) throw new Error("Manifest object changed"); }
+        finally { existing.fill(0); }
       }
-      throw error;
+    } else {
+      const existing = await ports.readEncryptedManifestVerified(candidateId,
+        runId, artifactId, record.sha256);
+      try { if (!Buffer.from(existing).equals(bytes)) throw new Error("Manifest object changed"); }
+      finally { existing.fill(0); }
     }
+    await ports.commitManifestVersion(record);
     return record;
   } finally { bytes.fill(0); }
 }
