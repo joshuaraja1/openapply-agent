@@ -39,7 +39,7 @@ function paramsOf(stack) {
 
 /** A launch gate for the current synthetic owner task revision, not a runtime guarantee. */
 export function assertOwnerWatchdogHealth(snapshot) {
-  const { stack, resources, alarms, topic, subscriptions, subscriptionAttributes, rule, targets, lambda, invocationMetrics,
+  const { stack, resources, alarms, topic, subscriptions, subscriptionAttributes, rule, targets, lambda, lambdaPolicy, invocationMetrics,
     region, accountId, nowEpoch } = snapshot;
   assert(["CREATE_COMPLETE", "UPDATE_COMPLETE"].includes(stack?.StackStatus),
     "watchdog stack is not complete");
@@ -73,6 +73,9 @@ export function assertOwnerWatchdogHealth(snapshot) {
       && ["CREATE_COMPLETE", "UPDATE_COMPLETE"].includes(row.ResourceStatus));
   assert(owned("OwnerStopFunction", "AWS::Lambda::Function", lambda?.FunctionName)
     && owned("OwnerStopRule", "AWS::Events::Rule", rule?.Name)
+    && rows.some(row => row.LogicalResourceId === "OwnerStopPermission"
+      && row.ResourceType === "AWS::Lambda::Permission"
+      && ["CREATE_COMPLETE", "UPDATE_COMPLETE"].includes(row.ResourceStatus))
     && owned("HealthAlertTopic", "AWS::SNS::Topic", topicArn)
     && rows.some(row => row.LogicalResourceId === "HealthAlertTopicPolicy"
       && row.ResourceType === "AWS::SNS::TopicPolicy"
@@ -92,6 +95,19 @@ export function assertOwnerWatchdogHealth(snapshot) {
     && targets.Targets[0].Arn === lambda.FunctionArn
     && Object.keys(targets.Targets[0]).length === 2,
   "scheduled rule does not invoke only the owned watchdog Lambda");
+  let invokePolicy;
+  try { invokePolicy = JSON.parse(lambdaPolicy?.Policy); } catch { /* fail closed below */ }
+  const invoke = invokePolicy?.Statement?.find(statement =>
+    statement.Effect === "Allow"
+    && statement.Principal?.Service === "events.amazonaws.com"
+    && statement.Action === "lambda:InvokeFunction"
+    && statement.Resource === lambda.FunctionArn
+    && (statement.Condition?.StringLike?.["AWS:SourceArn"] === rule.Arn
+      || statement.Condition?.ArnLike?.["AWS:SourceArn"] === rule.Arn));
+  assert(invoke && invokePolicy.Statement.length === 1
+    && Object.keys(invoke.Condition).length === 1
+    && Object.keys(invoke.Condition.StringLike ?? invoke.Condition.ArnLike).length === 1,
+  "owned EventBridge rule lacks exact Lambda invoke permission");
   assert(Array.isArray(alarms) && alarms.length === Object.keys(alarmSpecs).length,
     "expected four owned metric alarms");
   const alarmArns = Object.keys(alarmSpecs).map(key =>
@@ -174,6 +190,7 @@ export function readOwnerWatchdogHealth(stackName, region) {
     rule: aws(region, "events", "describe-rule", "--name", ruleName),
     targets: aws(region, "events", "list-targets-by-rule", "--rule", ruleName),
     lambda: aws(region, "lambda", "get-function-configuration", "--function-name", functionName),
+    lambdaPolicy: aws(region, "lambda", "get-policy", "--function-name", functionName),
     invocationMetrics: aws(region, "cloudwatch", "get-metric-statistics",
       "--namespace", "AWS/Lambda", "--metric-name", "Invocations",
       "--dimensions", `Name=FunctionName,Value=${functionName}`,

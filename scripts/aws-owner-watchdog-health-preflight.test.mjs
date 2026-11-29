@@ -10,6 +10,7 @@ const alertEmail = "owner@example.com";
 const functionName = "openapply-staging-synthetic-owner-stop";
 const functionArn = `arn:aws:lambda:${region}:${account}:function:${functionName}`;
 const ruleName = "openapply-staging-synthetic-owner-stop-rule";
+const ruleArn = `arn:aws:events:${region}:${account}:rule/${ruleName}`;
 const clusterArn = `arn:aws:ecs:${region}:${account}:cluster/openapply-staging-synthetic-owner`;
 const taskDefinitionArn =
   `arn:aws:ecs:${region}:${account}:task-definition/openapply-staging-synthetic-owner-runtime:3`;
@@ -28,6 +29,7 @@ function fixture() {
   const resources = [
     ["OwnerStopFunction", "AWS::Lambda::Function", functionName],
     ["OwnerStopRule", "AWS::Events::Rule", ruleName],
+    ["OwnerStopPermission", "AWS::Lambda::Permission", "owner-stop-permission"],
     ["WatchdogMissedInvocationsAlarm", "AWS::CloudWatch::Alarm", names.MissedInvocationsAlarmName],
     ["WatchdogErrorsAlarm", "AWS::CloudWatch::Alarm", names.ErrorsAlarmName],
     ["WatchdogThrottlesAlarm", "AWS::CloudWatch::Alarm", names.ThrottlesAlarmName],
@@ -69,8 +71,12 @@ function fixture() {
       SubscriptionArn: `arn:aws:sns:${region}:${account}:openapply-owner-alerts:confirmed` }] },
     subscriptionAttributes: { Attributes: { PendingConfirmation: "false",
       TopicArn: topicArn, Protocol: "email", Endpoint: alertEmail } },
-    rule: { Name: ruleName, State: "ENABLED", ScheduleExpression: "rate(1 minute)" },
+    rule: { Name: ruleName, Arn: ruleArn, State: "ENABLED", ScheduleExpression: "rate(1 minute)" },
     targets: { Targets: [{ Id: "SyntheticOwnerStop", Arn: functionArn }] },
+    lambdaPolicy: { Policy: JSON.stringify({ Statement: [{ Sid: "owner-stop-permission",
+      Effect: "Allow", Principal: { Service: "events.amazonaws.com" },
+      Action: "lambda:InvokeFunction", Resource: functionArn,
+      Condition: { StringLike: { "AWS:SourceArn": ruleArn } } }] }) },
     lambda: { FunctionName: functionName, FunctionArn: functionArn,
       State: "Active", LastUpdateStatus: "Successful", Environment: { Variables: {
         OWNER_CLUSTER_ARN: clusterArn, OWNER_TASK_DEFINITION_ARN: taskDefinitionArn,
@@ -118,6 +124,28 @@ test("rejects removed, replaced, extra, or paginated EventBridge targets", () =>
   ]) {
     const snapshot = fixture(); mutate(snapshot);
     assert.throws(() => assertOwnerWatchdogHealth(snapshot), /scheduled rule does not invoke/);
+  }
+});
+test("rejects missing or mis-scoped Lambda invoke permission", () => {
+  for (const mutate of [
+    s => { s.lambdaPolicy = undefined; },
+    s => { s.lambdaPolicy.Policy = JSON.stringify({ Statement: [] }); },
+    s => { s.resources.StackResources = s.resources.StackResources.filter(row =>
+      row.LogicalResourceId !== "OwnerStopPermission"); },
+    s => { const p = JSON.parse(s.lambdaPolicy.Policy); p.Statement[0].Principal.Service = "sns.amazonaws.com";
+      s.lambdaPolicy.Policy = JSON.stringify(p); },
+    s => { const p = JSON.parse(s.lambdaPolicy.Policy);
+      p.Statement[0].Condition.StringLike["AWS:SourceArn"] = `${ruleArn}-other`;
+      s.lambdaPolicy.Policy = JSON.stringify(p); },
+    s => { const p = JSON.parse(s.lambdaPolicy.Policy);
+      p.Statement[0].Condition.StringLike["AWS:SourceArn"] = `${ruleArn}*`;
+      s.lambdaPolicy.Policy = JSON.stringify(p); },
+    s => { const p = JSON.parse(s.lambdaPolicy.Policy);
+      p.Statement[0].Condition.StringLike["AWS:SourceAccount"] = account;
+      s.lambdaPolicy.Policy = JSON.stringify(p); },
+  ]) {
+    const snapshot = fixture(); mutate(snapshot);
+    assert.throws(() => assertOwnerWatchdogHealth(snapshot), /Owner watchdog health preflight/);
   }
 });
 test("rejects changed metric dimensions and missing or unconfirmed subscribers", () => {
