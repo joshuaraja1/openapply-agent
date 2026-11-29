@@ -58,7 +58,7 @@ export function validatePermitDeployment(launcher: Stack, broker: Stack,
   }
 }
 
-async function parseArgs(args: string[]) {
+export async function parsePermitArgs(args: string[]) {
   const commit = args.includes("--commit");
   const options = args.filter(arg => arg !== "--commit");
   if (options.length !== 2 || options[0] !== "--input-file"
@@ -81,7 +81,7 @@ async function parseArgs(args: string[]) {
 }
 
 export async function issueReviewedStagingPermit(args: string[]): Promise<"dry-run" | "issued"> {
-  const input = await parseArgs(args);
+  const input = await parsePermitArgs(args);
   const sts = new STSClient({ region: REGION });
   const identity = await sts.send(new GetCallerIdentityCommand({}));
   if (identity.Account !== ACCOUNT || !identity.Arn) throw new Error("AWS account mismatch");
