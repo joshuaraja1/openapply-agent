@@ -35,6 +35,8 @@ capture service. The browser task must not be able to invoke the capture
 service with a browser-chosen destination or forge its receipt. A mere
 Playwright route or proxy environment variable is bypassable by a compromised
 task. Do not attach a NAT route or broad 443 egress to make pages load.
+The proposed separate-service network, IAM, and receipt boundary is specified
+in [the trusted browser gateway design](trusted-browser-gateway-design.md).
 
 Before any staging enablement, verify the VPC has DNS support/hostnames, CIDR
 and subnet availability, endpoint private DNS conflicts, endpoint policies,
