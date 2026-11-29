@@ -32,6 +32,7 @@ export interface TrustedQuestionPrompt {
 
 export interface StoredQuestionApproval {
   candidateId: string;
+  subjectId: string;
   runId: string;
   promptId: string;
   jobKey: string;
@@ -76,14 +77,14 @@ export async function approveExactQuestion(candidateId: string, subjectId: strin
     || prompt.consentVersion < 1 || !Number.isSafeInteger(prompt.capturedAtEpoch)
     || !Number.isSafeInteger(prompt.expiresAtEpoch) || !Number.isSafeInteger(nowEpoch)
     || nowEpoch < prompt.capturedAtEpoch || nowEpoch >= prompt.expiresAtEpoch
-    || prompt.expiresAtEpoch - prompt.capturedAtEpoch > 3600
+    || prompt.expiresAtEpoch - prompt.capturedAtEpoch > 7 * 24 * 60 * 60
     || !await ports.hasCurrentConsent(candidateId, input.runId, prompt.consentVersion)) {
     throw new Error("Exact question approval unavailable");
   }
   const answer = Buffer.from(input.answer, "utf8");
   try {
     const record: StoredQuestionApproval = {
-      candidateId, runId: input.runId, promptId: input.promptId,
+      candidateId, subjectId, runId: input.runId, promptId: input.promptId,
       jobKey: officialJobKey(prompt.job), formFingerprint: input.formFingerprint,
       questionFingerprint: input.questionFingerprint,
       answerSha256: createHash("sha256").update(answer).digest("hex"),

@@ -3,13 +3,16 @@ import { DeleteCommand, GetCommand, PutCommand, TransactWriteCommand, UpdateComm
   type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import type { CandidateVault } from "../cloud/candidate-vault.js";
+import { requireHostedAccess } from "./entitlement.js";
+import { entitlementStateKey } from "./entitlement-state.js";
+import type { DynamoCandidatePlanStatus } from "./aws-plan-status.js";
 import { runConsentKey } from "../cloud/durable-journal.js";
 import type { QuestionApprovalPorts, StoredQuestionApproval } from "./question-approval.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const recordSchema = z.strictObject({
-  candidateId: uuid, runId: uuid, promptId: uuid,
+  candidateId: uuid, subjectId: z.string().min(1), runId: uuid, promptId: uuid,
   jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/),
   formFingerprint: digest, questionFingerprint: digest, answerSha256: digest,
   consentVersion: z.number().int().positive(), leaseToken: uuid, useScope: z.literal("this-run-only"),
@@ -48,9 +51,9 @@ function conditional(error: unknown): boolean {
 function approvalPutCollisionOnly(error: unknown): boolean {
   const value = error as { name?: string; CancellationReasons?: { Code?: string }[] } | null;
   const reasons = value?.CancellationReasons;
-  return value?.name === "TransactionCanceledException" && reasons?.length === 7
-    && reasons.slice(0, 6).every(reason => reason.Code === "None")
-    && reasons[6]?.Code === "ConditionalCheckFailed";
+  return value?.name === "TransactionCanceledException" && reasons?.length === 10
+    && reasons.slice(0, 9).every(reason => reason.Code === "None")
+    && reasons[9]?.Code === "ConditionalCheckFailed";
 }
 
 function keys(candidateId: string, runId: string, promptId: string) {
@@ -70,8 +73,10 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
   constructor(private readonly db: Pick<DynamoDBDocumentClient, "send">,
     private readonly table: string,
     private readonly vault: Pick<CandidateVault, "putQuestionApproval" | "deleteQuestionApproval">,
+    private readonly paidRows: Pick<DynamoCandidatePlanStatus, "loadStablePaidRows">,
+    private readonly entitlementTable: string,
     private readonly nowEpoch: () => number = () => Math.floor(Date.now() / 1000)) {
-    if (!table) throw new Error("Question approval table required");
+    if (!table || !entitlementTable) throw new Error("Question approval tables required");
   }
 
   async createApproval(input: StoredQuestionApproval, answerInput: Uint8Array):
@@ -105,6 +110,7 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
         throw error;
       }
       await this.vault.putQuestionApproval(record.candidateId, artifactId, answer);
+      let transactionAttempted = false;
       try {
         // Capture time here, after potentially slow S3/KMS writes. A prompt
         // that expires during encryption cannot pass this transaction.
@@ -113,15 +119,26 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
           || transactionEpoch < record.createdAtEpoch) {
           throw new Error("Question approval clock unavailable");
         }
+        const stable = await this.paidRows.loadStablePaidRows(record.subjectId);
+        if (!stable) throw new Error("Current paid access unavailable");
+        const access = requireHostedAccess(record.subjectId,
+          stable.rows.filter(row => row.record.kind !== "free-grant")
+          .map(row => row.record), new Date(transactionEpoch * 1000));
+        if (access.kind === "free-grant") throw new Error("Current paid access unavailable");
+        const exact = stable.rows.find(row => row.sk === `ENTITLEMENT#${access.kind}#${access.sourceId}`);
+        if (!exact || exact.pk !== `SUBJECT#${record.subjectId}`) {
+          throw new Error("Current paid access unavailable");
+        }
+        transactionAttempted = true;
         await this.db.send(new TransactWriteCommand({ TransactItems: [
           { ConditionCheck: { TableName: this.table,
             Key: { pk: key.pk, sk: "DELETED" },
             ConditionExpression: "attribute_not_exists(pk)" } },
           { ConditionCheck: { TableName: this.table,
             Key: { pk: key.pk, sk: `RUN#${record.runId}` },
-            ConditionExpression: "candidateId=:candidate AND runId=:run AND jobKey=:job AND consentVersion=:version",
+            ConditionExpression: "candidateId=:candidate AND subjectId=:subject AND runId=:run AND jobKey=:job AND consentVersion=:version",
             ExpressionAttributeValues: { ":candidate": record.candidateId,
-              ":run": record.runId, ":job": record.jobKey,
+              ":subject": record.subjectId, ":run": record.runId, ":job": record.jobKey,
               ":version": record.consentVersion } } },
           { ConditionCheck: { TableName: this.table,
             Key: { pk: key.pk, sk: runConsentKey(record.runId) },
@@ -132,10 +149,14 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
               ":version": record.consentVersion, ":granted": "granted",
               ":scope": "apply-one-job" } } },
           { ConditionCheck: { TableName: this.table,
-            Key: { pk: key.pk, sk: "LEASE" },
-            ConditionExpression: "ownerToken=:owner AND runId=:run AND expiresAt>:now",
-            ExpressionAttributeValues: { ":owner": record.leaseToken,
-              ":run": record.runId, ":now": transactionEpoch } } },
+            Key: { pk: key.pk, sk: `DISPATCH#${record.runId}` },
+            ConditionExpression: "candidateId=:candidate AND runId=:run AND #state=:human AND handoffLeaseToken=:owner AND attribute_not_exists(reviewedRetryRunId) AND attribute_exists(handoffArtifactId) AND attribute_exists(handoffSha256)",
+            ExpressionAttributeNames: { "#state": "state" },
+            ExpressionAttributeValues: { ":candidate": record.candidateId,
+              ":run": record.runId, ":human": "needs_human", ":owner": record.leaseToken } } },
+          { ConditionCheck: { TableName: this.table,
+            Key: { pk: key.pk, sk: record.jobKey },
+            ConditionExpression: "attribute_not_exists(pk)" } },
           { ConditionCheck: { TableName: this.table,
             Key: { pk: key.pk, sk: `QUESTION_PROMPT#${record.runId}#${record.promptId}` },
             ConditionExpression: "candidateId=:candidate AND runId=:run AND promptId=:prompt AND jobKey=:job AND formFingerprint=:form AND questionFingerprint=:question AND consentVersion=:version AND leaseToken=:owner AND #state=:human AND capturedAtEpoch<=:now AND expiresAtEpoch>:now",
@@ -152,13 +173,22 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
             ExpressionAttributeNames: { "#state": "state" },
             ExpressionAttributeValues: { ":artifact": artifactId,
               ":pending": "pending", ":now": transactionEpoch } } },
+          { ConditionCheck: { TableName: this.entitlementTable,
+            Key: { pk: exact.pk, sk: exact.sk },
+            ConditionExpression: "attribute_exists(pk) AND #record=:record",
+            ExpressionAttributeNames: { "#record": "record" },
+            ExpressionAttributeValues: { ":record": exact.record } } },
+          { ConditionCheck: { TableName: this.entitlementTable,
+            Key: { pk: exact.pk, sk: entitlementStateKey },
+            ConditionExpression: "revision=:revision",
+            ExpressionAttributeValues: { ":revision": stable.revision } } },
           { Put: { TableName: this.table,
             Item: { ...key, ...record, state: "active", answerArtifactId: artifactId },
             ConditionExpression: "attribute_not_exists(pk)" } },
         ] }));
         return "created";
       } catch (error) {
-        if (!conditional(error) && (error as Error)?.message !== "Question approval clock unavailable") {
+        if (transactionAttempted && !conditional(error)) {
           // A network error after TransactWrite may mean it committed. The
           // pending row and object stay discoverable for reconciliation.
           throw error;

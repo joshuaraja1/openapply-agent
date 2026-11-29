@@ -5,6 +5,10 @@ import { officialJobKey } from "../cloud/durable-journal.js";
 import { exactClassicGreenhousePost } from "../cloud/reviewed-form-action.js";
 import { isExactGreenhouseEmbed } from "../browser/greenhouse-frame.js";
 import { greenhouseFormFingerprint } from "../browser/greenhouse-question-snapshot.js";
+import { officialLeadReviewFingerprint } from "../cloud/real-submission-permit.js";
+import { requireHostedAccess } from "./entitlement.js";
+import { entitlementStateKey } from "./entitlement-state.js";
+import type { DynamoCandidatePlanStatus } from "./aws-plan-status.js";
 import type { QuestionApprovalPorts, TrustedQuestionPrompt } from "./question-approval.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
@@ -61,7 +65,7 @@ export function questionSnapshotDigest(value: unknown): string {
   return createHash("sha256").update(canonical(snapshotSchema.parse(value))).digest("hex");
 }
 const runSchema = z.object({ candidateId: uuid, runId: uuid,
-  subjectId: z.string(), jobKey: z.string(), consentVersion: z.number().int().positive(),
+  subjectId: z.string(), leadId: uuid, jobKey: z.string(), consentVersion: z.number().int().positive(),
   job: z.object({ provider: z.literal("greenhouse"),
     employerId: z.string().min(1), requisitionId: z.string().regex(/^\d{1,20}$/) }) });
 const rowSchema = z.object({ pk: z.string(), sk: z.string(),
@@ -71,7 +75,8 @@ const rowSchema = z.object({ pk: z.string(), sk: z.string(),
   capturedAtEpoch: z.number().int(), expiresAtEpoch: z.number().int(),
   consentVersion: z.number().int().positive(), state: z.literal("needs_human"),
   attestedBy: reviewer, snapshotSha256: digest, leaseToken: uuid,
-  reviewedFormActionEpoch: z.number().int() });
+  leadId: uuid, reviewedLeadFingerprint: digest });
+const MAX_PROMPT_SECONDS = 7 * 24 * 60 * 60;
 
 function sha256(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -89,8 +94,10 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
   private readonly keys = new Map<string, ReturnType<typeof createPublicKey>>();
   constructor(private readonly db: Pick<DynamoDBDocumentClient, "send">,
     private readonly table: string, reviewerPublicKeys: ReadonlyMap<string, string>,
+    private readonly paidRows: Pick<DynamoCandidatePlanStatus, "loadStablePaidRows">,
+    private readonly entitlementTable: string,
     private readonly nowEpoch: () => number = () => Math.floor(Date.now() / 1000)) {
-    if (!table || reviewerPublicKeys.size < 1) throw new Error("Prompt writer unavailable");
+    if (!table || !entitlementTable || reviewerPublicKeys.size < 1) throw new Error("Prompt writer unavailable");
     for (const [id, pem] of reviewerPublicKeys) {
       reviewer.parse(id);
       const publicKey = createPublicKey(pem);
@@ -130,7 +137,7 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
     }
     if (!Number.isSafeInteger(now) || now < payload.capturedAtEpoch
       || now >= payload.expiresAtEpoch
-      || payload.expiresAtEpoch - payload.capturedAtEpoch > 3600
+      || payload.expiresAtEpoch - payload.capturedAtEpoch > MAX_PROMPT_SECONDS
       || payload.questionFingerprint !== sha256({ version: 1,
         formFingerprint: payload.formFingerprint, question: payload.question })) {
       throw new Error("Question capture expired or changed");
@@ -147,26 +154,55 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
         boardToken: run.job.employerId, requisitionId: run.job.requisitionId })
       || !exactClassicGreenhousePost(payload.postUrl, run.job.employerId,
         run.job.requisitionId)) throw new Error("Exact employer question unavailable");
-    const action = await read(`REVIEWED_FORM_ACTION#${payload.runId}`);
-    if (action?.state !== "reviewed" || action.candidateId !== payload.candidateId
-      || action.runId !== payload.runId || action.jobKey !== payload.jobKey
-      || action.ownerToken !== payload.leaseToken
-      || action.postUrl !== payload.postUrl
-      || action.consentVersion !== payload.consentVersion
-      || !Number.isSafeInteger(action.reviewedAtEpoch)
-      || !Number.isSafeInteger(action.expiresAtEpoch)
-      || action.expiresAtEpoch <= now || action.reviewedAtEpoch > now) {
-      throw new Error("Reviewed employer form action unavailable");
+    // Capture occurs before submit intent and before the terminal human handoff.
+    // The official lead and operator permit are checked only at capture time;
+    // a later answer cannot authorize a send without a fresh reviewed action.
+    const [dispatch, task, permit, lead, intent] = await Promise.all([
+      read(`DISPATCH#${payload.runId}`), read(`TASK#${payload.runId}`),
+      read(`REAL_SUBMISSION_PERMIT#${payload.runId}`),
+      (await this.db.send(new GetCommand({ TableName: this.table,
+        Key: { pk: `LEAD#${run.leadId}`, sk: "VERIFIED" }, ConsistentRead: true }))).Item,
+      read(payload.jobKey),
+    ]);
+    let leadFingerprint: string;
+    try { leadFingerprint = officialLeadReviewFingerprint(lead); }
+    catch { throw new Error("Verified employer lead unavailable"); }
+    if (intent || dispatch?.candidateId !== payload.candidateId
+      || dispatch.runId !== payload.runId || dispatch.state !== "launched"
+      || task?.candidateId !== payload.candidateId || task.runId !== payload.runId
+      || task.state !== "started" || task.realSubmission !== true
+      || permit?.candidateId !== payload.candidateId || permit.runId !== payload.runId
+      || permit.state !== "approved" || permit.jobKey !== payload.jobKey
+      || permit.leadId !== run.leadId || permit.consentVersion !== payload.consentVersion
+      || permit.taskDefinitionArn !== task.taskDefinitionArn
+      || permit.reviewedLeadFingerprint !== leadFingerprint
+      || permit.reviewedPostingUrl !== lead?.canonicalUrl
+      || !Number.isSafeInteger(permit.expiresAtEpoch) || permit.expiresAtEpoch <= now
+      || lead?.status !== "open" || lead.jobKey !== payload.jobKey
+      || lead.leadId !== run.leadId || lead.embeddedApplicationUrl !== undefined
+      || !Number.isSafeInteger(lead.expiresAt) || lead.expiresAt <= now) {
+      throw new Error("Pre-submit question capture unavailable");
+    }
+    const stable = await this.paidRows.loadStablePaidRows(payload.subjectId);
+    if (!stable) throw new Error("Current paid access unavailable");
+    const access = requireHostedAccess(payload.subjectId,
+      stable.rows.filter(row => row.record.kind !== "free-grant")
+          .map(row => row.record), new Date(now * 1000));
+    if (access.kind === "free-grant") throw new Error("Current paid access unavailable");
+    const exact = stable.rows.find(row => row.sk === `ENTITLEMENT#${access.kind}#${access.sourceId}`);
+    if (!exact || exact.pk !== `SUBJECT#${payload.subjectId}`) {
+      throw new Error("Current paid access unavailable");
     }
     const promptKey = key(payload.candidateId, payload.runId, payload.promptId);
     await this.db.send(new TransactWriteCommand({ TransactItems: [
       { ConditionCheck: { TableName: this.table, Key: { pk, sk: "DELETED" },
         ConditionExpression: "attribute_not_exists(pk)" } },
       { ConditionCheck: { TableName: this.table, Key: { pk, sk: `RUN#${payload.runId}` },
-        ConditionExpression: "candidateId=:candidate AND runId=:run AND subjectId=:subject AND jobKey=:job AND consentVersion=:version AND job=:jobObject",
+        ConditionExpression: "candidateId=:candidate AND runId=:run AND subjectId=:subject AND leadId=:lead AND jobKey=:job AND consentVersion=:version AND job=:jobObject",
         ExpressionAttributeValues: { ":candidate": payload.candidateId,
-          ":run": payload.runId, ":subject": payload.subjectId, ":job": payload.jobKey,
-          ":version": payload.consentVersion, ":jobObject": run.job } } },
+          ":run": payload.runId, ":subject": payload.subjectId, ":lead": run.leadId,
+          ":job": payload.jobKey, ":version": payload.consentVersion,
+          ":jobObject": run.job } } },
       { ConditionCheck: { TableName: this.table, Key: { pk, sk: `CONSENT#${payload.runId}` },
         ConditionExpression: "runId=:run AND #version=:version AND #state=:granted AND #scope=:scope",
         ExpressionAttributeNames: { "#version": "version", "#state": "state", "#scope": "scope" },
@@ -176,24 +212,56 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
         ConditionExpression: "ownerToken=:owner AND runId=:run AND expiresAt>:now",
         ExpressionAttributeValues: { ":owner": payload.leaseToken, ":run": payload.runId,
           ":now": now } } },
-      { ConditionCheck: { TableName: this.table,
-        Key: { pk, sk: `REVIEWED_FORM_ACTION#${payload.runId}` },
-        ConditionExpression: "#state=:reviewed AND candidateId=:candidate AND runId=:run AND jobKey=:job AND ownerToken=:owner AND postUrl=:post AND consentVersion=:version AND reviewedAtEpoch=:reviewedAt AND expiresAtEpoch>:now",
+      { ConditionCheck: { TableName: this.table, Key: { pk, sk: `DISPATCH#${payload.runId}` },
+        ConditionExpression: "candidateId=:candidate AND runId=:run AND #state=:launched",
         ExpressionAttributeNames: { "#state": "state" },
-        ExpressionAttributeValues: { ":reviewed": "reviewed", ":candidate": payload.candidateId,
-          ":run": payload.runId, ":job": payload.jobKey, ":owner": payload.leaseToken,
-          ":post": payload.postUrl, ":version": payload.consentVersion,
-          ":reviewedAt": action.reviewedAtEpoch, ":now": now } } },
+        ExpressionAttributeValues: { ":candidate": payload.candidateId,
+          ":run": payload.runId, ":launched": "launched" } } },
+      { ConditionCheck: { TableName: this.table, Key: { pk, sk: `TASK#${payload.runId}` },
+        ConditionExpression: "candidateId=:candidate AND runId=:run AND #state=:started AND realSubmission=:real AND taskDefinitionArn=:task",
+        ExpressionAttributeNames: { "#state": "state" },
+        ExpressionAttributeValues: { ":candidate": payload.candidateId,
+          ":run": payload.runId, ":started": "started", ":real": true,
+          ":task": task.taskDefinitionArn } } },
+      { ConditionCheck: { TableName: this.table,
+        Key: { pk, sk: `REAL_SUBMISSION_PERMIT#${payload.runId}` },
+        ConditionExpression: "candidateId=:candidate AND runId=:run AND #state=:approved AND jobKey=:job AND leadId=:lead AND consentVersion=:version AND taskDefinitionArn=:task AND reviewedLeadFingerprint=:fingerprint AND reviewedPostingUrl=:url AND expiresAtEpoch>:now",
+        ExpressionAttributeNames: { "#state": "state" },
+        ExpressionAttributeValues: { ":candidate": payload.candidateId, ":run": payload.runId,
+          ":approved": "approved", ":job": payload.jobKey, ":lead": run.leadId,
+          ":version": payload.consentVersion, ":task": task.taskDefinitionArn,
+          ":fingerprint": leadFingerprint, ":url": lead.canonicalUrl,
+          ":now": now } } },
+      { ConditionCheck: { TableName: this.table,
+        Key: { pk: `LEAD#${run.leadId}`, sk: "VERIFIED" },
+        ConditionExpression: "#status=:open AND leadId=:lead AND jobKey=:job AND canonicalUrl=:url AND sourceKey=:source AND provenance=:provenance AND verifiedAtEpoch=:verified AND attribute_not_exists(embeddedApplicationUrl) AND expiresAt>:now",
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: { ":open": "open", ":lead": run.leadId,
+          ":job": payload.jobKey, ":url": lead.canonicalUrl, ":source": lead.sourceKey,
+          ":provenance": lead.provenance, ":verified": lead.verifiedAtEpoch,
+          ":now": now } } },
+      { ConditionCheck: { TableName: this.table, Key: { pk, sk: payload.jobKey },
+        ConditionExpression: "attribute_not_exists(pk)" } },
+      { ConditionCheck: { TableName: this.entitlementTable,
+        Key: { pk: exact.pk, sk: exact.sk },
+        ConditionExpression: "attribute_exists(pk) AND #record=:record",
+        ExpressionAttributeNames: { "#record": "record" },
+        ExpressionAttributeValues: { ":record": exact.record } } },
+      { ConditionCheck: { TableName: this.entitlementTable,
+        Key: { pk: exact.pk, sk: entitlementStateKey },
+        ConditionExpression: "revision=:revision",
+        ExpressionAttributeValues: { ":revision": stable.revision } } },
       { Put: { TableName: this.table, Item: { ...promptKey,
         candidateId: payload.candidateId, runId: payload.runId,
         subjectId: payload.subjectId, promptId: payload.promptId,
-        job: run.job, jobKey: payload.jobKey, formFingerprint: payload.formFingerprint,
+        job: run.job, jobKey: payload.jobKey, leadId: run.leadId,
+        reviewedLeadFingerprint: leadFingerprint,
+        formFingerprint: payload.formFingerprint,
         questionFingerprint: payload.questionFingerprint,
         questionText: payload.question.question, capturedAtEpoch: payload.capturedAtEpoch,
         expiresAtEpoch: payload.expiresAtEpoch, consentVersion: payload.consentVersion,
         state: "needs_human", attestedBy: payload.attestedBy,
-        snapshotSha256: payload.snapshotSha256, leaseToken: payload.leaseToken,
-        reviewedFormActionEpoch: action.reviewedAtEpoch },
+        snapshotSha256: payload.snapshotSha256, leaseToken: payload.leaseToken },
         ConditionExpression: "attribute_not_exists(pk)" } },
     ] }));
   }
@@ -212,32 +280,30 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
       || value.promptId !== promptId || value.jobKey !== officialJobKey(value.job)
       || !this.keys.has(value.attestedBy) || !Number.isSafeInteger(now)
       || now < value.capturedAtEpoch || now >= value.expiresAtEpoch
-      || value.expiresAtEpoch - value.capturedAtEpoch > 3600) return undefined;
-    // The approval handler rechecks consent, and its create transaction fences
-    // every relevant row. Avoid even displaying a stale prompt after deletion,
-    // run replacement, consent withdrawal, or form-action revocation.
+      || value.expiresAtEpoch - value.capturedAtEpoch > MAX_PROMPT_SECONDS) return undefined;
+    // The owner has finished the browser task. Its lease and short permit may
+    // expire; the durable terminal handoff and immutable capture remain for
+    // job-seeker review. A fresh retry must revalidate the employer form.
     const pk = itemKey.pk;
     const read = async (sk: string) => (await this.db.send(new GetCommand({
       TableName: this.table, Key: { pk, sk }, ConsistentRead: true }))).Item;
-    const [deleted, runRaw, consent, action, lease] = await Promise.all([
+    const [deleted, runRaw, consent, dispatch, intent] = await Promise.all([
       read("DELETED"), read(`RUN#${runId}`), read(`CONSENT#${runId}`),
-      read(`REVIEWED_FORM_ACTION#${runId}`), read("LEASE"),
+      read(`DISPATCH#${runId}`), read(value.jobKey),
     ]);
     const run = runSchema.safeParse(runRaw);
-    if (deleted || !run.success || run.data.candidateId !== candidateId
+    if (deleted || intent || !run.success || run.data.candidateId !== candidateId
       || run.data.runId !== runId || run.data.subjectId !== value.subjectId
+      || run.data.leadId !== value.leadId
       || run.data.jobKey !== value.jobKey || run.data.consentVersion !== value.consentVersion
       || officialJobKey(run.data.job) !== value.jobKey
       || consent?.runId !== runId || consent.version !== value.consentVersion
       || consent.state !== "granted" || consent.scope !== "apply-one-job"
-      || action?.state !== "reviewed" || action.candidateId !== candidateId
-      || action.runId !== runId || action.jobKey !== value.jobKey
-      || action.ownerToken !== value.leaseToken
-      || action.consentVersion !== value.consentVersion
-      || action.reviewedAtEpoch !== value.reviewedFormActionEpoch
-      || action.expiresAtEpoch <= now
-      || lease?.ownerToken !== value.leaseToken || lease.runId !== runId
-      || !Number.isSafeInteger(lease.expiresAt) || lease.expiresAt <= now) return undefined;
+      || dispatch?.candidateId !== candidateId || dispatch.runId !== runId
+      || dispatch.state !== "needs_human" || dispatch.reviewedRetryRunId !== undefined
+      || dispatch.handoffLeaseToken !== value.leaseToken
+      || !uuid.safeParse(dispatch.handoffArtifactId).success
+      || !digest.safeParse(dispatch.handoffSha256).success) return undefined;
     return { candidateId, runId, subjectId: value.subjectId, promptId,
       job: value.job, formFingerprint: value.formFingerprint,
       questionFingerprint: value.questionFingerprint, questionText: value.questionText,
