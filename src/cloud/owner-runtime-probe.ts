@@ -137,7 +137,10 @@ export async function chromiumProbe(): Promise<ProbeResult[]> {
       page.context().on("response", response => {
         if (response.url().startsWith("https://1.1.1.1/")) publicResponse = true;
       });
-      const popupReady = page.waitForEvent("popup", { timeout: timeoutMs }).catch(() => undefined);
+      // The page-level popup event waits for its initial navigation to finish.
+      // On a blocked network that event may never arrive, even though the
+      // window was created. Observe the context's new page instead.
+      const popupReady = page.context().waitForEvent("page", { timeout: timeoutMs }).catch(() => undefined);
       await page.getByRole("button", { name: "open" }).click();
       const popup = await popupReady;
       if (!popup) results.push({ probe: "chromium-popup", result: "inconclusive", detail: "not-created" });
