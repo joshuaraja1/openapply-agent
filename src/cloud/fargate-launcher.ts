@@ -31,7 +31,9 @@ export interface FargateLaunchConfig {
   maxConcurrentTasks?: number;
   environment: "staging";
   /** Selected only for one operator-reviewed run; omitted means preview. */
-  realSubmission?: { taskDefinitionArn: string; taskRoleArn: string; runId: string };
+  realSubmission?: { taskDefinitionArn: string; taskRoleArn: string; runId: string;
+    /** Separate NAT-free subnet and restricted security group. */
+    subnets: readonly string[]; securityGroupId: string };
 }
 
 export interface FargateStopConfig {
@@ -65,7 +67,12 @@ function validated(config: FargateLaunchConfig): FargateLaunchConfig {
   if (config.realSubmission && (!/^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task-definition\/[A-Za-z0-9_-]+:\d+$/.test(config.realSubmission.taskDefinitionArn)
     || config.realSubmission.taskDefinitionArn === config.taskDefinitionArn
     || !/^arn:aws[a-z-]*:iam::\d{12}:role\/[A-Za-z0-9_+=,.@\/-]+$/.test(config.realSubmission.taskRoleArn)
-    || !uuid.safeParse(config.realSubmission.runId).success)) {
+    || !uuid.safeParse(config.realSubmission.runId).success
+    || !/^sg-[a-f0-9]+$/.test(config.realSubmission.securityGroupId)
+    || config.realSubmission.securityGroupId === config.securityGroupId
+    || config.realSubmission.subnets.length < 1 || config.realSubmission.subnets.length > 3
+    || config.realSubmission.subnets.some(value => !/^subnet-[a-f0-9]+$/.test(value)
+      || config.subnets.includes(value)))) {
     throw new Error("Invalid real submission task configuration");
   }
   return config;
@@ -333,12 +340,14 @@ export async function launchQueuedFargateRun(candidateId: string, runId: string,
   }
   const selectedTask = config.realSubmission?.taskDefinitionArn ?? config.taskDefinitionArn;
   const realSubmission = config.realSubmission !== undefined;
+  const selectedSubnets = config.realSubmission?.subnets ?? config.subnets;
+  const selectedSecurityGroup = config.realSubmission?.securityGroupId ?? config.securityGroupId;
   if (!await ports.authorize(candidateId, runId)) throw new Error("Run launch unauthorized");
   const configHash = createHash("sha256").update(JSON.stringify({
     cluster: config.clusterArn, task: selectedTask,
     role: config.realSubmission?.taskRoleArn ?? config.taskRoleArn,
-    subnets: [...config.subnets].sort(),
-    securityGroup: config.securityGroupId, container: config.containerName,
+    subnets: [...selectedSubnets].sort(),
+    securityGroup: selectedSecurityGroup, container: config.containerName,
     queue: config.queueUrl,
   })).digest("hex");
   const clientToken = createHash("sha256").update(`${candidateId}:${runId}`).digest("hex");
@@ -370,7 +379,7 @@ export async function launchQueuedFargateRun(candidateId: string, runId: string,
     startedBy: runId,
     enableExecuteCommand: false,
     networkConfiguration: { awsvpcConfiguration: {
-      subnets: [...config.subnets].sort(), securityGroups: [config.securityGroupId],
+      subnets: [...selectedSubnets].sort(), securityGroups: [selectedSecurityGroup],
       assignPublicIp: "DISABLED",
     } },
     overrides: { taskRoleArn: config.realSubmission?.taskRoleArn ?? config.taskRoleArn,

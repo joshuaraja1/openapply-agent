@@ -19,6 +19,15 @@ function required(name: string): string {
   return value;
 }
 
+/** Fail closed after permit approval if the reviewed network was not supplied. */
+export function reviewedNetworkFromEnv(env: NodeJS.ProcessEnv): {
+  subnets: string[]; securityGroupId: string } {
+  const subnets = env.REVIEWED_PRIVATE_SUBNET_IDS?.trim();
+  const securityGroupId = env.REVIEWED_ECS_SECURITY_GROUP_ID?.trim();
+  if (!subnets || !securityGroupId) throw new Error("Reviewed isolated network unavailable");
+  return { subnets: subnets.split(","), securityGroupId };
+}
+
 function configFromEnv(): FargateLaunchConfig {
   if (required("FARGATE_LAUNCH_ENABLED") !== "true") throw new Error("Fargate launch disabled");
   return { enabled: true, environment: "staging",
@@ -46,7 +55,8 @@ async function configForRun(config: FargateLaunchConfig, db: DynamoDBDocumentCli
     .loadIdentity(candidateId, runId);
   const allowed = await new DynamoRealSubmissionPermit(db, config.ledgerTable, operatorIds)
     .allows(candidateId, runId, identity.job, identity.consentVersion, taskDefinitionArn);
-  return allowed ? { ...config, realSubmission: { taskDefinitionArn, taskRoleArn, runId } } : config;
+  return allowed ? { ...config, realSubmission: { taskDefinitionArn, taskRoleArn, runId,
+    ...reviewedNetworkFromEnv(process.env) } } : config;
 }
 
 async function readSigningKey(): Promise<Buffer> {

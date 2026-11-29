@@ -62,6 +62,14 @@ Parameters:
   EcsSecurityGroupId:
     Type: String
     Default: ''
+  ReviewedPrivateSubnetIds:
+    Type: CommaDelimitedList
+    Default: ''
+    Description: NAT-free isolated subnets for reviewed tasks; never reuse preview subnets.
+  ReviewedEcsSecurityGroupId:
+    Type: String
+    Default: ''
+    Description: Restricted egress security group for reviewed tasks; never reuse preview group.
   EcsContainerName:
     Type: String
     Default: browser-worker
@@ -98,6 +106,10 @@ Rules:
         AssertDescription: The reviewed task role is required.
       - Assert: !Not [!Equals [!Ref EcsReviewedGreenhouseExecutionRoleArn, '']]
         AssertDescription: The reviewed execution role is required.
+      - Assert: !Not [!Equals [!Ref ReviewedEcsSecurityGroupId, '']]
+        AssertDescription: A separate restricted egress security group is required.
+      - Assert: !Not [!Equals [!Ref ReviewedEcsSecurityGroupId, !Ref EcsSecurityGroupId]]
+        AssertDescription: Reviewed runs cannot reuse the preview NAT security group.
   EnabledConfiguration:
     RuleCondition: !Equals [!Ref EnableFargateLauncher, 'true']
     Assertions:
@@ -232,6 +244,8 @@ Resources:
           ECS_TASK_ROLE_ARN: !Ref EcsTaskRoleArn
           PRIVATE_SUBNET_IDS: !Join [',', !Ref PrivateSubnetIds]
           ECS_SECURITY_GROUP_ID: !Ref EcsSecurityGroupId
+          REVIEWED_PRIVATE_SUBNET_IDS: !Join [',', !Ref ReviewedPrivateSubnetIds]
+          REVIEWED_ECS_SECURITY_GROUP_ID: !Ref ReviewedEcsSecurityGroupId
           ECS_CONTAINER_NAME: !Ref EcsContainerName
           APPLICATION_QUEUE_URL: !Sub 'https://sqs.${AWS::Region}.amazonaws.com/${AWS::AccountId}/${ApplicationQueueName}'
 

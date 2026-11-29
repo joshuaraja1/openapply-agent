@@ -1,0 +1,159 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disabled-by-default NAT-free staging network for reviewed browser isolation drills. No employer access.
+
+Parameters:
+  EnableReviewedIsolation:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  AvailabilityZone:
+    Type: AWS::EC2::AvailabilityZone::Name
+  PrivateSubnetCidr:
+    Type: String
+    Default: 172.31.97.0/24
+    Description: Unused CIDR in the VPC; verify before enablement.
+  S3PrefixListId:
+    Type: String
+    Default: ''
+    Description: Regional com.amazonaws.region.s3 managed prefix list ID.
+
+Conditions:
+  Enabled: !Equals [!Ref EnableReviewedIsolation, 'true']
+
+Rules:
+  EnabledConfiguration:
+    RuleCondition: !Equals [!Ref EnableReviewedIsolation, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref S3PrefixListId, '']]
+        AssertDescription: S3 gateway endpoint prefix list ID is required.
+
+Resources:
+  IsolatedSubnet:
+    Type: AWS::EC2::Subnet
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref VpcId
+      AvailabilityZone: !Ref AvailabilityZone
+      CidrBlock: !Ref PrivateSubnetCidr
+      MapPublicIpOnLaunch: false
+      Tags: [{ Key: Name, Value: openapply-staging-reviewed-isolated }]
+
+  IsolatedRouteTable:
+    Type: AWS::EC2::RouteTable
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref VpcId
+
+  IsolatedRouteAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: Enabled
+    Properties:
+      SubnetId: !Ref IsolatedSubnet
+      RouteTableId: !Ref IsolatedRouteTable
+
+  EndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: Enabled
+    Properties:
+      GroupDescription: Private AWS endpoints for isolated reviewed browser tasks
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - { IpProtocol: '-1', CidrIp: 127.0.0.1/32 }
+
+  ReviewedTaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: Enabled
+    Properties:
+      GroupDescription: Reviewed browser tasks may reach only private AWS endpoints and S3
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationSecurityGroupId: !GetAtt EndpointSecurityGroup.GroupId
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationPrefixListId: !Ref S3PrefixListId
+
+  EndpointIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: Enabled
+    Properties:
+      GroupId: !GetAtt EndpointSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      SourceSecurityGroupId: !GetAtt ReviewedTaskSecurityGroup.GroupId
+
+  S3GatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Gateway
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
+      RouteTableIds: [!Ref IsolatedRouteTable]
+
+  EcrApiEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ecr.api'
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref IsolatedSubnet]
+      SecurityGroupIds: [!GetAtt EndpointSecurityGroup.GroupId]
+
+  EcrDockerEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ecr.dkr'
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref IsolatedSubnet]
+      SecurityGroupIds: [!GetAtt EndpointSecurityGroup.GroupId]
+
+  LogsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.logs'
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref IsolatedSubnet]
+      SecurityGroupIds: [!GetAtt EndpointSecurityGroup.GroupId]
+
+  LambdaEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.lambda'
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref IsolatedSubnet]
+      SecurityGroupIds: [!GetAtt EndpointSecurityGroup.GroupId]
+
+Outputs:
+  IsolatedSubnetId:
+    Condition: Enabled
+    Value: !Ref IsolatedSubnet
+  ReviewedTaskSecurityGroupId:
+    Condition: Enabled
+    Value: !GetAtt ReviewedTaskSecurityGroup.GroupId
+  EndpointSecurityGroupId:
+    Condition: Enabled
+    Value: !GetAtt EndpointSecurityGroup.GroupId
+  S3GatewayEndpointId:
+    Condition: Enabled
+    Value: !Ref S3GatewayEndpoint
+  S3PrefixListId:
+    Condition: Enabled
+    Value: !Ref S3PrefixListId
