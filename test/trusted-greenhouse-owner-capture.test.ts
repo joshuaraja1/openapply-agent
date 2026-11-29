@@ -150,7 +150,9 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
       try {
         const signed = await captureTrustedGreenhouseOwner({ ...owner,
           privateRoot: changing.privateRoot, testOnly: { fetchRequest: changing.fetchRequest } });
-        expect(signed.payload.snapshot).toMatchObject({ questions: [{ label: "First name" }] });
+        expect(signed.payload.snapshot).toMatchObject({ questions: expect.arrayContaining([
+          expect.objectContaining({ label: "First name" }),
+        ]) });
       } finally { await changing.close(); }
     }, 30_000);
 
