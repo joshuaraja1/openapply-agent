@@ -91,6 +91,10 @@ The save service verifies that proof before any vault upload. A matching ARN
 string alone is insufficient. A future launcher must generate a different key
 per handoff, provision its private half only to that task, verify the ECS task
 identity before binding, and destroy the private half when the task stops.
+The verifier caps the parsed capture state before hashing and the vault has
+its own plaintext bound. The private capture transport must also cap raw
+request bytes before JSON parsing or cloning, so an oversized body cannot
+consume unbounded memory upstream of the verifier.
 Until that launcher and private capture transport exist, this remains a
 disabled contract and not an operational site-login feature.
 

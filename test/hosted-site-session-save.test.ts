@@ -124,6 +124,17 @@ describe("trusted hosted site session save", () => {
     expect(value.vault.putSiteSession).not.toHaveBeenCalled();
   });
 
+  it("rejects an oversized capture before hashing or vault upload", async () => {
+    const value = fixture();
+    const signed = await value.capture();
+    const captured = { ...signed, browserState: structuredClone(signed.browserState) };
+    captured.browserState.cookies[0]!.value = "x".repeat(121 * 1024);
+    value.capture.mockResolvedValueOnce(captured);
+    await expect(saveHostedSiteSession(candidate, handoff, host, value.ports, () => now))
+      .rejects.toThrow("oversized");
+    expect(value.vault.putSiteSession).not.toHaveBeenCalled();
+  });
+
   it("rejects changed task binding after capture before reserving upload", async () => {
     const value = fixture();
     value.intents.requireConsented.mockResolvedValueOnce({ ownerTaskArn: taskArn,
@@ -134,6 +145,27 @@ describe("trusted hosted site session save", () => {
       .rejects.toThrow("binding changed");
     expect(value.intents.reserveSave).not.toHaveBeenCalled();
     expect(value.vault.putSiteSession).not.toHaveBeenCalled();
+  });
+
+  it("encrypts the signed snapshot when the capture result mutates during an await", async () => {
+    const value = fixture();
+    const signed = await value.capture();
+    const captured = { ...signed, browserState: structuredClone(signed.browserState) };
+    const original = structuredClone(captured.browserState);
+    value.capture.mockResolvedValueOnce(captured);
+    let encrypted: { capturedAt: string; browserState: typeof state } | undefined;
+    value.vault.putSiteSession.mockImplementationOnce(async (_candidate, _artifact, bytes) => {
+      encrypted = JSON.parse(Buffer.from(bytes).toString("utf8"));
+    });
+    value.ports.assertCandidateActive = vi.fn(async () => {
+      if (value.ports.assertCandidateActive.mock.calls.length === 2) {
+        captured.browserState.cookies[0]!.value = "injected-after-proof";
+        captured.capturedAt = new Date(now.getTime() + 20_000).toISOString();
+      }
+    });
+    await saveHostedSiteSession(candidate, handoff, host, value.ports, () => now);
+    expect(encrypted?.browserState).toEqual(original);
+    expect(encrypted?.capturedAt).toBe(now.toISOString());
   });
 
   it("purges every orphan version before restoring retryable consent after activation fails", async () => {

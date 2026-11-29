@@ -35,7 +35,12 @@ export async function saveHostedSiteSession(candidateId: string, handoffId: stri
     throw new Error("Site session is already active or being purged");
   }
   const captured = await ports.capture(candidateId, handoffId, siteHost, intent.ownerTaskArn);
-  verifySiteCaptureProof(captured, { candidateId, handoffId, siteHost,
+  // Capture callbacks may retain and mutate their return value while the save
+  // waits on account/intent checks. Verify and encrypt the same private copy.
+  const browserState = structuredClone(captured.browserState);
+  const capturedAt = captured.capturedAt;
+  verifySiteCaptureProof({ taskArn: captured.taskArn, capturedAt,
+    signature: captured.signature, browserState }, { candidateId, handoffId, siteHost,
     taskArn: intent.ownerTaskArn, publicKey: intent.capturePublicKey,
     nonce: intent.captureNonce }, clock());
   await ports.assertCandidateActive(candidateId);
@@ -47,11 +52,11 @@ export async function saveHostedSiteSession(candidateId: string, handoffId: stri
     throw new Error("Site capture binding changed");
   }
   const artifactId = randomUUID();
-  const capturedEpoch = Date.parse(captured.capturedAt);
+  const capturedEpoch = Date.parse(capturedAt);
   const expiresAt = new Date(capturedEpoch + 30 * 86400 * 1000).toISOString();
   const plaintext = encodeHostedSiteSession({ version: 1, candidateId, artifactId,
-    siteHost, capturedAt: captured.capturedAt, expiresAt,
-    browserState: captured.browserState }, { candidateId, artifactId, siteHost }, clock());
+    siteHost, capturedAt, expiresAt,
+    browserState }, { candidateId, artifactId, siteHost }, clock());
   try {
     await ports.intents.reserveSave(candidateId, handoffId, siteHost, artifactId, nowEpoch);
   } catch (error) { plaintext.fill(0); throw error; }
