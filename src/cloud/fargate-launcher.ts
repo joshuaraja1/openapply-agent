@@ -75,6 +75,10 @@ function validated(config: FargateLaunchConfig): FargateLaunchConfig {
       || config.subnets.includes(value)))) {
     throw new Error("Invalid real submission task configuration");
   }
+  // This branch still targets the legacy browser-derived POST/receipt path.
+  // Keep it impossible to launch until the separate trusted sender and
+  // employer attestation are wired end to end.
+  if (config.realSubmission) throw new Error("Legacy real submission launch is disabled");
   return config;
 }
 
