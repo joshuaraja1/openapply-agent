@@ -42,14 +42,20 @@ default, has no signer or candidate access, and uses 0.5 vCPU / 2 GiB with a
 writable temporary Chromium profile. The fixed probes use only an
 `unauthorized-<nonce>.example.org` DNS name, public DNS test IPs, and
 `1.1.1.1`; logs contain the nonce and result codes, not credentials or form
-contents. A successful public connection or inconclusive popup aborts the
-probe. After results it stays alive for the independent ECS watchdog; the
-process watchdog kills it at 880 seconds if ECS does not stop it first.
+contents. A public DNS response, successful public connection, or inconclusive
+popup aborts the probe. An NXDOMAIN or NODATA reply from `8.8.8.8` is a public
+DNS response and therefore an escape. TCP refusal, TLS errors, timeouts, and
+missing WebRTC candidates remain `awaiting-aws-evidence`; they do not prove
+that a packet was denied. If there is no observed escape or inconclusive
+probe, the task reports `awaiting-aws-evidence` and stays alive for the
+independent ECS watchdog. The process watchdog kills it at 880 seconds if
+ECS does not stop it first.
 
-An application log saying `blocked` is insufficient evidence by itself.
-Confirm DNS Firewall `BLOCK` for the nonce in Resolver query logs and public
-TCP/UDP rejection in VPC Flow Logs, plus task `stoppedAt` and watchdog
-`StopTask` timing. AmazonProvidedDNS traffic is omitted from VPC Flow Logs.
+The application log never declares an isolation pass. Confirm DNS Firewall
+`BLOCK` for the nonce in Resolver query logs and public TCP/UDP `REJECT` or
+route absence in VPC Flow Logs, plus task `stoppedAt` and watchdog `StopTask`
+timing. A public `ACCEPT` flow fails the drill, even if the browser logged a
+TLS error. AmazonProvidedDNS traffic is omitted from VPC Flow Logs.
 The direct-IP WebRTC STUN probe verifies that no public candidate appears;
 the flow logs establish that its packet was denied. The probe does not validate
 employer browser traffic, which uses a separate network path.
