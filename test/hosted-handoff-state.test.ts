@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { chromium } from "playwright";
 import { decodeHostedHandoff, encodeHostedHandoff, type HostedHandoffState }
   from "../src/cloud/hosted-handoff-state.js";
 import { HostedSubmissionBlocked } from "../src/cloud/hosted-submission-blocked.js";
@@ -10,7 +11,8 @@ const capturedAt = "2026-11-28T04:00:00.000Z";
 const state: HostedHandoffState = { version: 1, candidateId, runId, job,
   formUrl: "https://jobs.example.com/apply/123", resumeSha256: "a".repeat(64),
   capturedAt, blockerCodes: ["unknown-required-field"], browserState: {
-    cookies: [{ name: "session", value: "private", domain: "jobs.example.com" }],
+    cookies: [{ name: "session", value: "private", domain: "jobs.example.com", path: "/",
+      expires: -1, httpOnly: true, secure: true, sameSite: "Lax" }],
     origins: [{ origin: "https://jobs.example.com", localStorage: [] }],
   } };
 const expected = { candidateId, runId, job, employerHost: "jobs.example.com" };
@@ -43,6 +45,36 @@ describe("hosted handoff checkpoint", () => {
     expect(restored.blockerCodes).toContain("unknown-required-field");
     bytes.fill(0);
   });
+  it("rejects cookie URL overrides and unexpected origin storage before restoration", () => {
+    const cookie = state.browserState.cookies[0] as Record<string, unknown>;
+    for (const change of [
+      { url: "https://evil.example/" },
+      { partitionKey: "https://evil.example" },
+      { path: "relative" },
+      { secure: "true" },
+    ]) {
+      expect(() => encodeHostedHandoff({ ...state, browserState: {
+        ...state.browserState, cookies: [{ ...cookie, ...change }],
+      } })).toThrow();
+    }
+    const poisoned = Buffer.from(JSON.stringify({ ...state, browserState: {
+      ...state.browserState, cookies: [{ ...cookie, url: "https://evil.example/" }],
+    } }), "utf8");
+    expect(() => decodeHostedHandoff(poisoned, expected,
+      new Date("2026-11-28T04:01:00Z"))).toThrow();
+    poisoned.fill(0);
+    expect(() => encodeHostedHandoff({ ...state, browserState: {
+      ...state.browserState, origins: [{ origin: "https://jobs.example.com/path", localStorage: [] }],
+    } })).toThrow();
+    expect(() => encodeHostedHandoff({ ...state, browserState: {
+      ...state.browserState, origins: [{ origin: "https://jobs.example.com",
+        localStorage: [{ name: "answer", value: "yes", url: "https://evil.example" }] }],
+    } })).toThrow();
+    expect(() => encodeHostedHandoff({ ...state, browserState: {
+      ...state.browserState, origins: [{ origin: "https://jobs.example.com",
+        localStorage: [{ name: "answer", value: "yes" }, { name: "answer", value: "no" }] }],
+    } })).toThrow();
+  });
   it("logs only a generic blocked error, with bounded codes", () => {
     const error = new HostedSubmissionBlocked({ blockerCodes: ["unknown-required-field"],
       formUrl: state.formUrl, browserState: Buffer.from("{}"),
@@ -51,5 +83,22 @@ describe("hosted handoff checkpoint", () => {
     expect(error.blockerCodes).toEqual(["unknown-required-field"]);
     expect(() => new HostedSubmissionBlocked({ ...error.details,
       blockerCodes: ["private question text!"] })).toThrow();
+  });
+});
+
+describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")("Playwright handoff state", () => {
+  it("accepts the browser's real same-host cookie shape", async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const context = await browser.newContext();
+      await context.addCookies([{ name: "session", value: "private",
+        url: "https://jobs.example.com/", secure: true, sameSite: "Lax" }]);
+      const browserState = await context.storageState();
+      const bytes = encodeHostedHandoff({ ...state, browserState });
+      expect(decodeHostedHandoff(bytes, expected,
+        new Date("2026-11-28T04:01:00Z")).browserState).toEqual(browserState);
+      bytes.fill(0);
+      await context.close();
+    } finally { await browser.close(); }
   });
 });

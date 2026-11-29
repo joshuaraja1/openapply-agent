@@ -30,8 +30,17 @@ function verifyBrowserState(value: HostedHandoffState["browserState"], host: str
     throw new Error("Handoff browser state is invalid");
   }
   for (const item of value.cookies) {
-    if (!item || typeof item !== "object") throw new Error("Handoff cookie is invalid");
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Handoff cookie is invalid");
     const cookie = item as Record<string, unknown>;
+    const allowed = new Set(["name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite", "partitionKey"]);
+    if (Object.keys(cookie).some(key => !allowed.has(key))
+      || typeof cookie.path !== "string" || !cookie.path.startsWith("/")
+      || typeof cookie.expires !== "number" || !Number.isFinite(cookie.expires)
+      || typeof cookie.httpOnly !== "boolean" || typeof cookie.secure !== "boolean"
+      || !["Strict", "Lax", "None"].includes(String(cookie.sameSite))
+      || (cookie.partitionKey !== undefined && cookie.partitionKey !== `https://${host}`)) {
+      throw new Error("Handoff cookie has unsafe fields");
+    }
     if (typeof cookie.domain !== "string"
       || cookie.domain.replace(/^\./, "").toLowerCase() !== host
       || typeof cookie.name !== "string" || typeof cookie.value !== "string") {
@@ -39,11 +48,25 @@ function verifyBrowserState(value: HostedHandoffState["browserState"], host: str
     }
   }
   for (const item of value.origins) {
-    if (!item || typeof item !== "object") throw new Error("Handoff origin is invalid");
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Handoff origin is invalid");
     const origin = item as Record<string, unknown>;
-    if (typeof origin.origin !== "string" || officialOrigin(origin.origin).origin !== `https://${host}`
+    if (Object.keys(origin).some(key => key !== "origin" && key !== "localStorage")) {
+      throw new Error("Handoff origin has unsafe fields");
+    }
+    if (typeof origin.origin !== "string" || origin.origin !== `https://${host}`
       || !Array.isArray(origin.localStorage) || origin.localStorage.length > 500) {
       throw new Error("Handoff origin is outside the employer host");
+    }
+    const names = new Set<string>();
+    for (const item of origin.localStorage) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        throw new Error("Handoff local storage entry is invalid");
+      }
+      const entry = item as Record<string, unknown>;
+      if (Object.keys(entry).some(key => key !== "name" && key !== "value")
+        || typeof entry.name !== "string" || typeof entry.value !== "string"
+        || names.has(entry.name)) throw new Error("Handoff local storage entry is invalid");
+      names.add(entry.name);
     }
   }
 }

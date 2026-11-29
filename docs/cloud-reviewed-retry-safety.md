@@ -8,6 +8,12 @@ save the answer through the authenticated exact-question approval flow, or save
 revised profile facts, before starting a reviewed retry. The old page's edits
 must never be inferred from the handoff.
 
+The version 1 checkpoint accepts only Playwright's cookie and local-storage
+fields for the exact employer host. It rejects a cookie URL override, a foreign
+partition key, extra origin data, and malformed or duplicated storage entries
+before the encrypted checkpoint can be read back into a browser. This is a
+restore boundary, not a saved form draft or an editing interface.
+
 The retry creates a new run and a fresh browser context. It rechecks the exact
 official job and re-snapshots the current form. Source-run answers can be reused
 only when the new form, question, lead, consent, and retry pointers still match.
