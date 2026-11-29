@@ -4,7 +4,7 @@ import { InvokeCommand, type LambdaClient } from "@aws-sdk/client-lambda";
 import { candidateArtifactSessionPolicy, issueCandidateArtifactCredentials,
   mintArtifactRunCapability, storeEncryptedHandoff, storeEncryptedReceipt, verifyArtifactRunCapability } from "../src/cloud/artifact-credential-broker.js";
 import { requestScopedArtifactCredentials, uploadEncryptedHandoff, uploadEncryptedReceipt } from "../src/cloud/aws-artifact-broker-client.js";
-import { handoffObjectKey, questionApprovalObjectKey, receiptObjectKey } from "../src/cloud/candidate-vault.js";
+import { artifactObjectKey, handoffObjectKey, questionApprovalObjectKey, receiptObjectKey } from "../src/cloud/candidate-vault.js";
 
 const candidateId = "00000000-0000-4000-8000-000000000001";
 const otherCandidateId = "00000000-0000-4000-8000-000000000002";
@@ -17,6 +17,7 @@ const config = { dataRoleArn: "arn:aws:iam::123456789012:role/openapply-artifact
   artifactBucket: "openapply-private-test", kmsKeyArn:
     "arn:aws:kms:us-east-1:123456789012:key/00000000-0000-4000-8000-000000000004" };
 const receiptId = "00000000-0000-4000-8000-000000000006";
+const profileArtifactId = "00000000-0000-4000-8000-000000000007";
 const job = { provider: "greenhouse", employerId: "employer", requisitionId: "role" };
 const digest = "a".repeat(64);
 const encryptedReceipt = Buffer.from(JSON.stringify({ version: 1, candidateId,
@@ -32,7 +33,8 @@ function fixture() {
       _leaseToken: string, _artifactId: string, _checkedEpoch: number) => true),
     hasHandoffUploadEligibility: vi.fn(async (_candidateId: string, _runId: string,
       _leaseToken: string, _checkedEpoch: number) => true),
-    loadIdentity: vi.fn(async () => ({ subjectId, job, consentVersion: 1 })) };
+    loadIdentity: vi.fn(async () => ({ subjectId, job, consentVersion: 1 })),
+    loadProfileArtifactId: vi.fn(async () => profileArtifactId) };
   const billing = { loadEntitlements: vi.fn(async () => [{ kind: "free-grant", subjectId,
     grantId: "beta", approvedBy: "admin", startsAt: "2026-11-25T00:00:00.000Z",
     endsAt: "2026-12-01T00:00:00.000Z", revokedAt: null }]) };
@@ -57,7 +59,7 @@ describe("candidate-scoped artifact credentials", () => {
     expect(() => mintArtifactRunCapability(otherCandidateId, runId, Buffer.alloc(16), nowEpoch)).toThrow();
   });
 
-  it("issues only an exact-candidate S3 and KMS session policy after durable checks", async () => {
+  it("issues only the run's reviewed profile object and KMS decrypt context after durable checks", async () => {
     const ports = fixture();
     const token = mintArtifactRunCapability(candidateId, runId, secret, nowEpoch);
     const grant = await issueCandidateArtifactCredentials(token, leaseToken, secret, nowEpoch, config, ports);
@@ -69,18 +71,22 @@ describe("candidate-scoped artifact credentials", () => {
     const command = ports.send.mock.calls[0]?.[0] as AssumeRoleCommand;
     expect(command.input.DurationSeconds).toBe(900);
     const policy = JSON.parse(command.input.Policy!);
-    expect(policy.Statement[0].Resource).toEqual([
-      `arn:aws:s3:::openapply-private-test/candidates/${candidateId}/artifacts/*`,
-      `arn:aws:s3:::openapply-private-test/candidates/${candidateId}/runs/${runId}/handoffs/*`,
-    ]);
+    expect(policy.Statement[0].Resource).toBe(
+      `arn:aws:s3:::openapply-private-test/${artifactObjectKey(candidateId, profileArtifactId)}`);
     expect(policy.Statement[0].Action).toEqual(["s3:GetObject"]);
     expect(policy.Statement[1].Condition.StringEquals["kms:EncryptionContext:candidateId"]).toBe(candidateId);
+    expect(policy.Statement[1].Condition.StringEquals["kms:EncryptionContext:artifactId"])
+      .toBe(profileArtifactId);
     expect(policy.Statement[1].Condition.Null["kms:EncryptionContext:purpose"]).toBe("true");
     const approvalArn = `arn:aws:s3:::openapply-private-test/${questionApprovalObjectKey(
       candidateId, receiptId)}`;
-    expect(policy.Statement[0].Resource.every((arn: string) =>
-      !approvalArn.startsWith(arn.slice(0, -1)))).toBe(true);
+    expect(policy.Statement[0].Resource).not.toBe(approvalArn);
+    expect(policy.Statement[0].Resource).not.toBe(
+      `arn:aws:s3:::openapply-private-test/${artifactObjectKey(candidateId, receiptId)}`);
+    expect(policy.Statement[0].Resource).not.toBe(
+      `arn:aws:s3:::openapply-private-test/${artifactObjectKey(otherCandidateId, profileArtifactId)}`);
     expect(policy.Statement[1].Action).not.toContain("kms:Encrypt");
+    expect(policy.Statement[2].Action).toEqual(["kms:GenerateDataKey"]);
     expect(JSON.stringify(policy)).not.toContain("s3:PutObject");
     expect(JSON.stringify(policy)).not.toContain("s3:DeleteObject");
   });
@@ -120,11 +126,22 @@ describe("candidate-scoped artifact credentials", () => {
     expect(ports.send).not.toHaveBeenCalled();
   });
 
+  it("fails closed if the trusted run input changes before STS issuance", async () => {
+    const ports = fixture();
+    ports.admission.loadProfileArtifactId.mockResolvedValueOnce(profileArtifactId)
+      .mockResolvedValueOnce(receiptId);
+    const token = mintArtifactRunCapability(candidateId, runId, secret, nowEpoch);
+    await expect(issueCandidateArtifactCredentials(token, leaseToken, secret,
+      nowEpoch, config, ports)).rejects.toThrow("Task artifact input changed");
+    expect(ports.grantFence.reserve).not.toHaveBeenCalled();
+    expect(ports.send).not.toHaveBeenCalled();
+  });
+
   it("rejects unsafe configuration before STS", () => {
     expect(() => candidateArtifactSessionPolicy(candidateId, runId,
-      { ...config, artifactBucket: "../other" })).toThrow();
+      profileArtifactId, { ...config, artifactBucket: "../other" })).toThrow();
     expect(() => candidateArtifactSessionPolicy(candidateId, runId,
-      { ...config, kmsKeyArn: "*" })).toThrow();
+      profileArtifactId, { ...config, kmsKeyArn: "*" })).toThrow();
   });
 
   it("accepts only a broker grant bound to the exact queued candidate and run", async () => {
