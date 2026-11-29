@@ -16,6 +16,21 @@ const rowSchema = z.strictObject({
   lifecycleDueEpoch: z.number().int().positive().optional(),
 });
 export type HostedSiteSessionRow = z.infer<typeof rowSchema>;
+const dueCursorSchema = z.object({
+  pk: z.string(), sk: z.string(), lifecycleState: z.enum(["ACTIVE", "REVOKED"]),
+  lifecycleDueEpoch: z.number().int().positive(),
+});
+export type SiteSessionDueCursor = z.infer<typeof dueCursorSchema>;
+const sweepCursorRowSchema = z.object({
+  pk: z.literal("SWEEP#SITE_SESSION"),
+  sk: z.enum(["STATE#ACTIVE", "STATE#REVOKED"]),
+  version: z.number().int().positive(),
+  cursor: dueCursorSchema.optional(),
+});
+
+function sweepCursorKey(state: "ACTIVE" | "REVOKED") {
+  return { pk: "SWEEP#SITE_SESSION", sk: `STATE#${state}` };
+}
 
 function key(candidateId: string, siteHost: string) {
   return { pk: `CANDIDATE#${uuid.parse(candidateId)}`, sk: `SITE#${canonicalSiteHost(siteHost)}` };
@@ -144,16 +159,18 @@ export class DynamoHostedSiteSessionRegistry {
   /** The GSI is a bounded discovery hint only. Every returned pointer needs a
    * strongly consistent read before lifecycle action. */
   async listDue(state: "ACTIVE" | "REVOKED", nowEpoch: number,
-    limit = 25, cursor?: Record<string, unknown>): Promise<{
-      rows: HostedSiteSessionRow[]; cursor?: Record<string, unknown> }> {
+    limit = 25, cursor?: SiteSessionDueCursor): Promise<{
+      rows: HostedSiteSessionRow[]; cursor?: SiteSessionDueCursor }> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 25) {
       throw new Error("Invalid site session sweep limit");
     }
+    const start = cursor ? dueCursorSchema.parse(cursor) : undefined;
+    if (start && start.lifecycleState !== state) throw new Error("Invalid site session sweep cursor");
     const result = await this.db.send(new QueryCommand({ TableName: this.table,
       IndexName: "LifecycleDueIndex",
       KeyConditionExpression: "lifecycleState=:state AND lifecycleDueEpoch<=:now",
       ExpressionAttributeValues: { ":state": state, ":now": epoch(nowEpoch) },
-      Limit: limit, ...(cursor ? { ExclusiveStartKey: cursor } : {}) }));
+      Limit: limit, ...(start ? { ExclusiveStartKey: start } : {}) }));
     const rows = (result.Items ?? []).map(item => rowSchema.parse(item));
     for (const row of rows) {
       // The GSI can temporarily return an older projection after revocation.
@@ -163,6 +180,45 @@ export class DynamoHostedSiteSessionRegistry {
         throw new Error("Site session due index is invalid");
       }
     }
-    return { rows, ...(result.LastEvaluatedKey ? { cursor: result.LastEvaluatedKey } : {}) };
+    const next = result.LastEvaluatedKey
+      ? dueCursorSchema.parse(result.LastEvaluatedKey) : undefined;
+    if (next && next.lifecycleState !== state) throw new Error("Site session due cursor is invalid");
+    return { rows, ...(next ? { cursor: next } : {}) };
+  }
+
+  async readSweepCursor(state: "ACTIVE" | "REVOKED"): Promise<{
+    version: number; cursor?: SiteSessionDueCursor }> {
+    const lookup = sweepCursorKey(state);
+    const item = (await this.db.send(new GetCommand({ TableName: this.table,
+      Key: lookup, ConsistentRead: true }))).Item;
+    if (!item) return { version: 0 };
+    const row = sweepCursorRowSchema.parse(item);
+    if (row.pk !== lookup.pk || row.sk !== lookup.sk
+      || (row.cursor && row.cursor.lifecycleState !== state)) {
+      throw new Error("Site session sweep cursor row is invalid");
+    }
+    return { version: row.version, ...(row.cursor ? { cursor: row.cursor } : {}) };
+  }
+
+  /** CAS advance is committed before processing the fetched rows. A failed
+   * purge therefore cannot pin every later job seeker behind that row. */
+  async advanceSweepCursor(state: "ACTIVE" | "REVOKED", priorVersion: number,
+    cursor: SiteSessionDueCursor | undefined, nowEpoch: number): Promise<void> {
+    if (!Number.isSafeInteger(priorVersion) || priorVersion < 0 || priorVersion >= Number.MAX_SAFE_INTEGER) {
+      throw new Error("Site session sweep cursor version is invalid");
+    }
+    const next = cursor ? dueCursorSchema.parse(cursor) : undefined;
+    if (next && next.lifecycleState !== state) throw new Error("Invalid site session sweep cursor");
+    await this.db.send(new UpdateCommand({ TableName: this.table,
+      Key: sweepCursorKey(state),
+      UpdateExpression: next
+        ? "SET #version=:next, cursor=:cursor, updatedAtEpoch=:now"
+        : "SET #version=:next, updatedAtEpoch=:now REMOVE cursor",
+      ConditionExpression: priorVersion === 0 ? "attribute_not_exists(pk)"
+        : "#version=:prior",
+      ExpressionAttributeNames: { "#version": "version" },
+      ExpressionAttributeValues: { ":next": priorVersion + 1,
+        ":now": epoch(nowEpoch), ...(priorVersion ? { ":prior": priorVersion } : {}),
+        ...(next ? { ":cursor": next } : {}) } }));
   }
 }

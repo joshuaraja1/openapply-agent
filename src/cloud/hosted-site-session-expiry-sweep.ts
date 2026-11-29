@@ -1,5 +1,6 @@
 import type { CandidateVault } from "./candidate-vault.js";
-import type { DynamoHostedSiteSessionRegistry, HostedSiteSessionRow } from
+import type { DynamoHostedSiteSessionRegistry, HostedSiteSessionRow,
+  SiteSessionDueCursor } from
   "./aws-hosted-site-session-registry.js";
 import { disconnectHostedSiteSession, type SiteSessionTaskStopPort } from
   "./hosted-site-session-lifecycle.js";
@@ -9,7 +10,8 @@ const MAX_PAGES_PER_STATE = 4;
 
 export interface SiteSessionSweepPorts {
   registry: Pick<DynamoHostedSiteSessionRegistry,
-    "listDue" | "read" | "revoke" | "confirmPurged">;
+    "listDue" | "readSweepCursor" | "advanceSweepCursor"
+    | "read" | "revoke" | "confirmPurged">;
   vault: Pick<CandidateVault, "deleteSiteSession">;
   tasks: SiteSessionTaskStopPort;
 }
@@ -24,13 +26,17 @@ export async function sweepExpiredHostedSiteSessions(ports: SiteSessionSweepPort
   }
   const hints: HostedSiteSessionRow[] = [];
   for (const state of ["ACTIVE", "REVOKED"] as const) {
-    let cursor: Record<string, unknown> | undefined;
+    const saved = await ports.registry.readSweepCursor(state);
+    let cursor: SiteSessionDueCursor | undefined = saved.cursor;
     for (let page = 0; page < MAX_PAGES_PER_STATE; page++) {
       const result = await ports.registry.listDue(state, nowEpoch, PAGE_LIMIT, cursor);
       hints.push(...result.rows);
       cursor = result.cursor;
       if (!cursor) break;
     }
+    // Advance before cleanup, including when some objects will remain
+    // tombstoned for retry. At the end of the index, clear the cursor to wrap.
+    await ports.registry.advanceSweepCursor(state, saved.version, cursor, nowEpoch);
   }
   let purged = 0;
   let skipped = 0;

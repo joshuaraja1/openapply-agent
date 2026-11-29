@@ -76,15 +76,38 @@ describe("durable site session registry", () => {
       artifactId, revision: 1, state: "revoked", createdAtEpoch: 100,
       expiresAtEpoch: 200, revokedAtEpoch: 201, purgeComplete: true,
       ttlEpoch: 300,
-    }], LastEvaluatedKey: { pk: "last", sk: "site" } }));
+    }], LastEvaluatedKey: { pk: "last", sk: "site", lifecycleState: "ACTIVE",
+      lifecycleDueEpoch: 200 } }));
     const registry = new DynamoHostedSiteSessionRegistry({ send } as never, table);
     const result = await registry.listDue("ACTIVE", 250, 20);
     expect(result.rows).toHaveLength(1); // stale GSI projection is re-read before action
-    expect(result.cursor).toEqual({ pk: "last", sk: "site" });
+    expect(result.cursor).toEqual({ pk: "last", sk: "site", lifecycleState: "ACTIVE",
+      lifecycleDueEpoch: 200 });
     const command = send.mock.calls[0]![0] as QueryCommand;
     expect(command).toBeInstanceOf(QueryCommand);
     expect(command.input).toMatchObject({ IndexName: "LifecycleDueIndex", Limit: 20,
       ExpressionAttributeValues: { ":state": "ACTIVE", ":now": 250 } });
     await expect(registry.listDue("ACTIVE", 250, 26)).rejects.toThrow("limit");
+  });
+
+  it("persists a versioned cursor and wraps it with a conditional update", async () => {
+    const pointer = { pk: `CANDIDATE#${candidateId}`, sk: `SITE#${siteHost}`,
+      lifecycleState: "ACTIVE" as const, lifecycleDueEpoch: 200 };
+    const send = vi.fn(async (command: unknown) => command instanceof GetCommand
+      ? { Item: { pk: "SWEEP#SITE_SESSION", sk: "STATE#ACTIVE", version: 7,
+        cursor: pointer } } : {});
+    const registry = new DynamoHostedSiteSessionRegistry({ send } as never, table);
+    expect(await registry.readSweepCursor("ACTIVE")).toEqual({ version: 7,
+      cursor: pointer });
+    await registry.advanceSweepCursor("ACTIVE", 7, pointer, 250);
+    await registry.advanceSweepCursor("ACTIVE", 8, undefined, 260);
+    const advance = send.mock.calls[1]![0] as UpdateCommand;
+    const wrap = send.mock.calls[2]![0] as UpdateCommand;
+    expect(advance.input.ConditionExpression).toBe("#version=:prior");
+    expect(advance.input.ExpressionAttributeValues).toMatchObject({ ":prior": 7,
+      ":next": 8, ":cursor": pointer });
+    expect(wrap.input.UpdateExpression).toContain("REMOVE cursor");
+    await expect(registry.advanceSweepCursor("REVOKED", 8, pointer, 260))
+      .rejects.toThrow("cursor");
   });
 });

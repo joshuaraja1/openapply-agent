@@ -75,11 +75,16 @@ restored session. DynamoDB TTL is asynchronous and never grants or denies
 access by itself.
 
 Expired active sessions are discovered through a sparse lifecycle due index.
-The bounded sweeper strongly re-reads every hinted row, skips a renewed
-revision, tombstones expired active rows, and retries revoked rows whose
-cleanup stopped midway. Its schedule and Lambda are disabled by default in
+The bounded sweeper stores a versioned cursor per lifecycle state, advances it
+conditionally before cleanup, strongly re-reads every hinted row, skips a
+renewed revision, tombstones expired active rows, and retries revoked rows
+whose cleanup stopped midway. A failed row cannot indefinitely starve later
+job seekers; the cursor wraps at the end of the index. Its schedule and Lambda
+are disabled by default in
 staging. Activation requires a reviewed immutable Lambda ZIP and exact-version
-digest preflight, a task-stop drill that reaches ECS `STOPPED`, S3 version-purge
+digest preflight, a task-stop drill that reaches ECS `STOPPED` for both the
+browser `TASK` and any dedicated `OWNER_TASK` from the guarded submit path,
+S3 version-purge
 proof, a confirmed alert path, and account-deletion integration. A failed
 cleanup leaves a tombstone and causes the scheduled invocation to fail, so it
 cannot silently claim complete deletion.
