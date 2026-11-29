@@ -46,13 +46,22 @@ primitive; it does not make old local sessions available in the cloud.
    supported provider.
 
 This is a proposed product flow, not an enabled endpoint. It needs an
-authenticated live browser connection, a site-scoped session vault object,
+authenticated live browser connection, site-session vault wiring,
 revocation and deletion wiring, and provider-specific login tests. Do not
 reuse the run-scoped handoff object as an unbounded account-wide cookie jar.
 Do not collect the entire Neo profile or copy its raw cookie database to the
 cloud. A future local-to-cloud import would need its own consent, source
 verification, credential boundary, and deletion review; it is not required
 for the first hosted release.
+
+The site-session vault primitive now has its own `site-sessions/` object prefix,
+KMS encryption purpose, exact-host state validator, 128 KiB plaintext bound,
+and version-purge operation. It is deliberately not exposed to browser-task
+artifact grants. This storage primitive is not a connected-site feature:
+an authenticated, explicit save endpoint; a conditional account/site registry;
+revocation tombstone; active-task stop; and a recheck immediately before site
+use are still required. Deleting an S3 object alone is insufficient if a task
+has already restored its plaintext state.
 
 ## Previously applied jobs
 
