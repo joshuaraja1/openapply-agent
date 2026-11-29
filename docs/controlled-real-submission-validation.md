@@ -1,0 +1,71 @@
+# First consented Greenhouse staging submission
+
+This procedure is for one named job seeker and one exact employer posting after
+that person reviews the application facts and authorizes this submission. It is
+not the public autonomous release path. The staging launcher must stay at one
+task until the two-seeker synthetic drill passes. Never use an employee test
+account, a fake applicant, or a synthetic job to send a real employer form.
+
+## Deployment gate
+
+Staging preparation on 2026-11-29: CloudFormation stack
+`openapply-staging-reviewed-greenhouse` registered task definition
+`openapply-staging-reviewed-greenhouse:2` from source commit `00c572a` and
+immutable ECR digest `sha256:8c51cce14ad2c30db3e62d8e4c660ec2fb2c7e823c436f6209ff3f39f91b14fd`. Its
+container default is `OPENAPPLY_SUBMISSION_MODE=disabled`. The task role has
+one inline policy allowing `lambda:InvokeFunction` on the staging artifact
+broker and no attached policies; the ECS cluster has zero running tasks. The
+launcher and broker still have empty reviewed-task and operator parameters,
+the launcher real-submission switch is `false`, and the preview task remains
+selected with a one-task ceiling. This registration starts no application.
+
+1. Integrate and review the hosted submission PR stack, including the exact
+   Greenhouse adapter, encrypted handoff, queue crash fences, and permit gate.
+   All CI checks must pass on the combined SHA. Build the browser image from
+   that SHA and pin it by ECR digest.
+2. Deploy `deploy/aws/reviewed-greenhouse-task-staging.yaml` with an immutable
+   image digest. The task definition defaults to `OPENAPPLY_SUBMISSION_MODE=disabled`
+   and its task role may invoke only the exact-run broker. Verify the task and
+   execution role ARNs and that no direct DynamoDB, SQS, S3, or KMS grant exists.
+3. Configure the launcher and broker with the exact reviewed task revision and
+   the same explicit AWS reviewer principal ARN. Keep the launcher capacity at
+   one. The launcher switch remains `false` until the synthetic backlog and
+   crash drill passes and the job seeker has given exact-job consent.
+4. When ready for the single validation run, set
+   `EnableReviewedGreenhouseRuns=true`. Every run without a matching permit
+   still launches only the submissions-disabled preview task.
+
+## Permit and observation
+
+The reviewer must use AWS credentials whose STS caller ARN is in both stacks'
+`ReviewedOperatorIds` parameter. The permit CLI reads the current AWS account,
+deployed stack wiring, immutable task definition, paid entitlement, queued run,
+current consent, exact verified Greenhouse URL, and absence of a submission
+intent. The final write is a conditional DynamoDB transaction that also fences
+the reviewed lead URL and verification version. The launcher and broker compare
+the live lead URL with the permit before using it. It has no
+candidate-facing endpoint and writes no browser state or payment data.
+
+Create a private, owner-only JSON file with `candidateId`, `runId`,
+`reviewedPostingUrl`, `reviewedConsentVersion`, and `reviewedTaskArn`. Keep it
+outside the repository with mode `0600`. Run
+`npx tsx src/cloud/issue-real-submission-permit-cli.ts --input-file /absolute/private/review.json`
+first without `--commit`; then rerun with `--commit`. The CLI prints no IDs or
+candidate data. The permit expires after ten minutes. An operator can reissue
+it only after another exact-job review while the dispatch is still queued and
+no task or submission intent exists for the run. Keep the private file and
+candidate material out of chat, logs, and PR descriptions, then delete it when
+the review is complete.
+
+Observe the ECS task, exact run journal, and verified employer confirmation.
+If the browser pauses before Submit, let the job seeker review and create a
+new run from updated facts. If the task crashes after a submission intent,
+mark it for reconciliation and **do not click Submit again**. An exact-job
+employer receipt is required before counting success. A DOM message alone is
+not sufficient release evidence.
+
+After the single run, return `EnableReviewedGreenhouseRuns=false`, retain the
+evidence in the private review record, and reconcile any unresolved task or
+journal state. Production autonomy still needs provider-specific real-site
+evidence, a monitored beta, abuse and cost limits, and independent human
+security review.

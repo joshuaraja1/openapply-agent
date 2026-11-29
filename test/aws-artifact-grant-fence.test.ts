@@ -23,7 +23,7 @@ describe("artifact grant deletion fence", () => {
       ConditionExpression: "ownerToken = :owner AND runId = :run AND expiresAt > :now",
       ExpressionAttributeValues: { ":owner": leaseToken, ":run": runId, ":now": 1000 } });
     expect(items[2]?.Put?.Item).toMatchObject({ pk: `CANDIDATE#${candidateId}`,
-      expiresAt: 1960 });
+      candidateId, runId, ownerToken: leaseToken, expiresAt: 1960 });
     expect(items[2]?.Put?.Item?.sk).toMatch(/^GRANT#[0-9a-f-]{36}$/);
   });
 
