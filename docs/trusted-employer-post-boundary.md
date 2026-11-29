@@ -54,3 +54,7 @@ isolation or a separate trusted browser owner; a browser-side Playwright route
 is a safety control, not a security boundary. The service must also implement
 durable claim storage, encrypted S3/KMS receipt creation, attestation creation,
 verifier invocation, and controlled AWS crash tests. See issue #314.
+
+The disabled NAT-free staging isolation slice and its required deployment
+proof are in `docs/aws-reviewed-browser-isolation.md`. It cannot browse an
+employer site until a trusted gateway/owner is built.
