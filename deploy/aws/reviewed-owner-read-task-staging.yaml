@@ -1,0 +1,116 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disabled dedicated owner read task identity. No browser worker grants or employer submission.
+
+Parameters:
+  EnableReviewedOwnerReadTask:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  ReviewedImageUri:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^.+\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/.+@sha256:[a-f0-9]{64}$'
+
+Conditions:
+  Enabled: !Equals [!Ref EnableReviewedOwnerReadTask, 'true']
+
+Rules:
+  EnabledConfiguration:
+    RuleCondition: !Equals [!Ref EnableReviewedOwnerReadTask, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ReviewedImageUri, '']]
+        AssertDescription: An immutable reviewed image digest is required.
+
+Resources:
+  OwnerReadLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: Enabled
+    Properties:
+      LogGroupName: /openapply/staging/reviewed-owner-read
+      RetentionInDays: 14
+
+  OwnerReadExecutionRole:
+    Type: AWS::IAM::Role
+    Condition: Enabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref 'AWS::AccountId' }
+      Policies:
+        - PolicyName: PullReviewedImageAndWriteLogs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:GetDownloadUrlForLayer, ecr:BatchGetImage]
+                Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/openapply-staging-browser'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/openapply/staging/reviewed-owner-read:*'
+
+  OwnerReadTaskRole:
+    Type: AWS::IAM::Role
+    Condition: Enabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref 'AWS::AccountId' }
+      # No direct DynamoDB, S3, KMS, Lambda or browser broker permissions.
+      # The private read API and VPCE policies must name only this exact role.
+
+  OwnerReadTask:
+    Type: AWS::ECS::TaskDefinition
+    Condition: Enabled
+    Properties:
+      Family: openapply-staging-reviewed-owner-read
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform: { OperatingSystemFamily: LINUX, CpuArchitecture: X86_64 }
+      Cpu: '512'
+      Memory: '1024'
+      ExecutionRoleArn: !GetAtt OwnerReadExecutionRole.Arn
+      TaskRoleArn: !GetAtt OwnerReadTaskRole.Arn
+      ContainerDefinitions:
+        - Name: owner-read
+          Image: !Ref ReviewedImageUri
+          Essential: true
+          User: '10001:10001'
+          ReadonlyRootFilesystem: true
+          LinuxParameters:
+            Capabilities:
+              Drop: [ALL]
+          Command: [node, /app/dist/src/cloud/owner-read-task-cli.js]
+          Environment:
+            - { Name: OPENAPPLY_OWNER_TASK_MODE, Value: greenhouse-read }
+            - { Name: OPENAPPLY_SUBMISSION_MODE, Value: disabled }
+            - { Name: AWS_REGION, Value: !Ref 'AWS::Region' }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref OwnerReadLogGroup
+              awslogs-region: !Ref 'AWS::Region'
+              awslogs-stream-prefix: owner-read
+
+Outputs:
+  TaskDefinitionArn:
+    Condition: Enabled
+    Value: !Ref OwnerReadTask
+  TaskRoleArn:
+    Condition: Enabled
+    Value: !GetAtt OwnerReadTaskRole.Arn
+  ExecutionRoleArn:
+    Condition: Enabled
+    Value: !GetAtt OwnerReadExecutionRole.Arn

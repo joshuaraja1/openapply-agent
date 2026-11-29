@@ -2,7 +2,7 @@ import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { captureTrustedGreenhousePost, type TrustedEmployerPostPorts,
   type TrustedPostBinding } from "./trusted-employer-post.js";
-import { authenticatePrivateReadCaller, type PrivateReadConfig,
+import { authenticatePrivatePostCaller, type PrivateReadConfig,
   type PrivateReadEvent } from "./trusted-greenhouse-read-http.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
@@ -48,7 +48,7 @@ export async function handlePrivateGreenhousePost(event: PrivatePostEvent,
   const runId = event.pathParameters?.runId;
   if (typeof candidateId !== "string" || typeof runId !== "string"
     || !uuid.safeParse(candidateId).success || !uuid.safeParse(runId).success) return response(400);
-  const caller = await authenticatePrivateReadCaller(event, candidateId, runId, db, config);
+  const caller = await authenticatePrivatePostCaller(event, candidateId, runId, db, config);
   if (!caller) return response(403);
   if (event.isBase64Encoded !== false || typeof event.body !== "string"
     || Buffer.byteLength(event.body) > MAX_JSON_BYTES

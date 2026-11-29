@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { authenticatePrivateReadCaller, handlePrivateGreenhouseRead,
+import { authenticatePrivateReadCaller, authenticatePrivatePostCaller,
+  handlePrivateGreenhouseRead,
   type PrivateReadConfig, type PrivateReadEvent } from
   "../src/cloud/trusted-greenhouse-read-http.js";
 import type { TrustedGreenhouseReadBinding } from "../src/cloud/trusted-greenhouse-read.js";
@@ -21,7 +22,7 @@ const event: PrivateReadEvent = { httpMethod: "GET",
   requestContext: { identity: { vpceId: config.privateVpceId,
     userArn: `arn:aws:sts::123456789012:assumed-role/openapply-reviewed-task/${taskId}` } } };
 const task = { candidateId, runId, taskArn, taskDefinitionArn, state: "started",
-  realSubmission: true };
+  purpose: "provider-read" };
 const db = { send: vi.fn(async (_command: unknown) => ({ Item: task })) };
 const binding: TrustedGreenhouseReadBinding = { candidateId, runId, leaseToken,
   taskArn, taskDefinitionArn, subjectId: "subject", jobKey: `JOB#${"f".repeat(64)}`,
@@ -44,7 +45,15 @@ describe("private Greenhouse read adapter", () => {
       .toEqual({ candidateId, runId, taskArn, taskDefinitionArn });
     expect((db.send.mock.calls.at(-1)?.[0] as { input: unknown }).input).toMatchObject({
       TableName: config.ledgerTable, ConsistentRead: true,
-      Key: { pk: `CANDIDATE#${candidateId}`, sk: `TASK#${runId}` } });
+      Key: { pk: `CANDIDATE#${candidateId}`, sk: `OWNER_TASK#${runId}` } });
+  });
+
+  it("keeps owner-read and browser-post task identities separate", async () => {
+    expect(await authenticatePrivatePostCaller(event, candidateId, runId, db, config))
+      .toBeNull();
+    expect(await authenticatePrivateReadCaller(event, candidateId, runId,
+      { send: async () => ({ Item: { ...task, purpose: undefined,
+        realSubmission: true } }) } as unknown as typeof db, config)).toBeNull();
   });
 
   it.each([
@@ -58,6 +67,7 @@ describe("private Greenhouse read adapter", () => {
       taskArn: `arn:aws:ecs:us-east-1:123456789012:task/other-cluster/${taskId}` }],
     ["wrong definition", event, { ...task, taskDefinitionArn: taskDefinitionArn.replace(":7", ":8") }],
     ["not started", event, { ...task, state: "stopped" }],
+    ["wrong purpose", event, { ...task, purpose: "browser" }],
   ])("rejects %s", async (_name, attempted, stored) => {
     expect(await authenticatePrivateReadCaller(attempted, candidateId, runId,
       { send: async () => ({ Item: stored }) } as unknown as typeof db, config)).toBeNull();
