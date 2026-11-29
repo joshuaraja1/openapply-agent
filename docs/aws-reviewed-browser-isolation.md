@@ -44,8 +44,10 @@ Prefer a short disposable drill and budget alert. VPC endpoint restrictions
 and IAM should be reviewed independently. The security group cannot block
 queries to AmazonProvidedDNS; DNS is not proof that HTTPS is reachable.
 
-After a disposable isolation stack is deployed, run the read-only preflight
-against the actual AWS resources before configuring the launcher:
+After deploying a disposable isolation stack, configure and deploy the launcher
+with its reviewed subnet and security group outputs while keeping
+`EnableReviewedGreenhouseRuns=false`. Then run the read-only preflight against
+the actual AWS resources before any activation:
 
 ```sh
 node scripts/aws-reviewed-network-preflight.mjs us-east-1 ISOLATION_STACK PREVIEW_EGRESS_STACK PREVIEW_BROWSER_STACK LAUNCHER_STACK
