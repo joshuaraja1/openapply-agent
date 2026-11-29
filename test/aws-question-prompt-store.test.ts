@@ -3,6 +3,7 @@ import { GetCommand, QueryCommand, TransactWriteCommand, type DynamoDBDocumentCl
 import { describe, expect, it, vi } from "vitest";
 import { officialLeadReviewFingerprint } from "../src/cloud/real-submission-permit.js";
 import { officialJobKey } from "../src/cloud/durable-journal.js";
+import { greenhouseFormFingerprint } from "../src/browser/greenhouse-question-snapshot.js";
 import { canonicalQuestionPromptPayload, questionSnapshotDigest, DynamoQuestionPromptStore } from "../src/hosted/aws-question-prompt-store.js";
 
 const candidateId = "00000000-0000-4000-8000-000000000001";
@@ -110,6 +111,39 @@ function fixture(overrides: { deleted?: boolean; dispatch?: Record<string, unkno
 }
 
 describe("trusted question prompt ledger", () => {
+  it.each(["select", "radio", "checkbox"] as const)(
+    "projects only signed %s control metadata for the job seeker", async kind => {
+      const choices = [{ id: "yes", label: "Yes", value: "yes" },
+        { id: "no", label: "No", value: "no" }];
+      const selected = { ...question, kind, multiple: kind === "checkbox", choices };
+      const changedSnapshot = { ...snapshot, questions: [{ ...selected, fingerprint: "" }] };
+      const changedForm = greenhouseFormFingerprint(changedSnapshot);
+      const changedQuestion = digest({ version: 1, formFingerprint: changedForm,
+        question: selected });
+      changedSnapshot.formFingerprint = changedForm;
+      changedSnapshot.questions[0]!.fingerprint = changedQuestion;
+      const payload = { ...base, question: selected, formFingerprint: changedForm,
+        questionFingerprint: changedQuestion, snapshot: changedSnapshot,
+        snapshotSha256: questionSnapshotDigest(changedSnapshot) };
+      const row = { pk: `CANDIDATE#${candidateId}`,
+        sk: `QUESTION_PROMPT#${runId}#${promptId}`, candidateId, runId,
+        subjectId: base.subjectId, promptId, job, jobKey,
+        formFingerprint: changedForm, questionFingerprint: changedQuestion,
+        questionText: selected.question, capturedAtEpoch: base.capturedAtEpoch,
+        expiresAtEpoch: base.expiresAtEpoch, consentVersion: 1, state: "needs_human",
+        attestedBy: reviewer, snapshotSha256: payload.snapshotSha256,
+        leaseToken, leadId, reviewedLeadFingerprint: leadFingerprint,
+        signedPayload: payload,
+        signatureBase64: signed(payload as unknown as typeof base).signatureBase64 };
+      const handoff = { state: "needs_human", handoffStatus: "needs-human", candidateId,
+        runId, handoffLeaseToken: leaseToken, handoffArtifactId: promptId,
+        handoffSha256: "a".repeat(64) };
+      const { store } = fixture({ prompt: row, dispatch: handoff });
+      const result = await store.loadTrustedPrompt(candidateId, runId, promptId);
+      expect(result?.control).toMatchObject({ kind, required: true, choices });
+      expect(JSON.stringify(result)).not.toContain("hiddenNames");
+      expect(JSON.stringify(result)).not.toContain("postUrl");
+    });
   it("lists only exact-run opaque prompt IDs and rejects forged index rows", async () => {
     const row = { pk: `CANDIDATE#${candidateId}`,
       sk: `QUESTION_PROMPT#${runId}#${promptId}`, candidateId, runId, promptId };
