@@ -102,6 +102,43 @@ describe("bounded Fargate run launch", () => {
     expect(await store.hasAnotherActiveTask(candidateId, runId)).toBe(false);
   });
 
+  it("holds queued runs while a stopped task's candidate lease is still active", async () => {
+    const now = 1_800_000_000;
+    let expiry = now + 60;
+    const db = { send: vi.fn(async (command: GetCommand) => {
+      const key = command.input.Key as { pk: string; sk: string };
+      expect(command.input.ConsistentRead).toBe(true);
+      return { Item: key.sk === "LEASE" ? { ...key, ownerToken: runId,
+        runId, expiresAt: expiry } : undefined };
+    }) };
+    const store = new DynamoFargateLaunchStore(
+      db as unknown as Pick<DynamoDBDocumentClient, "send">,
+      "openapply-staging-run-ledger");
+    expect(await store.hasAnotherActiveTask(candidateId, runId, now)).toBe(true);
+    expiry = now;
+    expect(await store.hasAnotherActiveTask(candidateId, runId, now)).toBe(false);
+  });
+
+  it("leaves a fresh reservation busy when the atomic lease fence fails", async () => {
+    const row = { pk: `CANDIDATE#${candidateId}`, sk: `TASK#${runId}`,
+      candidateId, runId, state: "reserved" as const, generation: 0, slotIndex: 0,
+      capability: "scoped-test-capability", clientToken: "a".repeat(64),
+      configHash: "b".repeat(64), reservedAt: 1_800_000_000 };
+    const db = { send: vi.fn(async (command: GetCommand | TransactWriteCommand) => {
+      if (command instanceof GetCommand) return {};
+      const items = command.input.TransactItems ?? [];
+      expect(items[4]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: "LEASE" });
+      const error = new Error("candidate lease is active");
+      error.name = "TransactionCanceledException";
+      throw error;
+    }) };
+    const store = new DynamoFargateLaunchStore(
+      db as unknown as Pick<DynamoDBDocumentClient, "send">,
+      "openapply-staging-run-ledger");
+    expect(await store.reserve(row, 1)).toBe("busy");
+    expect(db.send).toHaveBeenCalledTimes(3); // read, rejected transaction, read
+  });
+
   it("releases only the matching nonzero slot and job-seeker lock after STOPPED", async () => {
     const row = { pk: `CANDIDATE#${candidateId}`, sk: `TASK#${runId}`,
       candidateId, runId, state: "started" as const, generation: 0,
@@ -137,6 +174,8 @@ describe("bounded Fargate run launch", () => {
       if (!slot) throw new Error("Missing slot reservation");
       const index = Number(slot.sk.slice("SLOT#".length));
       const row = items[1]?.Put?.Item as Record<string, unknown>;
+      expect(items[4]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: "LEASE" });
+      expect(items[4]?.ConditionCheck?.ConditionExpression).toContain("expiresAt<=:now");
       if (occupied.has(index) || activeCandidates.has(String(row.candidateId))) {
         const error = new Error("slot occupied");
         error.name = "TransactionCanceledException";
@@ -226,6 +265,7 @@ describe("bounded Fargate run launch", () => {
       if (command instanceof TransactWriteCommand) {
         const entries = command.input.TransactItems ?? [];
         expect(entries[0]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: "DELETED" });
+        expect(entries[4]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: "LEASE" });
         expect(entries[1]?.Update?.ConditionExpression).toContain("#state=:stopped");
         const values = entries[1]?.Update?.ExpressionAttributeValues as Record<string, unknown>;
         expect(values[":oldToken"]).toBe(oldToken);

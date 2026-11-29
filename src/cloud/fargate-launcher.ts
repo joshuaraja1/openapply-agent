@@ -100,16 +100,31 @@ export class DynamoFargateLaunchStore {
     return row;
   }
 
-  /** A candidate can have many queued runs but only one active browser task.
-   * The scheduler skips their later runs so another candidate can use a free slot. */
-  async hasAnotherActiveTask(candidateId: string, runId: string): Promise<boolean> {
-    const item = (await this.db.send(new GetCommand({ TableName: this.table,
-      Key: candidateActiveKey(candidateId), ConsistentRead: true }))).Item;
-    if (!item) return false;
-    const active = z.object({ pk: z.string(), sk: z.literal("ACTIVE_TASK"),
-      runId: uuid, clientToken: z.string().length(64) }).parse(item);
-    if (active.pk !== `CANDIDATE#${candidateId}`) throw new Error("Active task key mismatch");
-    return active.runId !== uuid.parse(runId);
+  /** A stopped browser can leave its candidate lease alive until expiry. Keep
+   * later queued runs pending instead of spending another task on lease_busy. */
+  async hasAnotherActiveTask(candidateId: string, runId: string,
+    nowEpoch = Math.floor(Date.now() / 1000)): Promise<boolean> {
+    const candidate = uuid.parse(candidateId);
+    uuid.parse(runId);
+    if (!Number.isSafeInteger(nowEpoch) || nowEpoch < 0) throw new Error("Invalid launch clock");
+    const pk = `CANDIDATE#${candidate}`;
+    const activeItem = (await this.db.send(new GetCommand({ TableName: this.table,
+      Key: candidateActiveKey(candidate), ConsistentRead: true }))).Item;
+    if (activeItem) {
+      const active = z.object({ pk: z.string(), sk: z.literal("ACTIVE_TASK"),
+        runId: uuid, clientToken: z.string().length(64) }).parse(activeItem);
+      if (active.pk !== pk) throw new Error("Active task key mismatch");
+      // A queued record for this same reserved run must be able to retry its
+      // ECS client token after a launcher crash before RunTask returns.
+      return active.runId !== uuid.parse(runId);
+    }
+    const leaseItem = (await this.db.send(new GetCommand({ TableName: this.table,
+      Key: { pk, sk: "LEASE" }, ConsistentRead: true }))).Item;
+    if (!leaseItem) return false;
+    const lease = z.object({ pk: z.string(), sk: z.literal("LEASE"),
+      ownerToken: uuid, runId: uuid, expiresAt: z.number().int().positive() }).parse(leaseItem);
+    if (lease.pk !== pk) throw new Error("Application lease key mismatch");
+    return lease.expiresAt > nowEpoch;
   }
 
   async readActiveSlot(index = 0): Promise<{ candidateId: string; runId: string;
@@ -185,6 +200,10 @@ export class DynamoFargateLaunchStore {
           { Put: { TableName: this.table, Item: { ...candidateActiveKey(row.candidateId),
             runId: row.runId, clientToken },
             ConditionExpression: "attribute_not_exists(pk)" } },
+          { ConditionCheck: { TableName: this.table,
+            Key: { pk: row.pk, sk: "LEASE" },
+            ConditionExpression: "attribute_not_exists(pk) OR expiresAt<=:now",
+            ExpressionAttributeValues: { ":now": row.reservedAt } } },
         ] }));
         return "created";
       } catch (error) {
@@ -213,6 +232,10 @@ export class DynamoFargateLaunchStore {
           Item: { ...candidateActiveKey(row.candidateId),
             runId: row.runId, clientToken: row.clientToken },
           ConditionExpression: "attribute_not_exists(pk)" } },
+        { ConditionCheck: { TableName: this.table,
+          Key: { pk: row.pk, sk: "LEASE" },
+          ConditionExpression: "attribute_not_exists(pk) OR expiresAt<=:now",
+          ExpressionAttributeValues: { ":now": row.reservedAt } } },
       ] }));
       return "created";
     } catch (error) {
