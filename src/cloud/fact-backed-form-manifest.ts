@@ -23,6 +23,7 @@ export interface FactBackedRun {
 export interface ReviewedApprovalSource {
   candidateId: string; sourceRunId: string; reviewedRetryRunId: string;
   subjectId: string; leadId: string; jobKey: string; consentVersion: number;
+  sourceProfileArtifactId: string;
   /** The source dispatch must still be terminal needs_human with its exact
    * reviewedRetryRunId pointer. Current retry consent/lease remain separate. */
   state: "needs_human";
@@ -151,6 +152,8 @@ export async function issueFactBackedFormManifest(candidateId: string, runId: st
       || source.reviewedRetryRunId !== runId || source.subjectId !== run.subjectId
       || source.leadId !== run.leadId || source.jobKey !== jobKey
       || source.consentVersion !== run.consentVersion
+      || !uuid.safeParse(source.sourceProfileArtifactId).success
+      || source.sourceProfileArtifactId === run.profileArtifactId
       || source.state !== "needs_human") {
       throw new Error("Reviewed retry link unavailable");
     }
