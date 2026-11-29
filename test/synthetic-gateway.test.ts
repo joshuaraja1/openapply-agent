@@ -6,6 +6,13 @@ import { runSyntheticGatewayDrill } from "../src/cloud/synthetic-gateway-client.
 const token = "synthetic-only-token-with-at-least-32-bytes";
 
 describe("synthetic private gateway", () => {
+  it("rejects a drill token with a trailing newline before any request", async () => {
+    const malformed = `${token}\n`;
+    expect(() => makeSyntheticGateway(malformed)).toThrow("Gateway token unavailable");
+    await expect(runSyntheticGatewayDrill("http://127.0.0.1:8080/", malformed))
+      .rejects.toThrow("Synthetic gateway drill configuration unavailable");
+  });
+
   it("serves only an authorized read-only fixture", async () => {
     const server = makeSyntheticGateway(token);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

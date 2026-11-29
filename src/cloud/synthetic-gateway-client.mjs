@@ -4,7 +4,8 @@ export async function runSyntheticGatewayDrill(baseUrl, token, fetchOnce = fetch
   const destination = new URL(baseUrl);
   if (destination.protocol !== "http:" || !destination.hostname
     || destination.pathname !== "/" || destination.search || destination.hash
-    || destination.username || destination.password || !token || token.length < 32) {
+    || destination.username || destination.password
+    || typeof token !== "string" || !/^[\x21-\x7e]{32,}$/.test(token)) {
     throw new Error("Synthetic gateway drill configuration unavailable");
   }
   const fixtureUrl = new URL("/synthetic/fixture", destination);
