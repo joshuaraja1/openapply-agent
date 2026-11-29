@@ -57,6 +57,33 @@ no task or submission intent exists for the run. Keep the private file and
 candidate material out of chat, logs, and PR descriptions, then delete it when
 the review is complete.
 
+## Reviewed form action after the browser reaches Submit
+
+The browser task cannot write its own `REVIEWED_FORM_ACTION` authorization. The
+operator uses the same configured AWS principal as the permit reviewer. After
+the browser has reached the exact Greenhouse form and reserved a `submit_intent`
+with a receipt artifact ID, inspect the job seeker's consent, job posting, and
+the form action that would send the application. Record only the literal HTTPS
+POST URL for the reviewed classic Greenhouse job, with no query or fragment.
+Do not infer it from a different employer page or a redirected destination.
+
+Create a separate owner-only JSON file outside the repository with
+`candidateId`, `runId`, `leaseToken`, `reviewedPostUrl`, and `reviewedTaskArn`.
+Use mode `0600`. Run
+`npx tsx src/cloud/review-form-action-cli.ts --input-file /absolute/private/action.json`
+for a read-only preflight, then rerun with `--commit` only after the operator
+review. The CLI checks the AWS caller, enabled staging stacks, pinned ECS
+revision, exact job and official lead fingerprint, launched dispatch, live lease, consent,
+permit, and reserved intent. Its create-only DynamoDB transaction checks those
+rows again and records a row that expires in at most five minutes, further
+bounded by the lease and permit. A retry cannot overwrite an existing row.
+The CLI does not contact the employer or change the launcher switch. Delete
+the private input file after the review; keep candidate details out of logs.
+
+If the review window expires or any row changes, stop the run and reconcile
+the intent. Never issue a second submit click for that intent. The trusted
+sender must still claim the one-send fence transactionally before any request.
+
 Observe the ECS task, exact run journal, and verified employer confirmation.
 If the browser pauses before Submit, let the job seeker review and create a
 new run from updated facts. If the task crashes after a submission intent,
