@@ -43,4 +43,7 @@ browser. The caller must have loaded the encrypted handoff under the active
 run lease and keep the returned snapshot out of logs. This check does not
 restore unsent form values, expose an editing connection to the job seeker,
 approve answers, or permit a final click. It is not wired into the deployed
-preview task yet.
+preview task yet. Same-host static GETs for scripts, styles, fonts, and images
+are still permitted to render the form; the network fence cannot prove that
+an employer does not attach a side effect to those GETs. Script fetch/XHR and
+all writes stop the review.

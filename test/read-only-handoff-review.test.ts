@@ -88,8 +88,26 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")("read-only hosted hand
             <h1>Exact job</h1><script>fetch('/write', { method: 'POST' }).catch(() => {})</script>` });
         });
         return runtime;
-      })).rejects.toThrow("read-only frame mode");
+      })).rejects.toThrow("Handoff employer form changed");
       expect(posted).toBe(0);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("does not treat a same-host script GET as a safe static resource", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-handoff-get-"));
+    let fetched = 0;
+    try {
+      await expect(inspectReadOnlyHandoff({ state: state(), expected,
+        privateBrowserDirectory: join(root, "browser") }, async options => {
+        const runtime = await launchBrowser(options);
+        await runtime.context.route("https://jobs.example.test/**", route => {
+          if (route.request().url().endsWith("/write-by-get")) fetched++;
+          return route.fulfill({ contentType: "text/html", body: `<!doctype html><title>Exact job</title>
+            <h1>Exact job</h1><script>fetch('/write-by-get').catch(() => {})</script>` });
+        });
+        return runtime;
+      })).rejects.toThrow("Handoff employer form changed");
+      expect(fetched).toBe(0);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

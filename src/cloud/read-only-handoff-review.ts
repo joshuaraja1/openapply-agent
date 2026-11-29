@@ -46,11 +46,26 @@ export async function inspectReadOnlyHandoff(input: ReadOnlyHandoffReviewInput,
     }
     const browser = new AgentBrowser(context, new Set([input.expected.employerHost.toLowerCase()]));
     await browser.armReadOnlyFrameActions();
+    let documentOpened = false;
+    let blockedActiveRequest = 0;
     await context.route("**/*", async route => {
+      const request = route.request();
       let target: URL;
-      try { target = new URL(route.request().url()); }
+      try { target = new URL(request.url()); }
       catch { await route.abort("blockedbyclient"); return; }
       if (target.origin !== origin || target.username || target.password) {
+        await route.abort("blockedbyclient"); return;
+      }
+      if (request.isNavigationRequest()) {
+        if (documentOpened || request.resourceType() !== "document" || target.href !== state.formUrl) {
+          blockedActiveRequest++;
+          await route.abort("blockedbyclient"); return;
+        }
+        documentOpened = true;
+      } else if (!["stylesheet", "image", "font", "script"].includes(request.resourceType())) {
+        // Same-host fetch/XHR GETs can mutate employer state despite their HTTP
+        // method. Reopening a handoff never needs them to authorize a review.
+        blockedActiveRequest++;
         await route.abort("blockedbyclient"); return;
       }
       await route.fallback();
@@ -67,7 +82,8 @@ export async function inspectReadOnlyHandoff(input: ReadOnlyHandoffReviewInput,
     }
     const snapshot = await browser.navigate(state.formUrl);
     browser.assertReadOnlyManualReview();
-    if (snapshot.url !== state.formUrl || new URL(snapshot.url).origin !== origin) {
+    if (blockedActiveRequest || snapshot.url !== state.formUrl
+      || new URL(snapshot.url).origin !== origin) {
       throw new Error("Handoff employer form changed on reopen");
     }
     return snapshot;
