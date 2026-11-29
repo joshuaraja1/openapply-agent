@@ -103,7 +103,8 @@ describe("disposable cloud fixture", () => {
     await expect(cleanupFixture(value, db, vault)).rejects.toThrow("provenance changed");
     rows.set(grantKey, { ...rows.get(grantKey), runId: value.seekers[0].runs[0]!.runId,
       expiresAt: Math.floor(Date.now() / 1000) + 60 });
-    await expect(cleanupFixture(value, db, vault)).rejects.toThrow("provenance changed");
+    await expect(cleanupFixture(value, db, vault)).rejects.toThrow(
+      "Artifact credential grant still active; retry cleanup after");
     rows.set(grantKey, { ...rows.get(grantKey), expiresAt: 1 });
     await cleanupFixture(value, db, vault);
     await cleanupFixture(value, db, vault);

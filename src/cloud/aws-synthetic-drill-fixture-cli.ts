@@ -252,8 +252,7 @@ export async function cleanupFixture(manifest: FixtureManifest,
             || !seeker.runs.some(run => run.runId === row.runId)
             || typeof row.ownerToken !== "string"
             || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(row.ownerToken)
-            || !Number.isSafeInteger(row.expiresAt)
-            || row.expiresAt > Math.floor(Date.now() / 1000))
+            || !Number.isSafeInteger(row.expiresAt))
           || row.sk === `PROFILE#${seeker.profileArtifactId}`
             && (row.candidateId !== seeker.candidateId
               || row.artifactId !== seeker.profileArtifactId
@@ -271,6 +270,10 @@ export async function cleanupFixture(manifest: FixtureManifest,
             row.sk === `TASK#${run.runId}` && row.runId === run.runId
               && row.candidateId === seeker.candidateId)) {
           throw new Error("Fixture row provenance changed; manual review required");
+        }
+        if (row.sk.startsWith("GRANT#") && row.expiresAt > Math.floor(Date.now() / 1000)) {
+          throw new Error(`Artifact credential grant still active; retry cleanup after ${
+            new Date(row.expiresAt * 1000).toISOString()}`);
         }
         candidateRows.push(row);
       }

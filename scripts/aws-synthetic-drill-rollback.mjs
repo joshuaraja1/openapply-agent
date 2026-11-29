@@ -15,7 +15,15 @@ function aws(args) {
   return execFileSync('aws', [...args, '--region', REGION, '--output', 'json'],
     { encoding: 'utf8', timeout: 40_000 });
 }
-function json(args) { return JSON.parse(aws(args)); }
+export function parseAwsJson(args, output) {
+  // The AWS CLI prints no JSON for a DynamoDB GetItem miss, including a clear
+  // launcher slot. Treat only that read as an empty result so rollback can
+  // safely verify both slots before reducing the capacity.
+  const value = output.trim();
+  if (!value && args[0] === 'dynamodb' && args[1] === 'get-item') return {};
+  return JSON.parse(value);
+}
+function json(args) { return parseAwsJson(args, aws(args)); }
 function stack(name) { return json(['cloudformation', 'describe-stacks', '--stack-name', name]).Stacks?.[0]; }
 function output(value, name) { return value?.Outputs?.find(item => item.OutputKey === name)?.OutputValue; }
 
