@@ -42,6 +42,8 @@ describe("one-run real submission permit", () => {
       .allows(candidateId, runId, job, 1, taskArn, now)).toBe(false);
     expect(await store({ ...row, approvedAtEpoch: now - 90_000 })
       .allows(candidateId, runId, job, 1, taskArn, now)).toBe(false);
+    expect(await store({ ...row, expiresAtEpoch: now + 901 })
+      .allows(candidateId, runId, job, 1, taskArn, now)).toBe(false);
     expect(await store({ ...row, extra: "unexpected" })
       .allows(candidateId, runId, job, 1, taskArn, now)).toBe(false);
     expect(await store({ ...row, approvedBy: "arn:aws:iam::123456789012:user/unapproved" })

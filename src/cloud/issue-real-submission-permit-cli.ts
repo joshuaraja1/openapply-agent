@@ -96,7 +96,7 @@ export async function issueReviewedStagingPermit(args: string[]): Promise<"dry-r
   if (task?.taskDefinitionArn !== input.reviewedTaskArn
     || task.taskRoleArn !== parameter(launcher, "EcsReviewedGreenhouseTaskRoleArn")
     || task.executionRoleArn !== parameter(launcher, "EcsReviewedGreenhouseExecutionRoleArn")
-    || !/^\d{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com\/.+@sha256:[a-f0-9]{64}$/.test(browser?.image ?? "")
+    || !/^205064803661\.dkr\.ecr\.us-east-1\.amazonaws\.com\/openapply-staging-browser@sha256:[a-f0-9]{64}$/.test(browser?.image ?? "")
     || env.get("OPENAPPLY_CLOUD_TASK_MODE") !== "greenhouse"
     || env.get("OPENAPPLY_CLOUD_GREENHOUSE_ENABLED") !== "1"
     || env.get("OPENAPPLY_SUBMISSION_MODE") !== "disabled") {

@@ -106,6 +106,6 @@ export class DynamoRealSubmissionPermit {
       && this.operatorIds.includes(row.approvedBy)
       && row.approvedAtEpoch <= nowEpoch
       && row.expiresAtEpoch > nowEpoch
-      && row.expiresAtEpoch - row.approvedAtEpoch <= 24 * 60 * 60;
+      && row.expiresAtEpoch - row.approvedAtEpoch <= 900;
   }
 }
