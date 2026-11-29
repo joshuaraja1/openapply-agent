@@ -13,7 +13,7 @@ import { DynamoCandidatePlanStatus } from "../hosted/aws-plan-status.js";
 import { DynamoHostedRunAdmission } from "./aws-enqueue-ports.js";
 import { DynamoApplicationDispatchStore } from "./aws-durable-dispatch.js";
 import { DurableApplicationJournal, officialJobKey } from "./durable-journal.js";
-import { DynamoRealSubmissionPermit } from "./real-submission-permit.js";
+import { DynamoRealSubmissionPermit, officialLeadReviewFingerprint } from "./real-submission-permit.js";
 
 const REGION = "us-east-1";
 const ACCOUNT = "205064803661";
@@ -139,6 +139,7 @@ export async function issueReviewedStagingPermit(args: string[]): Promise<"dry-r
     .issue({ candidateId: input.candidateId, runId: input.runId, job: run.job,
       leadId: run.leadId, reviewedPostingUrl: input.reviewedPostingUrl,
       reviewedVerifiedAtEpoch: lead.verifiedAtEpoch,
+      reviewedLeadFingerprint: officialLeadReviewFingerprint(lead),
       consentVersion: input.consentVersion, reviewedTaskArn: input.reviewedTaskArn,
       approvedBy: identity.Arn, nowEpoch: now, lifetimeSeconds: 600 });
   return "issued";

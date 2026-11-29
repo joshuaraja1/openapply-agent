@@ -1,4 +1,5 @@
 import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { officialSourceForLead } from "../browser/verify-official.js";
 import { officialJobKey, type OfficialJobIdentity } from "./durable-journal.js";
@@ -8,10 +9,33 @@ const taskDefinitionArn = z.string().regex(
   /^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task-definition\/[A-Za-z0-9_-]+:\d+$/);
 const reviewerArn = z.string().regex(
   /^arn:aws[a-z-]*:(?:iam|sts)::\d{12}:(?:user|assumed-role)\/[A-Za-z0-9+=,.@_\/-]{1,180}$/);
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const reviewedLead = z.object({
+  jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/), canonicalUrl: z.url(),
+  sourceKey: z.string().regex(/^SOURCE#[a-f0-9]{64}$/),
+  embeddedApplicationUrl: z.url().optional(),
+  provenance: z.object({ kind: z.literal("official-ats-api"),
+    provider: z.literal("greenhouse"), sourceUrl: z.url(),
+    title: z.string().min(1).max(300), company: z.string().min(1).max(300),
+    location: z.string().nullable(), descriptionText: z.string().min(1).max(100_000),
+    sourcePublishedAt: z.string().nullable() }),
+});
+
+/** Excludes refresh time and expiry so an unchanged official refresh keeps its permit. */
+export function officialLeadReviewFingerprint(value: unknown): string {
+  const lead = reviewedLead.parse(value);
+  return createHash("sha256").update(JSON.stringify([
+    lead.jobKey, lead.canonicalUrl, lead.sourceKey, lead.embeddedApplicationUrl ?? null,
+    lead.provenance.kind, lead.provenance.provider, lead.provenance.sourceUrl,
+    lead.provenance.title, lead.provenance.company, lead.provenance.location,
+    lead.provenance.descriptionText, lead.provenance.sourcePublishedAt,
+  ])).digest("hex");
+}
 const permit = z.strictObject({
   pk: z.string(), sk: z.string(), candidateId: uuid, runId: uuid,
   state: z.literal("approved"), jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/),
   leadId: uuid, reviewedPostingUrl: z.url(),
+  reviewedLeadFingerprint: digest,
   consentVersion: z.number().int().positive(),
   taskDefinitionArn, approvedBy: reviewerArn,
   approvedAtEpoch: z.number().int().nonnegative(),
@@ -35,6 +59,7 @@ export class DynamoRealSubmissionPermit {
    * launched, or already submitted run even if preflight reads become stale. */
   async issue(input: { candidateId: string; runId: string; job: OfficialJobIdentity;
     leadId: string; reviewedPostingUrl: string; reviewedVerifiedAtEpoch: number;
+    reviewedLeadFingerprint: string;
     consentVersion: number; reviewedTaskArn: string; approvedBy: string;
     nowEpoch: number; lifetimeSeconds: number }): Promise<void> {
     const candidate = uuid.parse(input.candidateId);
@@ -51,6 +76,7 @@ export class DynamoRealSubmissionPermit {
       || !Number.isSafeInteger(input.consentVersion) || input.consentVersion < 1
       || !Number.isSafeInteger(input.reviewedVerifiedAtEpoch)
       || input.reviewedVerifiedAtEpoch < 0
+      || !digest.safeParse(input.reviewedLeadFingerprint).success
       || !Number.isSafeInteger(input.nowEpoch) || input.nowEpoch < 0
       || !Number.isSafeInteger(input.lifetimeSeconds)
       || input.lifetimeSeconds < 60 || input.lifetimeSeconds > 900) {
@@ -90,6 +116,7 @@ export class DynamoRealSubmissionPermit {
       { Put: { TableName: this.table,
         Item: { pk, sk, candidateId: candidate, runId: run, state: "approved",
           jobKey, leadId, reviewedPostingUrl: input.reviewedPostingUrl,
+          reviewedLeadFingerprint: input.reviewedLeadFingerprint,
           consentVersion: input.consentVersion, taskDefinitionArn: reviewed,
           approvedBy: reviewer, approvedAtEpoch: input.nowEpoch,
           expiresAtEpoch: input.nowEpoch + input.lifetimeSeconds },
@@ -129,16 +156,20 @@ export class DynamoRealSubmissionPermit {
       && row.expiresAtEpoch > nowEpoch
       && row.expiresAtEpoch - row.approvedAtEpoch <= 900
       && await this.reviewedLeadStillMatches(row.leadId, row.reviewedPostingUrl,
-        row.jobKey, nowEpoch);
+        row.reviewedLeadFingerprint, row.jobKey, nowEpoch);
   }
 
   private async reviewedLeadStillMatches(leadId: string, reviewedPostingUrl: string,
-    jobKey: string, nowEpoch: number): Promise<boolean> {
+    reviewedLeadFingerprint: string, jobKey: string, nowEpoch: number): Promise<boolean> {
     const result = await this.db.send(new GetCommand({ TableName: this.table,
       Key: { pk: `LEAD#${leadId}`, sk: "VERIFIED" }, ConsistentRead: true }));
     const lead = result.Item;
+    let currentFingerprint: string;
+    try { currentFingerprint = officialLeadReviewFingerprint(lead); }
+    catch { return false; }
     return lead?.status === "open" && lead.jobKey === jobKey
       && lead.canonicalUrl === reviewedPostingUrl
+      && currentFingerprint === reviewedLeadFingerprint
       && Number.isSafeInteger(lead.expiresAt) && lead.expiresAt > nowEpoch;
   }
 }
