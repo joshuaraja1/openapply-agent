@@ -58,6 +58,7 @@
     "build:question-approval-lambda": "esbuild src/hosted/aws-question-approval-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-question-approval-lambda.cjs",
     "build:artifact-broker-lambda": "esbuild src/cloud/aws-artifact-credential-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-artifact-credential-lambda.cjs",
     "build:trusted-receipt-verifier-lambda": "esbuild src/cloud/aws-trusted-receipt-verifier-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-trusted-receipt-verifier-lambda.cjs",
+    "build:trusted-greenhouse-read-lambda": "esbuild src/cloud/aws-trusted-greenhouse-read-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-trusted-greenhouse-read-lambda.cjs",
     "build:fargate-launcher-lambda": "esbuild src/cloud/aws-fargate-launcher-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-fargate-launcher-lambda.cjs",
     "build:official-lead-sync-lambda": "esbuild src/cloud/aws-official-lead-sync-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-official-lead-sync-lambda.cjs",
     "build:approval-recovery-lambda": "esbuild src/hosted/aws-approval-recovery-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-approval-recovery-lambda.cjs",
