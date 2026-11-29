@@ -194,26 +194,37 @@ export class FixtureBrowserAdapter {
   private browser: Browser | undefined;
   private context: BrowserContext | undefined;
   private pages = new Map<string, Page>();
+  private routeInstalled = false;
 
   private readonly ownsContext: boolean;
 
-  constructor(readonly baseUrl: string, options: { context?: BrowserContext } = {}) {
+  constructor(readonly baseUrl: string, options: {
+    context?: BrowserContext; page?: Page; applicationId?: string;
+  } = {}) {
     const url = new URL(baseUrl);
     if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.username || url.password)
       throw new Error("Fixture browser must connect only to a loopback fixture server");
     this.context = options.context;
     this.ownsContext = !options.context;
+    if (options.page) {
+      if (!options.context || !options.applicationId || options.page.context() !== options.context)
+        throw new Error("Externally owned fixture page must match its context and application");
+      this.pages.set(options.applicationId, options.page);
+    }
   }
 
   private async page(application: FixtureApplication): Promise<Page> {
     if (!this.context) {
       this.browser = await chromium.launch({ headless: true });
       this.context = await this.browser.newContext({ serviceWorkers: "block" });
+    }
+    if (!this.routeInstalled) {
       await this.context.route("**/*", async route => {
         const target = new URL(route.request().url());
         if (target.origin !== this.baseUrl) return route.abort("blockedbyclient");
         return route.continue();
       });
+      this.routeInstalled = true;
     }
     let page = this.pages.get(application.id);
     if (!page || page.isClosed()) { page = await this.context.newPage(); this.pages.set(application.id, page); }

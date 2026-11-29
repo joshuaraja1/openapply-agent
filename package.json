@@ -20,6 +20,8 @@
   },
   "scripts": {
     "start": "tsx src/cli.ts",
+    "demo:local": "tsx src/demo/cli.ts",
+    "demo:interactive": "tsx src/demo/cli.ts --interactive",
     "browser:discover": "tsx src/browser/cli.ts",
     "browser:open": "tsx src/browser/open-cli.ts",
     "browser:install": "playwright install chromium",

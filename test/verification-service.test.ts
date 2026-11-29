@@ -10,6 +10,8 @@ import { FakeVerificationMailbox, StoredFakeVerificationMailbox, VerificationSer
 
 const start = "2026-11-29T12:00:00.000Z";
 const checkedAt = "2026-11-29T12:00:30.000Z";
+let clock = Date.parse(checkedAt);
+const now = () => clock;
 const requestA: VerificationRequest = {
   id: "request-a", tenantId: "fictional-user", applicationId: "application-a",
   accountEmail: "alex@fictional.example", company: "Northstar Labs",
@@ -27,7 +29,7 @@ describe("durable fake mailbox verification", () => {
   it("correlates concurrent requests without cross-application delivery and survives worker restart", async () => {
     const mailbox = new FakeVerificationMailbox();
     const state = new MemoryApplicationStateStore<VerificationState>();
-    const firstWorker = new VerificationService(mailbox, state);
+    const firstWorker = new VerificationService(mailbox, state, now);
     await Promise.all([firstWorker.register(requestA), firstWorker.register(requestB)]);
     expect((await firstWorker.register(requestA)).status).toBe("pending");
     await expect(firstWorker.register({ ...requestA, company: "Other Company" }))
@@ -40,7 +42,7 @@ describe("durable fake mailbox verification", () => {
       bodyText: "Your verification code is 123456." });
 
     // No push callback arrived. A restarted worker finds both messages by reconciliation.
-    const restartedWorker = new VerificationService(mailbox, state);
+    const restartedWorker = new VerificationService(mailbox, state, now);
     expect(await restartedWorker.reconcile("2026-11-29T12:00:35.000Z")).toEqual([
       { requestId: "request-a", status: "ready" }, { requestId: "request-b", status: "ready" },
     ]);
@@ -59,7 +61,7 @@ describe("durable fake mailbox verification", () => {
   it("ignores duplicate notifications and cannot claim one message for two requests", async () => {
     const mailbox = new FakeVerificationMailbox();
     const state = new MemoryApplicationStateStore<VerificationState>();
-    const worker = new VerificationService(mailbox, state);
+    const worker = new VerificationService(mailbox, state, now);
     await worker.register(requestA);
     await worker.register({ ...requestA, id: "request-c", applicationId: "application-c",
       correlationTag: "req-C" });
@@ -76,7 +78,7 @@ describe("durable fake mailbox verification", () => {
 
   it("rejects ambiguous untagged concurrent challenges and expires stale requests", async () => {
     const worker = new VerificationService(new FakeVerificationMailbox(),
-      new MemoryApplicationStateStore<VerificationState>());
+      new MemoryApplicationStateStore<VerificationState>(), now);
     const { correlationTag: _tag, ...untagged } = requestA;
     await worker.register(untagged);
     await expect(worker.register({ ...untagged, id: "request-duplicate",
@@ -88,7 +90,7 @@ describe("durable fake mailbox verification", () => {
   it("never treats hostile or wrong-recipient mail as verification", async () => {
     const mailbox = new FakeVerificationMailbox();
     const worker = new VerificationService(mailbox,
-      new MemoryApplicationStateStore<VerificationState>());
+      new MemoryApplicationStateStore<VerificationState>(), now);
     await worker.register(requestA);
     mailbox.deliver({ id: "hostile", receivedAt: checkedAt, from: "verify@evil.example",
       to: [requestA.accountEmail], subject: "Northstar Labs req-A",
@@ -109,7 +111,7 @@ describe("durable fake mailbox verification", () => {
     try {
       const beforeRestart = new VerificationService(
         new StoredFakeVerificationMailbox(new EncryptedApplicationStateStore(mailboxPath, key)),
-        new EncryptedApplicationStateStore(requestsPath, key));
+        new EncryptedApplicationStateStore(requestsPath, key), now);
       await beforeRestart.register(requestA);
       const inbound = new StoredFakeVerificationMailbox(
         new EncryptedApplicationStateStore(mailboxPath, key));
@@ -120,7 +122,7 @@ describe("durable fake mailbox verification", () => {
 
       const afterRestart = new VerificationService(
         new StoredFakeVerificationMailbox(new EncryptedApplicationStateStore(mailboxPath, key)),
-        new EncryptedApplicationStateStore(requestsPath, key));
+        new EncryptedApplicationStateStore(requestsPath, key), now);
       expect(await afterRestart.reconcile("2026-11-29T12:00:35.000Z"))
         .toEqual([{ requestId: "request-a", status: "ready" }]);
       expect(await afterRestart.consume("request-a", "fictional-user", "application-a"))
@@ -128,5 +130,37 @@ describe("durable fake mailbox verification", () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it("expires a ready code before consumption and erases it on reconciliation", async () => {
+    const mailbox = new FakeVerificationMailbox();
+    const worker = new VerificationService(mailbox,
+      new MemoryApplicationStateStore<VerificationState>(), now);
+    await worker.register(requestA);
+    mailbox.deliver({ id: "message-expiring", receivedAt: checkedAt,
+      from: "verify@northstar.example", to: [requestA.accountEmail],
+      subject: "Northstar Labs req-A", bodyText: "Your verification code is 123456." });
+    await worker.reconcile("2026-11-29T12:00:35.000Z");
+    clock = Date.parse("2026-11-29T12:05:01.000Z");
+    try {
+      expect(await worker.consume("request-a", "fictional-user", "application-a")).toBeUndefined();
+      expect((await worker.status("request-a", "fictional-user", "application-a")).status).toBe("expired");
+      expect(await worker.reconcile("2026-11-29T12:05:02.000Z")).toEqual([]);
+    } finally { clock = Date.parse(checkedAt); }
+  });
+
+  it("clears ready codes when a later mailbox sweep passes expiry", async () => {
+    const mailbox = new FakeVerificationMailbox();
+    const state = new MemoryApplicationStateStore<VerificationState>();
+    const worker = new VerificationService(mailbox, state, now);
+    await worker.register(requestA);
+    mailbox.deliver({ id: "message-sweep", receivedAt: checkedAt,
+      from: "verify@northstar.example", to: [requestA.accountEmail],
+      subject: "Northstar Labs req-A", bodyText: "Your verification code is 123456." });
+    await worker.reconcile("2026-11-29T12:00:35.000Z");
+    expect(await worker.reconcile("2026-11-29T12:05:01.000Z"))
+      .toEqual([{ requestId: "request-a", status: "expired" }]);
+    const stored = (await state.read("verification-requests-v1"))?.state.requests[0];
+    expect(stored?.code).toBeUndefined();
   });
 });

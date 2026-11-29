@@ -73,7 +73,8 @@ function includesTag(message: MailboxMessage, tag: string): boolean {
  */
 export class VerificationService {
   constructor(private readonly provider: VerificationMailboxProvider,
-    private readonly store: ApplicationStateStore<VerificationState>) {}
+    private readonly store: ApplicationStateStore<VerificationState>,
+    private readonly now: () => number = Date.now) {}
 
   private async mutate<T>(change: (state: VerificationState) => { state: VerificationState; value: T }): Promise<T> {
     for (let attempt = 0; attempt < 20; attempt++) {
@@ -123,12 +124,14 @@ export class VerificationService {
       const results: Array<{ requestId: string; status: VerificationRecord["status"] }> = [];
       const used = new Set(state.requests.filter((entry) => entry.messageId).map((entry) => entry.messageId!));
       for (const entry of state.requests) {
-        if (entry.status !== "pending") continue;
-        if (requireDate(entry.expiresAt) < nowMs) {
+        if ((entry.status === "pending" || entry.status === "ready")
+          && requireDate(entry.expiresAt) < nowMs) {
           entry.status = "expired";
+          delete entry.code;
           results.push({ requestId: entry.id, status: entry.status });
           continue;
         }
+        if (entry.status !== "pending") continue;
         try {
           const selected = selectEmailCode(messages.filter((message) => !entry.correlationTag
             || includesTag(message, entry.correlationTag)), {
@@ -163,6 +166,10 @@ export class VerificationService {
       const record = state.requests.find((entry) => entry.id === requestId);
       if (!record || record.tenantId !== tenantId || record.applicationId !== applicationId)
         throw new Error("Verification request is unavailable");
+      if (record.status === "ready" && requireDate(record.expiresAt) < this.now()) {
+        record.status = "expired";
+        delete record.code;
+      }
       const code = record.status === "ready" ? record.code : undefined;
       if (code) {
         record.status = "consumed";

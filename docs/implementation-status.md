@@ -1,0 +1,50 @@
+# Architecture implementation status
+
+Updated: 2026-11-29. Scope: the fictional local demo specified in `autonomous-job-application-architecture.md`, followed by hosted product validation. This file records observed behavior, not an authorization to contact employers or real mailboxes.
+
+## Repository audit and decisions
+
+OpenApply is an existing TypeScript/Node 22 project with Playwright, a local SQLite state store, a local application state machine, hosted AWS DynamoDB/SQS/S3/Fargate components, Cloudflare front door, onboarding and billing code, and many fixture tests. The repository `AGENTS.md` requires private applicant data to stay out of Git and requires exact employer confirmation before reporting a submission. The ordinary checkout has unresolved merge conflicts and untracked files; this implementation uses an isolated worktree from `origin/main` to preserve it.
+
+The architecture document's Temporal/PostgreSQL/Next.js/Docker Compose stack is a suggested default for a new repository. This existing product uses AWS durable services for the hosted path and SQLite for the local path. Replacing those components in one step would break working behavior. The first vertical slice therefore reuses TypeScript, Playwright, SQLite and the existing PDF tooling. Temporal, PostgreSQL, MinIO and a new dashboard are **not** implemented by this slice. Any production migration needs a separate design and evidence that it improves durability or operations over the existing AWS journal.
+
+## Capability matrix
+
+| Capability | Existing observation | Status against this specification |
+| --- | --- | --- |
+| Job discovery and deduplication | Official-source adapters, eligibility and queue code exist with tests. | Implemented code; current real-site coverage requires separate validation. |
+| Applicant source of truth | Markdown profile templates, intake, hosted onboarding, and private cloud vault exist. | Partial. Full versioned, verified fact provenance and profile review flow remain to be demonstrated end to end. |
+| Document tailoring | Jake LaTeX template, PDF checks, and hosted local renderer exist. | Partial. A generated document needs claim-level validation and actual fixture upload proof. |
+| Browser control | Playwright and owned-browser code exist; cloud staging uses isolated Fargate Chromium. | Partial. Existing cloud real submission is disabled. |
+| Durable application state | Local SQLite checkpoints and AWS queue/lease/submit-intent journal exist. | Partial. Local cross-process A/B recovery and session continuity must pass the new acceptance test. |
+| Human intervention | Local handoff and hosted question review contracts exist. | Partial. Authenticated live hosted handoff and nonblocking A/B resume are not production-proven. |
+| Email verification | Email-code parsing and OAuth clients exist. | Partial. Registered concurrent requests, dedupe and missed-event recovery need fixture proof; Gmail watch lifecycle is unverified. |
+| Submission reconciliation | Exact-job claims and uncertainty handling exist. | Partial. Submit-response-loss and pre/post-click crash cases need a complete fixture proof. No live employer receipt was obtained. |
+| Public autonomous service | Cloud staging components and synthetic scaling/crash drills exist. | Not ready. Real-site validation, monitored beta, security review, session handoff and capacity evidence remain. |
+
+## Phase progress
+
+- Phase 0: repository and instructions audited; isolated implementation worktree created. One-shot local demo has a documented start command. Docker Compose is configuration-validated but runtime-unverified because the Docker daemon was unavailable.
+- Phase 1: **fixture working.** `npm run demo:local` renders a fictional PDF, uploads it through real Playwright to a loopback multistep form, and records two exact-job fixture receipts. `npm run demo:interactive` exposes a loopback, Basic Auth protected status page, fictional PDF download, and manual challenge/resume action. These are not a real employer application or a production dashboard. Profile import/review and claim-level validation are outside this slice.
+- Phase 2: **fixture working.** SQLite journal persists separate applications, intervention identity, lease epochs, account locks, one submit intent per application, unknown outcome, and exact-job receipt reconciliation. Cross-process tests restart the worker. Production still uses the existing AWS journal and needs integration validation.
+- Phase 3: **local fixture working in two complementary tests.** The cross-process test parks A, completes B, restarts the worker/browser, reconstructs A from its checkpoint and completes it. A separate real-Chromium session-manager test retains A's browser while B runs, enforces exclusive human control, and fences an old controller. A hosted authenticated remote desktop handoff is not complete; these tests do not yet prove the manager survives its own process crash.
+- Phase 4: **fake provider working as a separate slice.** Registered concurrent verification requests, sender/recipient/context matching, one-time consumption, expiry, duplicate hint handling, missed-event polling, and persisted fake-mailbox reopening are tested. `demo:local` exercises two fictional concurrent requests through the encrypted fake provider without printing codes. The fixture ATS does not require a verification code, so email verification is not yet integrated into an application lifecycle. Live Gmail OAuth watch renewal is unverified.
+- Phases 5–6: real provider and production readiness remain unverified; hosted staging has real submission disabled.
+
+## Acceptance evidence
+
+On 2026-11-29 the following ran in the isolated integration worktree:
+
+| Command | Result |
+| --- | --- |
+| `npm run demo:local` | Passed after recovery fixes. A parked, B submitted, A resumed after worker exit; each fixture Submit endpoint received exactly one request. Two exact-job fixture receipts were recorded. The separate fake mailbox check correlated two requests after service reopen. |
+| `OPENAPPLY_BROWSER_E2E=1 npx vitest run test/fixture-browser.e2e.test.ts test/local-demo-browser-restart.e2e.test.ts test/local-demo-workflow.test.ts test/demo-browser-session-manager.test.ts test/demo-managed-browser.e2e.test.ts test/verification-service.test.ts` | 20 passed across six files. |
+| `OPENAPPLY_BROWSER_E2E=1 npx vitest run test/demo-interactive-dashboard.e2e.test.ts` | 1 passed. The test rejects unauthenticated access, uses the manual fixture challenge, and resumes A through the dashboard. |
+| `npm run check` | Passed: typecheck, 1,453 standard tests, 36 Node preflight/sandbox tests, and build. The standard test run skipped 348 tests across 226 files; browser-gated tests above were enabled separately. |
+| `docker compose -f compose.demo.yaml config` | Passed syntax/configuration validation. Docker engine was unavailable, so the image was not built or run here. |
+
+The architecture document's remaining acceptance scenarios have not all been implemented in the local demo. In particular, authenticated HTTP/WebSocket handoff, the independent session manager surviving its own process crash, user pause/revocation across a live in-flight submit, malicious page egress, production credential setup states, and cost/retention controls need separate end-to-end evidence. The one-shot worker restart test reconstructs A from the fixture server and checkpoint after its browser exits; the separate managed-browser test retains the live page but does not restart the manager process. Its in-process controller token is not a security boundary against a caller that retains a raw Playwright `Page` or `BrowserContext`. Existing hosted components may cover portions but should not be counted as a pass without a joined test.
+
+## Remaining production blockers
+
+Complete the local acceptance matrix, integrate with the hosted journal and cloud browser tasks, prove authenticated session handoff/expiry, validate supported real employer forms with explicit user authorization, run an unattended monitored beta, measure costs and limits, and obtain an independent human security review. Production credentials may be needed for live Gmail and deployment checks, but they do not block the fictional local demo.
