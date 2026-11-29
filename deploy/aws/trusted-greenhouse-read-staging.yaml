@@ -250,6 +250,22 @@ Resources:
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateApi}/*/*/greenhouse/*'
 
+  OwnerReadInvokePolicy:
+    Type: AWS::IAM::Policy
+    Condition: Enabled
+    Properties:
+      PolicyName: InvokeExactPrivateGreenhouseRead
+      Roles:
+        - !Select [1, !Split ['/', !Ref ReviewedTaskRoleArn]]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: execute-api:Invoke
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateApi}/staging/GET/greenhouse/*/*'
+              - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateApi}/staging/HEAD/greenhouse/*/*'
+
   ReadDeployment:
     Type: AWS::ApiGateway::Deployment
     Condition: Enabled

@@ -21,6 +21,9 @@ const runRow = z.object({ candidateId: uuid, runId: uuid, subjectId: z.string().
   jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/), job });
 const taskRow = z.object({ candidateId: uuid, runId: uuid, state: z.literal("started"),
   realSubmission: z.literal(true), taskDefinitionArn: taskArn, taskArn: taskInstanceArn });
+const ownerTaskRow = z.object({ candidateId: uuid, runId: uuid,
+  state: z.literal("started"), purpose: z.literal("provider-read"),
+  taskDefinitionArn: taskArn, taskArn: taskInstanceArn });
 const consentRow = z.object({ runId: uuid, version: z.number().int().positive(),
   state: z.literal("granted") });
 const dispatchRow = z.object({ candidateId: uuid, runId: uuid,
@@ -72,10 +75,10 @@ function exactPostingUrl(raw: string, employerId: string,
 export class DynamoTrustedGreenhouseReadBinding {
   constructor(private readonly db: Pick<DynamoDBDocumentClient, "send">,
     private readonly ledgerTable: string, private readonly entitlementTable: string,
-    private readonly reviewedTaskArn: string, private readonly reviewerIds: readonly string[],
+    private readonly reviewedOwnerTaskArn: string, private readonly reviewerIds: readonly string[],
     private readonly now: () => number = Date.now) {
     if (ledgerTable !== "openapply-staging-run-ledger" || !entitlementTable.trim()
-      || !taskArn.safeParse(reviewedTaskArn).success || reviewerIds.length < 1
+      || !taskArn.safeParse(reviewedOwnerTaskArn).success || reviewerIds.length < 1
       || reviewerIds.some(id => !reviewerArn.safeParse(id).success)) {
       throw new Error("Trusted read binding unavailable");
     }
@@ -100,26 +103,32 @@ export class DynamoTrustedGreenhouseReadBinding {
     const nowMs = this.now();
     const nowEpoch = Math.floor(nowMs / 1000);
     if (!Number.isSafeInteger(nowEpoch) || nowEpoch < 0) return null;
-    const [taskRaw, consentRaw, dispatchRaw, leaseRaw, permitRaw, leadRaw, intentRaw]
+    const [taskRaw, ownerTaskRaw, consentRaw, dispatchRaw, leaseRaw, permitRaw, leadRaw, intentRaw]
       = await Promise.all([
-        read(pk, `TASK#${runId}`), read(pk, `CONSENT#${runId}`),
+        read(pk, `TASK#${runId}`), read(pk, `OWNER_TASK#${runId}`),
+        read(pk, `CONSENT#${runId}`),
         read(pk, `DISPATCH#${runId}`), read(pk, "LEASE"),
         read(pk, `REAL_SUBMISSION_PERMIT#${runId}`),
         read(`LEAD#${identity.leadId}`, "VERIFIED"), read(pk, identity.jobKey),
       ]);
     const task = taskRow.safeParse(taskRaw);
+    const ownerTask = ownerTaskRow.safeParse(ownerTaskRaw);
     const consent = consentRow.safeParse(consentRaw);
     const dispatch = dispatchRow.safeParse(dispatchRaw);
     const lease = leaseRow.safeParse(leaseRaw);
     const permit = permitRow.safeParse(permitRaw);
     const lead = leadRow.safeParse(leadRaw);
-    if (intentRaw || !task.success || !consent.success || !dispatch.success
+    if (intentRaw || !task.success || !ownerTask.success || !consent.success || !dispatch.success
       || !lease.success || !permit.success || !lead.success) return null;
     const p = permit.data;
     const l = lead.data;
     if (task.data.candidateId !== candidateId || task.data.runId !== runId
-      || task.data.taskDefinitionArn !== this.reviewedTaskArn
-      || task.data.taskArn !== callerTaskArn
+      || ownerTask.data.candidateId !== candidateId
+      || ownerTask.data.runId !== runId
+      || ownerTask.data.taskDefinitionArn !== this.reviewedOwnerTaskArn
+      || ownerTask.data.taskArn !== callerTaskArn
+      || task.data.taskDefinitionArn === this.reviewedOwnerTaskArn
+      || task.data.taskArn === callerTaskArn
       || consent.data.runId !== runId || consent.data.version !== identity.consentVersion
       || dispatch.data.candidateId !== candidateId || dispatch.data.runId !== runId
       || lease.data.ownerToken !== leaseToken || lease.data.runId !== runId
@@ -127,7 +136,7 @@ export class DynamoTrustedGreenhouseReadBinding {
       || p.candidateId !== candidateId || p.runId !== runId
       || p.jobKey !== identity.jobKey || p.leadId !== identity.leadId
       || p.consentVersion !== identity.consentVersion
-      || p.taskDefinitionArn !== this.reviewedTaskArn
+      || p.taskDefinitionArn !== task.data.taskDefinitionArn
       || !this.reviewerIds.includes(p.approvedBy)
       || p.approvedAtEpoch > nowEpoch || p.expiresAtEpoch <= nowEpoch
       || p.expiresAtEpoch - p.approvedAtEpoch > 900
@@ -148,7 +157,7 @@ export class DynamoTrustedGreenhouseReadBinding {
         `ENTITLEMENT#${access.kind}#${access.sourceId}`);
       if (selected.length !== 1 || selected[0]?.pk !== `SUBJECT#${identity.subjectId}`) return null;
       return { candidateId, runId, subjectId: identity.subjectId, leaseToken,
-        taskDefinitionArn: this.reviewedTaskArn, taskArn: callerTaskArn,
+        taskDefinitionArn: this.reviewedOwnerTaskArn, taskArn: callerTaskArn,
         jobKey: identity.jobKey,
         leadId: identity.leadId, postingUrl: l.canonicalUrl,
         reviewedLeadFingerprint: p.reviewedLeadFingerprint,
