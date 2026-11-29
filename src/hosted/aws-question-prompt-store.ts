@@ -4,6 +4,7 @@ import { z } from "zod";
 import { officialJobKey } from "../cloud/durable-journal.js";
 import { exactClassicGreenhousePost } from "../cloud/reviewed-form-action.js";
 import { isExactGreenhouseEmbed } from "../browser/greenhouse-frame.js";
+import { greenhouseFormFingerprint } from "../browser/greenhouse-question-snapshot.js";
 import type { QuestionApprovalPorts, TrustedQuestionPrompt } from "./question-approval.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
@@ -23,7 +24,8 @@ const question = z.strictObject({
 const snapshotSchema = z.strictObject({
   jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/),
   embedUrl: z.url().max(4096), postUrl: z.url().max(4096),
-  formFingerprint: digest, questions: z.array(question.extend({ fingerprint: digest })).min(1).max(80),
+  formFingerprint: digest, hiddenNames: z.array(z.string().min(1).max(160)).max(120),
+  questions: z.array(question.extend({ fingerprint: digest })).min(1).max(80),
 });
 const payloadSchema = z.strictObject({
   candidateId: uuid, runId: uuid, subjectId: z.string().min(1).max(200),
@@ -37,6 +39,27 @@ const payloadSchema = z.strictObject({
 });
 const signedSchema = z.strictObject({ payload: payloadSchema,
   signatureBase64: z.base64().max(256) });
+
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+      .map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** Shared v1 signing bytes for an independent owner. Parse first, then sort
+ * all object keys recursively; arrays retain their original order. */
+export function canonicalQuestionPromptPayload(value: unknown): Buffer {
+  return Buffer.from(canonical(payloadSchema.parse(value)), "utf8");
+}
+
+/** Stable digest for the complete signed #334 snapshot, excluding browser-only
+ * hidden values. The attester must use this exact helper before signing. */
+export function questionSnapshotDigest(value: unknown): string {
+  return createHash("sha256").update(canonical(snapshotSchema.parse(value))).digest("hex");
+}
 const runSchema = z.object({ candidateId: uuid, runId: uuid,
   subjectId: z.string(), jobKey: z.string(), consentVersion: z.number().int().positive(),
   job: z.object({ provider: z.literal("greenhouse"),
@@ -79,23 +102,30 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
   async createSignedPrompt(value: unknown): Promise<void> {
     const { payload, signatureBase64 } = signedSchema.parse(value);
     const publicKey = this.keys.get(payload.attestedBy);
-    if (!publicKey || !verify(null, Buffer.from(JSON.stringify(payload)), publicKey,
+    if (!publicKey || !verify(null, canonicalQuestionPromptPayload(payload), publicKey,
       Buffer.from(signatureBase64, "base64"))) throw new Error("Independent question attestation unavailable");
     const now = this.nowEpoch();
     const capturedQuestion = payload.snapshot.questions.find(item =>
       item.fingerprint === payload.questionFingerprint);
-    if (payload.snapshotSha256 !== sha256(payload.snapshot)
+    const rawQuestions = payload.snapshot.questions.map(({ fingerprint: _fingerprint, ...raw }) => raw);
+    const expectedFormFingerprint = greenhouseFormFingerprint(payload.snapshot);
+    if (payload.snapshotSha256 !== questionSnapshotDigest(payload.snapshot)
+      || payload.formFingerprint !== expectedFormFingerprint
+      || JSON.stringify(payload.snapshot.hiddenNames)
+        !== JSON.stringify([...payload.snapshot.hiddenNames].sort())
+      || new Set(payload.snapshot.questions.map(item => item.name)).size
+        !== payload.snapshot.questions.length
       || payload.snapshot.jobKey !== payload.jobKey
       || payload.snapshot.embedUrl !== payload.embedUrl
       || payload.snapshot.postUrl !== payload.postUrl
       || payload.snapshot.formFingerprint !== payload.formFingerprint
       || !capturedQuestion
-      || JSON.stringify({ ...payload.question, fingerprint: payload.questionFingerprint })
-        !== JSON.stringify(capturedQuestion)
+      || canonical({ ...payload.question, fingerprint: payload.questionFingerprint })
+        !== canonical(capturedQuestion)
       || new Set(payload.snapshot.questions.map(item => item.fingerprint)).size
         !== payload.snapshot.questions.length
-      || payload.snapshot.questions.some(item => item.fingerprint !== sha256({ version: 1,
-        formFingerprint: payload.formFingerprint, question: (({ fingerprint: _fingerprint, ...raw }) => raw)(item) }))) {
+      || payload.snapshot.questions.some((item, index) => item.fingerprint !== sha256({ version: 1,
+        formFingerprint: payload.formFingerprint, question: rawQuestions[index] }))) {
       throw new Error("Attested question snapshot changed");
     }
     if (!Number.isSafeInteger(now) || now < payload.capturedAtEpoch
@@ -189,9 +219,9 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
     const pk = itemKey.pk;
     const read = async (sk: string) => (await this.db.send(new GetCommand({
       TableName: this.table, Key: { pk, sk }, ConsistentRead: true }))).Item;
-    const [deleted, runRaw, consent, action] = await Promise.all([
+    const [deleted, runRaw, consent, action, lease] = await Promise.all([
       read("DELETED"), read(`RUN#${runId}`), read(`CONSENT#${runId}`),
-      read(`REVIEWED_FORM_ACTION#${runId}`),
+      read(`REVIEWED_FORM_ACTION#${runId}`), read("LEASE"),
     ]);
     const run = runSchema.safeParse(runRaw);
     if (deleted || !run.success || run.data.candidateId !== candidateId
@@ -205,11 +235,14 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
       || action.ownerToken !== value.leaseToken
       || action.consentVersion !== value.consentVersion
       || action.reviewedAtEpoch !== value.reviewedFormActionEpoch
-      || action.expiresAtEpoch <= now) return undefined;
+      || action.expiresAtEpoch <= now
+      || lease?.ownerToken !== value.leaseToken || lease.runId !== runId
+      || !Number.isSafeInteger(lease.expiresAt) || lease.expiresAt <= now) return undefined;
     return { candidateId, runId, subjectId: value.subjectId, promptId,
       job: value.job, formFingerprint: value.formFingerprint,
       questionFingerprint: value.questionFingerprint, questionText: value.questionText,
       capturedAtEpoch: value.capturedAtEpoch, expiresAtEpoch: value.expiresAtEpoch,
-      consentVersion: value.consentVersion, state: "needs_human" };
+      consentVersion: value.consentVersion, leaseToken: value.leaseToken,
+      state: "needs_human" };
   }
 }

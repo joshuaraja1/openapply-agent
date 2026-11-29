@@ -12,7 +12,7 @@ const recordSchema = z.strictObject({
   candidateId: uuid, runId: uuid, promptId: uuid,
   jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/),
   formFingerprint: digest, questionFingerprint: digest, answerSha256: digest,
-  consentVersion: z.number().int().positive(), useScope: z.literal("this-run-only"),
+  consentVersion: z.number().int().positive(), leaseToken: uuid, useScope: z.literal("this-run-only"),
   version: z.literal(1), createdAtEpoch: z.number().int().positive(),
 });
 const rowSchema = recordSchema.extend({
@@ -44,9 +44,9 @@ function conditional(error: unknown): boolean {
 function approvalPutCollisionOnly(error: unknown): boolean {
   const value = error as { name?: string; CancellationReasons?: { Code?: string }[] } | null;
   const reasons = value?.CancellationReasons;
-  return value?.name === "TransactionCanceledException" && reasons?.length === 6
-    && reasons.slice(0, 5).every(reason => reason.Code === "None")
-    && reasons[5]?.Code === "ConditionalCheckFailed";
+  return value?.name === "TransactionCanceledException" && reasons?.length === 7
+    && reasons.slice(0, 6).every(reason => reason.Code === "None")
+    && reasons[6]?.Code === "ConditionalCheckFailed";
 }
 
 function keys(candidateId: string, runId: string, promptId: string) {
@@ -126,14 +126,20 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
               ":version": record.consentVersion, ":granted": "granted",
               ":scope": "apply-one-job" } } },
           { ConditionCheck: { TableName: this.table,
+            Key: { pk: key.pk, sk: "LEASE" },
+            ConditionExpression: "ownerToken=:owner AND runId=:run AND expiresAt>:now",
+            ExpressionAttributeValues: { ":owner": record.leaseToken,
+              ":run": record.runId, ":now": transactionEpoch } } },
+          { ConditionCheck: { TableName: this.table,
             Key: { pk: key.pk, sk: `QUESTION_PROMPT#${record.runId}#${record.promptId}` },
-            ConditionExpression: "candidateId=:candidate AND runId=:run AND promptId=:prompt AND jobKey=:job AND formFingerprint=:form AND questionFingerprint=:question AND consentVersion=:version AND #state=:human AND capturedAtEpoch<=:now AND expiresAtEpoch>:now",
+            ConditionExpression: "candidateId=:candidate AND runId=:run AND promptId=:prompt AND jobKey=:job AND formFingerprint=:form AND questionFingerprint=:question AND consentVersion=:version AND leaseToken=:owner AND #state=:human AND capturedAtEpoch<=:now AND expiresAtEpoch>:now",
             ExpressionAttributeNames: { "#state": "state" },
             ExpressionAttributeValues: { ":candidate": record.candidateId,
               ":run": record.runId, ":prompt": record.promptId,
               ":job": record.jobKey, ":form": record.formFingerprint,
               ":question": record.questionFingerprint,
-              ":version": record.consentVersion, ":human": "needs_human",
+              ":version": record.consentVersion, ":owner": record.leaseToken,
+              ":human": "needs_human",
               ":now": transactionEpoch } } },
           { Delete: { TableName: this.table, Key: pendingKey,
             ConditionExpression: "artifactId=:artifact AND #state=:pending AND expiresAtEpoch>:now",
