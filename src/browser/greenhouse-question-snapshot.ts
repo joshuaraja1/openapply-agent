@@ -29,6 +29,8 @@ export interface GreenhouseQuestionSnapshot {
   jobKey: string;
   embedUrl: string;
   postUrl: string;
+  /** Sorted hidden field identities. Hidden values are never captured. */
+  hiddenNames: string[];
   formFingerprint: string;
   questions: GreenhouseQuestion[];
 }
@@ -37,6 +39,20 @@ type RawQuestion = Omit<GreenhouseQuestion, "fingerprint">;
 
 const sha256 = (value: unknown) => createHash("sha256")
   .update(JSON.stringify(value)).digest("hex");
+
+function formDigest(input: { jobKey: string; embedUrl: string; postUrl: string;
+  hiddenNames: readonly string[]; questions: readonly RawQuestion[] }): string {
+  return sha256({ version: 1, jobKey: input.jobKey, embedUrl: input.embedUrl,
+    postUrl: input.postUrl, hiddenNames: input.hiddenNames, questions: input.questions });
+}
+
+/** Recomputes the digest from the complete returned snapshot, without trusting
+ * its claimed fingerprint. This is an integrity check, not owner attestation. */
+export function greenhouseFormFingerprint(snapshot: Pick<GreenhouseQuestionSnapshot,
+  "jobKey" | "embedUrl" | "postUrl" | "hiddenNames" | "questions">): string {
+  const questions = snapshot.questions.map(({ fingerprint: _fingerprint, ...question }) => question);
+  return formDigest({ ...snapshot, questions });
+}
 
 /**
  * Read-only description of one verified Greenhouse embed. The browser frame is
@@ -192,9 +208,10 @@ export async function snapshotGreenhouseQuestions(frame: Frame, expected: {
   }
   const questions = raw.questions as RawQuestion[];
   const jobKey = officialJobKey(expected.job);
-  const formFingerprint = sha256({ version: 1, jobKey, embedUrl: expected.embedUrl,
+  const formFingerprint = formDigest({ jobKey, embedUrl: expected.embedUrl,
     postUrl: expected.postUrl, hiddenNames: raw.hiddenNames, questions });
   return { jobKey, embedUrl: expected.embedUrl, postUrl: expected.postUrl,
+    hiddenNames: raw.hiddenNames,
     formFingerprint, questions: questions.map(question => ({ ...question,
       fingerprint: sha256({ version: 1, formFingerprint, question }) })) };
 }

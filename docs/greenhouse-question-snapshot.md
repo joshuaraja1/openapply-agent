@@ -6,8 +6,9 @@ URL and exact-job classic Greenhouse POST action, bounds fields and labels,
 rejects ambiguous or duplicate controls, and hashes question structure with
 exact field names/IDs, input types, select/file multiplicity, file accept, and
 both group and control labels. It rechecks the frame URL after reading the DOM.
-It does not
-read applicant text values or hidden token values. A changed question, option,
+The returned snapshot includes sorted hidden field names so a trusted owner
+can recompute `greenhouseFormFingerprint` from the complete returned data. It
+does not read applicant text values or hidden token values. A changed question, option,
 field identity, or form action invalidates the fingerprint.
 
 This is **read-only browser output**, not a trusted approval. The browser task
