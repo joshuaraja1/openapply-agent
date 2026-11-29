@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
+import { DynamoEmployerConfirmation } from "../src/cloud/aws-trusted-receipt-verifier-lambda.js";
 import { verifyReservedGreenhouseReceipt, type TrustedReceiptPorts } from
   "../src/cloud/trusted-receipt-verifier.js";
 
@@ -29,6 +31,19 @@ function fixture(bytes = receipt()) {
 }
 
 describe("trusted Greenhouse receipt reconciliation", () => {
+  it("looks up only the exact candidate and run attestation partition", async () => {
+    const digest = "a".repeat(64);
+    const pk = `CANDIDATE#${candidateId}`;
+    const sk = `RUN#${runId}#RECEIPT#${digest}`;
+    const send = vi.fn(async (command: unknown) => command instanceof GetCommand
+      ? { Item: { pk, sk, source: "first-party-greenhouse", statusCode: 200,
+        exactJobConfirmed: true, receiptSha256: digest, job } } : {});
+    const store = new DynamoEmployerConfirmation({ send } as never, "attestations");
+    expect(await store.lookup(candidateId, runId, job, digest)).toMatchObject({ job });
+    const lookup = send.mock.calls[0]?.[0] as GetCommand;
+    expect(lookup.input).toMatchObject({ TableName: "attestations", Key: { pk, sk },
+      ConsistentRead: true });
+  });
   it("hashes the decrypted reserved object and confirms under a fresh lease", async () => {
     const f = fixture();
     expect(await verifyReservedGreenhouseReceipt(candidateId, runId, f.ports)).toBe("confirmed");

@@ -56,6 +56,7 @@ describe("trusted capture receipt evidence adapter", () => {
       pk: `CANDIDATE#${candidateId}`, sk: `RECEIPT_WRITE#${runId}`,
       candidateId, runId, artifactId, leaseToken,
     });
+    expect(reservation.input.TransactItems?.[2]?.Put?.TableName).toBe("attestations");
     expect((reservation.input.TransactItems?.[2]?.Put?.Item?.expiresAt as number)
       - Math.floor(Date.now() / 1000)).toBe(RECEIPT_WRITE_HOLD_SECONDS);
     expect(reservation.input.TransactItems?.[2]?.Put?.ConditionExpression)
@@ -77,11 +78,12 @@ describe("trusted capture receipt evidence adapter", () => {
     expect(entries[2]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
       ":run": runId, ":artifact": artifactId, ":lease": leaseToken,
     });
+    expect(entries[2]?.ConditionCheck?.TableName).toBe("attestations");
     expect(entries[3]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
       ":run": runId, ":artifact": artifactId,
     });
     expect(entries[4]?.Put?.Item).toEqual({
-      pk: `CANDIDATE#${candidateId}#RUN#${runId}`, sk: `RECEIPT#${sha256}`,
+      pk: `CANDIDATE#${candidateId}`, sk: `RUN#${runId}#RECEIPT#${sha256}`,
       source: "first-party-greenhouse", statusCode: 200, exactJobConfirmed: true,
       receiptSha256: sha256, job,
     });

@@ -40,7 +40,9 @@ function runtime() {
   const vault = new CandidateVault(new KmsDataKeys(new KMSClient({}), required("CANDIDATE_KMS_KEY_ARN")),
     new S3ArtifactStore(new S3Client({}), required("PRIVATE_ARTIFACT_BUCKET")));
   const markers = new DynamoOnboardingMarkers(db, required("RUN_LEDGER_TABLE_NAME"));
-  const deletion = new DynamoCandidateDeletionStore(db, required("RUN_LEDGER_TABLE_NAME"));
+  const deletion = new DynamoCandidateDeletionStore(db, required("RUN_LEDGER_TABLE_NAME"),
+    process.env.CANDIDATE_DELETION_ENABLED === "true"
+      ? required("EMPLOYER_ATTESTATION_TABLE_NAME") : undefined);
   const plans = new DynamoCandidatePlanStatus(db, required("ENTITLEMENT_TABLE_NAME"));
   const candidateId = (subject: string) => candidateIdForSubject(issuer, subject);
   const deletionVault = process.env.CANDIDATE_DELETION_ENABLED === "true"

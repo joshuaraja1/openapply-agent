@@ -29,12 +29,14 @@ own.
 `AwsTrustedPostEvidence` implements the capture contract's receipt and
 attestation ports but is **unwired**. It requires the durable one-send claim
 before writing the reserved receipt through the envelope-encrypted vault. A
-transaction also creates one `RECEIPT_WRITE#<runId>` row with a 960-second
+transaction also creates one `RECEIPT_WRITE#<runId>` row in the separate
+employer attestation table with a 960-second
 hold, conditioned on the absent deletion fence and exact claimed send. The
 scheduled deletion worker treats that row as an active writer. A deletion
 that races the S3 write therefore waits until the bounded capture execution
 has ended, then removes **all object versions** under the job seeker's S3
-prefix before removing metadata. An absent or malformed expiry holds deletion
+prefix and every attestation-table row under the exact job seeker partition
+before removing ledger metadata. An absent or malformed expiry holds deletion
 for repair. The capture role must retain a hard runtime of at most 900 seconds
 and must never be granted to a long-lived container; this timing invariant
 needs an AWS crash and delayed-S3 drill before enabling capture. It
@@ -51,6 +53,14 @@ durable write reservation closes the pre-write read/purge race but does not
 make S3 and DynamoDB atomic. A crash after the write leaves evidence for
 reconciliation; deletion eventually purges it after the hold. No failure
 clears the one-send claim or retries the employer POST.
+
+The deletion Lambda requires `EMPLOYER_ATTESTATION_TABLE_NAME` when deletion
+is enabled. It has Query/DeleteItem access to that table. The disabled capture
+role can write only to this separate table; it cannot put or update run-ledger
+rows. The staging onboarding stack must be updated with the attestation table
+name and the deletion drill repeated before capture is enabled. The deployed
+attestation table is empty, so the candidate-partition key layout change
+needs no data migration in staging.
 
 Before enabling this path for real applications:
 

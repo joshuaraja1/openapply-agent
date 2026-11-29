@@ -12,6 +12,7 @@ function fixture() {
   let unstoppedTask = false;
   let claimed = false;
   const purge = vi.fn(async () => {});
+  const purgeAttestations = vi.fn(async () => true);
   const deps: CandidateDeletionDeps = {
     candidateIdForSubject: () => candidateId,
     vault: { deleteCandidate: purge },
@@ -29,10 +30,11 @@ function fixture() {
       async claimPurge() { if (claimed) return false; claimed = true; return true; },
       async releasePurge() { claimed = false; },
       async purgeMetadata() { return true; },
+      purgeAttestations,
       async markComplete() { if (!marker) throw new Error("No marker"); marker.state = "complete"; },
     },
   };
-  return { deps, purge, setActive(value: boolean) { active = value; },
+  return { deps, purge, purgeAttestations, setActive(value: boolean) { active = value; },
     setUnstoppedTask(value: boolean) { unstoppedTask = value; },
     marker: () => marker };
 }
@@ -80,6 +82,20 @@ describe("hosted candidate deletion", () => {
     await expect(deleteCandidateAccount(subjectId, test.deps, later)).rejects.toThrow("Partial");
     expect(test.marker()?.state).toBe("pending");
     expect(await deleteCandidateAccount(subjectId, test.deps, later)).toEqual({ state: "complete" });
+  });
+
+  it("keeps deletion pending until independent attestation rows are purged", async () => {
+    const test = fixture();
+    await deleteCandidateAccount(subjectId, test.deps, t0);
+    const later = new Date(t0.getTime() + 241_000);
+    test.purgeAttestations.mockResolvedValueOnce(false);
+    expect(await deleteCandidateAccount(subjectId, test.deps, later))
+      .toEqual({ state: "pending" });
+    expect(test.marker()?.state).toBe("pending");
+    expect(test.purge).toHaveBeenCalledOnce();
+    expect(await deleteCandidateAccount(subjectId, test.deps, later))
+      .toEqual({ state: "complete" });
+    expect(test.purgeAttestations).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a tombstone pending when ledger cleanup needs another bounded pass", async () => {

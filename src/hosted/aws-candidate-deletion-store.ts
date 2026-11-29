@@ -12,8 +12,11 @@ function key(candidateId: string) { return { pk: `CANDIDATE#${candidateId}`, sk:
  * recreate private state. Every read used for deletion is strongly consistent. */
 export class DynamoCandidateDeletionStore implements CandidateDeletionStore {
   constructor(private readonly db: Pick<DynamoDBDocumentClient, "send">,
-    private readonly tableName: string) {
+    private readonly tableName: string,
+    private readonly attestationTable?: string) {
     if (!tableName.trim()) throw new Error("Run ledger table is required");
+    if (attestationTable !== undefined && (!attestationTable.trim()
+      || attestationTable === tableName)) throw new Error("Invalid attestation table");
   }
 
   async begin(candidateId: string, subjectId: string, notBeforeEpoch: number): Promise<DeletionRecord> {
@@ -131,7 +134,7 @@ export class DynamoCandidateDeletionStore implements CandidateDeletionStore {
       Key: { pk, sk: "LEASE" }, ConsistentRead: true }));
     if (worker.Item && (!Number.isSafeInteger(worker.Item.expiresAt)
       || worker.Item.expiresAt >= nowEpoch)) return true;
-    for (const prefix of ["UPLOAD#", "GRANT#", "RECEIPT_WRITE#"]) {
+    for (const prefix of ["UPLOAD#", "GRANT#"]) {
       let cursor: Record<string, unknown> | undefined;
       for (let page = 0; page < 100; page++) {
         const result = await this.db.send(new QueryCommand({ TableName: this.tableName,
@@ -144,6 +147,42 @@ export class DynamoCandidateDeletionStore implements CandidateDeletionStore {
         if (!result.LastEvaluatedKey) break;
         cursor = result.LastEvaluatedKey;
         if (page === 99) return true; // Cannot prove all credentials expired.
+      }
+    }
+    if (this.attestationTable) {
+      let cursor: Record<string, unknown> | undefined;
+      for (let page = 0; page < 100; page++) {
+        const result = await this.db.send(new QueryCommand({ TableName: this.attestationTable,
+          KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+          ExpressionAttributeValues: { ":pk": pk, ":prefix": "RECEIPT_WRITE#" },
+          ConsistentRead: true, Limit: 100,
+          ...(cursor ? { ExclusiveStartKey: cursor } : {}) }));
+        if ((result.Items ?? []).some(item => !Number.isSafeInteger(item.expiresAt)
+          || item.expiresAt >= nowEpoch)) return true;
+        if (!result.LastEvaluatedKey) break;
+        cursor = result.LastEvaluatedKey;
+        if (page === 99) return true;
+      }
+    }
+    return false;
+  }
+
+  async purgeAttestations(candidateId: string): Promise<boolean> {
+    if (!this.attestationTable) return true; // Capture is disabled without this table.
+    const pk = key(candidateId).pk;
+    for (let batch = 0; batch < 20; batch++) {
+      const result = await this.db.send(new QueryCommand({ TableName: this.attestationTable,
+        KeyConditionExpression: "pk = :pk", ExpressionAttributeValues: { ":pk": pk },
+        ConsistentRead: true, Limit: 100 }));
+      const rows = result.Items ?? [];
+      if (rows.length === 0 && !result.LastEvaluatedKey) return true;
+      if (rows.length === 0) throw new Error("Attestation purge made no progress");
+      for (const row of rows) {
+        if (row.pk !== pk || typeof row.sk !== "string" || !row.sk) {
+          throw new Error("Invalid candidate attestation key");
+        }
+        await this.db.send(new DeleteCommand({ TableName: this.attestationTable,
+          Key: { pk, sk: row.sk } }));
       }
     }
     return false;

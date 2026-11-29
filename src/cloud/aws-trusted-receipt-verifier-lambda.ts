@@ -27,8 +27,8 @@ export class DynamoEmployerConfirmation implements EmployerConfirmationPort {
 
   async lookup(candidateId: string, runId: string, _job: IndependentEmployerConfirmation["job"],
     receiptSha256: string): Promise<IndependentEmployerConfirmation | null> {
-    const pk = `CANDIDATE#${uuid.parse(candidateId).toLowerCase()}#RUN#${uuid.parse(runId).toLowerCase()}`;
-    const sk = `RECEIPT#${receiptSha256}`;
+    const pk = `CANDIDATE#${uuid.parse(candidateId).toLowerCase()}`;
+    const sk = `RUN#${uuid.parse(runId).toLowerCase()}#RECEIPT#${receiptSha256}`;
     const result = await this.db.send(new GetCommand({ TableName: this.table,
       Key: { pk, sk }, ConsistentRead: true }));
     if (!result.Item) return null;
