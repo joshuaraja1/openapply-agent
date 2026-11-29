@@ -103,6 +103,10 @@ describe("durable application outbox dispatch", () => {
       expect(tx[4]?.Update?.ConditionExpression).toContain("handoffLeaseToken=:token");
       expect(tx[4]?.Update?.ConditionExpression).toContain("attribute_exists(handoffArtifactId)");
       expect(tx[4]?.Update?.UpdateExpression).toContain("#state=:human");
+      expect(tx[4]?.Update?.ExpressionAttributeValues).toMatchObject({
+        ":handoffPk": `HANDOFF#${candidateId}`,
+        ":handoffSk": `1795838400#${runId}`,
+      });
       return {};
     });
     const store = new DynamoApplicationDispatchStore(
@@ -111,6 +115,31 @@ describe("durable application outbox dispatch", () => {
     await store.markNeedsHuman(candidateId, runId, runId,
       { provider: "greenhouse", employerId: "example", requisitionId: "123" },
       1, 1795838400, ["unknown-required-field"]);
+  });
+
+  it("lists unresolved handoffs from the dedicated index regardless of historical run count", async () => {
+    const send = vi.fn(async (command: QueryCommand) => {
+      expect(command).toBeInstanceOf(QueryCommand);
+      expect(command.input.IndexName).toBe("gsi1");
+      expect(command.input.ExpressionAttributeValues).toEqual({
+        ":pk": `HANDOFF#${candidateId}`,
+      });
+      expect(command.input.ScanIndexForward).toBe(false);
+      return { Items: [{ pk: `CANDIDATE#${candidateId}`, sk: `DISPATCH#${runId}`,
+        candidateId, runId, state: "needs_human", body: encoded.body,
+        groupId: encoded.groupId, deduplicationId: encoded.deduplicationId,
+        createdAt: "2026-11-26T20:00:00.000Z",
+        handoffBlockerCodes: ["unknown-required-field"],
+        handoffArtifactId: runId, handoffSha256: "a".repeat(64),
+        gsi1pk: `HANDOFF#${candidateId}`, gsi1sk: `1795838400#${runId}` }] };
+    });
+    const store = new DynamoApplicationDispatchStore(
+      { send } as unknown as Pick<DynamoDBDocumentClient, "send">,
+      "openapply-staging-run-ledger");
+    expect(await store.listNeedsHuman(candidateId)).toEqual([{ runId,
+      blockerCodes: ["unknown-required-field"],
+      createdAt: "2026-11-26T20:00:00.000Z" }]);
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it("retries entitlement read failures without blocking a queued run", async () => {

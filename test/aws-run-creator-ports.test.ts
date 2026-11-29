@@ -100,6 +100,7 @@ describe("Dynamo trusted run creator", () => {
     expect(tx[3]?.Update?.Key).toEqual({ pk, sk: `DISPATCH#${blockedRunId}` });
     expect(tx[3]?.Update?.ConditionExpression).toContain("#state=:human");
     expect(tx[3]?.Update?.ConditionExpression).toContain("attribute_not_exists(reviewedRetryRunId)");
+    expect(tx[3]?.Update?.UpdateExpression).toContain("REMOVE gsi1pk, gsi1sk");
     expect(tx[3]?.Update?.ExpressionAttributeValues?.[":newRun"]).toBe(runId);
     expect(tx[4]?.ConditionCheck?.Key).toEqual({ pk, sk: `RUN#${blockedRunId}` });
     expect(tx[5]?.ConditionCheck?.Key).toEqual({ pk, sk: `CONSENT#${blockedRunId}` });

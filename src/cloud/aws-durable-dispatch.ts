@@ -78,11 +78,11 @@ export class DynamoApplicationDispatchStore {
     if (!Number.isInteger(max) || max < 1 || max > 10) throw new Error("Invalid review limit");
     const found: Array<{ runId: string; blockerCodes: string[]; createdAt: string }> = [];
     let cursor: QueryCommandInput["ExclusiveStartKey"];
-    for (let page = 0; page < 4 && found.length < max; page++) {
+    do {
       const result = await this.db.send(new QueryCommand({ TableName: this.table,
-        KeyConditionExpression: "pk=:pk AND begins_with(sk,:prefix)",
-        ExpressionAttributeValues: { ":pk": `CANDIDATE#${id}`, ":prefix": "DISPATCH#" },
-        ConsistentRead: true, Limit: 100,
+        IndexName: "gsi1", KeyConditionExpression: "gsi1pk=:pk",
+        ExpressionAttributeValues: { ":pk": `HANDOFF#${id}` },
+        ScanIndexForward: false, Limit: max - found.length,
         ...(cursor ? { ExclusiveStartKey: cursor } : {}) }));
       for (const item of result.Items ?? []) {
         const row = parseDispatchRow(item);
@@ -97,8 +97,7 @@ export class DynamoApplicationDispatchStore {
         if (found.length >= max) break;
       }
       cursor = result.LastEvaluatedKey;
-      if (!cursor) break;
-    }
+    } while (cursor && found.length < max);
     return found;
   }
 
@@ -247,11 +246,13 @@ export class DynamoApplicationDispatchStore {
       { ConditionCheck: { TableName: this.table, Key: { pk: id.pk, sk: officialJobKey(job) },
         ConditionExpression: "attribute_not_exists(pk)" } },
       { Update: { TableName: this.table, Key: id,
-        UpdateExpression: "SET #state=:human, handoffStatus=:status, handoffBlockerCodes=:codes REMOVE gsi1pk, gsi1sk",
+        UpdateExpression: "SET #state=:human, handoffStatus=:status, handoffBlockerCodes=:codes, gsi1pk=:handoffPk, gsi1sk=:handoffSk",
         ConditionExpression: "#state=:launched AND handoffLeaseToken=:token AND attribute_exists(handoffArtifactId) AND attribute_exists(handoffSha256)",
         ExpressionAttributeNames: { "#state": "state" },
         ExpressionAttributeValues: { ":human": "needs_human", ":status": "needs-human",
           ":codes": [...new Set(blockerCodes)],
+          ":handoffPk": `HANDOFF#${candidateId}`,
+          ":handoffSk": `${String(nowEpoch).padStart(10, "0")}#${runId}`,
           ":launched": "launched", ":token": token } } },
     ] }));
   }
