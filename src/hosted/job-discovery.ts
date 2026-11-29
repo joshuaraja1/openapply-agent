@@ -72,6 +72,7 @@ export function matchedOfficialJobs(leads: OfficialLeadRow[], profileBytes: Uint
       || !Number.isSafeInteger(lead.expiresAt) || lead.expiresAt <= nowEpoch
       || !Number.isSafeInteger(lead.verifiedAtEpoch) || lead.verifiedAtEpoch > now.getTime()
       || lead.jobKey !== officialJobKey(lead.job)
+      || lead.embeddedApplicationUrl !== undefined
       || lead.provenance.kind !== "official-ats-api"
       || lead.provenance.provider !== lead.job.provider
       || !roleMatches(profile.targetRoles, lead.provenance.title)

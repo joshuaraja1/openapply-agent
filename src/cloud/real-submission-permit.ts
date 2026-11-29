@@ -78,7 +78,7 @@ export class DynamoRealSubmissionPermit {
           ":queued": "queued" } } },
       { ConditionCheck: { TableName: this.table,
         Key: { pk: `LEAD#${leadId}`, sk: "VERIFIED" },
-        ConditionExpression: "#status=:open AND jobKey=:job AND canonicalUrl=:url AND expiresAt>:now AND verifiedAtEpoch=:verified",
+        ConditionExpression: "#status=:open AND jobKey=:job AND canonicalUrl=:url AND attribute_not_exists(embeddedApplicationUrl) AND expiresAt>:now AND verifiedAtEpoch=:verified",
         ExpressionAttributeNames: { "#status": "status" },
         ExpressionAttributeValues: { ":open": "open", ":job": jobKey,
           ":url": input.reviewedPostingUrl, ":now": input.nowEpoch,
@@ -138,6 +138,7 @@ export class DynamoRealSubmissionPermit {
       Key: { pk: `LEAD#${leadId}`, sk: "VERIFIED" }, ConsistentRead: true }));
     const lead = result.Item;
     return lead?.status === "open" && lead.jobKey === jobKey
+      && lead.embeddedApplicationUrl === undefined
       && lead.canonicalUrl === reviewedPostingUrl
       && Number.isSafeInteger(lead.expiresAt) && lead.expiresAt > nowEpoch;
   }

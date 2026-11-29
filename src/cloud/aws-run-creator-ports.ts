@@ -12,6 +12,7 @@ const leadSchema = z.object({ pk: z.string(), sk: z.literal("VERIFIED"),
   status: z.literal("open"), leadId: uuid,
   job: z.object({ provider: jobPart, employerId: jobPart, requisitionId: jobPart }),
   jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/), canonicalUrl: z.url(),
+  embeddedApplicationUrl: z.url().optional(),
   expiresAt: z.number().int().positive() });
 const profileSchema = z.object({ pk: z.string(), sk: z.string().startsWith("PROFILE#"),
   status: z.literal("verified"), candidateId: uuid, artifactId: uuid,
@@ -45,7 +46,7 @@ export class DynamoTrustedRunCreator {
     const key = { pk: `LEAD#${id}`, sk: "VERIFIED" };
     const result = await this.db.send(new GetCommand({ TableName: this.table,
       Key: key, ConsistentRead: true }));
-    if (!result.Item) return undefined;
+    if (!result.Item || result.Item.embeddedApplicationUrl !== undefined) return undefined;
     const parsed = leadSchema.safeParse(result.Item);
     if (!parsed.success) return undefined;
     const row = parsed.data;
@@ -90,7 +91,7 @@ export class DynamoTrustedRunCreator {
           ConditionExpression: "attribute_not_exists(pk)" } },
         { ConditionCheck: { TableName: this.table,
           Key: { pk: `LEAD#${lead.leadId}`, sk: "VERIFIED" },
-          ConditionExpression: "#status = :open AND expiresAt > :now AND jobKey = :jobKey",
+          ConditionExpression: "#status = :open AND expiresAt > :now AND jobKey = :jobKey AND attribute_not_exists(embeddedApplicationUrl)",
           ExpressionAttributeNames: { "#status": "status" },
           ExpressionAttributeValues: { ":open": "open", ":now": nowEpoch,
             ":jobKey": record.jobKey } } },

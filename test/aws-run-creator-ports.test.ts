@@ -53,6 +53,12 @@ describe("Dynamo trusted run creator", () => {
     expect(await port.loadProfile(candidateId, artifactId)).toBeUndefined();
   });
 
+  it("does not admit an embedded Greenhouse lead before its browser adapter is reviewed", async () => {
+    const { port } = fixture(async () => ({ Item: { pk: `LEAD#${leadId}`, sk: "VERIFIED",
+      status: "open", ...lead, embeddedApplicationUrl: "https://careers.acme.com/jobs/42" } }));
+    expect(await port.loadLead(leadId)).toBeUndefined();
+  });
+
   it("atomically checks deletion, lead and profile before writing run and scoped consent", async () => {
     const commands: (GetCommand | TransactWriteCommand)[] = [];
     const { port, s3send } = fixture(async command => { commands.push(command); return {}; });
@@ -63,6 +69,8 @@ describe("Dynamo trusted run creator", () => {
     expect(items).toHaveLength(5);
     expect(items[0]?.ConditionCheck?.Key).toEqual({ pk, sk: "DELETED" });
     expect(items[1]?.ConditionCheck?.Key).toEqual({ pk: `LEAD#${leadId}`, sk: "VERIFIED" });
+    expect(items[1]?.ConditionCheck?.ConditionExpression)
+      .toContain("attribute_not_exists(embeddedApplicationUrl)");
     expect(items[2]?.ConditionCheck?.Key).toEqual({ pk, sk: `PROFILE#${artifactId}` });
     expect(items[2]?.ConditionCheck?.ConditionExpression).toContain("applicationProfileReady = :ready");
     expect(items[2]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({ ":ready": true });

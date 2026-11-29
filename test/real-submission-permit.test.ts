@@ -17,12 +17,14 @@ const row = { pk: `CANDIDATE#${candidateId}`, sk: `REAL_SUBMISSION_PERMIT#${runI
   taskDefinitionArn: taskArn, approvedBy: reviewer,
   approvedAtEpoch: now - 60, expiresAtEpoch: now + 300 };
 
-function store(item: unknown = row, deleted = false, currentPostingUrl = reviewedPostingUrl) {
+function store(item: unknown = row, deleted = false, currentPostingUrl = reviewedPostingUrl,
+  embeddedApplicationUrl?: string) {
   const db = { send: vi.fn(async (command: GetCommand) => {
     const key = command.input.Key as { sk: string };
     return { Item: key.sk === "DELETED" ? (deleted ? { pk: row.pk, sk: "DELETED" } : undefined)
       : key.sk === "VERIFIED" ? { status: "open", jobKey: officialJobKey(job),
-        canonicalUrl: currentPostingUrl, expiresAt: now + 600 } : item };
+        canonicalUrl: currentPostingUrl, embeddedApplicationUrl,
+        expiresAt: now + 600 } : item };
   }) } as unknown as Pick<DynamoDBDocumentClient, "send">;
   return new DynamoRealSubmissionPermit(db, "openapply-staging-run-ledger",
     [reviewer]);
@@ -40,6 +42,9 @@ describe("one-run real submission permit", () => {
     expect(await permits.allows(candidateId, runId, job, 1, taskArn, now + 300)).toBe(false);
     expect(await store(row, true).allows(candidateId, runId, job, 1, taskArn, now)).toBe(false);
     expect(await store(row, false, "https://boards.greenhouse.io/acme/jobs/110")
+      .allows(candidateId, runId, job, 1, taskArn, now)).toBe(false);
+    expect(await store(row, false, reviewedPostingUrl,
+      "https://careers.acme.com/jobs/109")
       .allows(candidateId, runId, job, 1, taskArn, now)).toBe(false);
   });
 
@@ -75,6 +80,8 @@ describe("one-run real submission permit", () => {
     expect(items[2]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: `CONSENT#${runId}` });
     expect(items[3]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: `DISPATCH#${runId}` });
     expect(items[4]?.ConditionCheck?.Key).toEqual({ pk: `LEAD#${leadId}`, sk: "VERIFIED" });
+    expect(items[4]?.ConditionCheck?.ConditionExpression)
+      .toContain("attribute_not_exists(embeddedApplicationUrl)");
     expect(items[4]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
       ":url": reviewedPostingUrl, ":verified": now - 30,
     });
