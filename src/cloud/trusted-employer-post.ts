@@ -143,25 +143,29 @@ export async function captureTrustedGreenhousePost(request: InterceptedEmployerP
       // ambiguous and requires reconciliation rather than a second employer POST.
       const response = await ports.sendOnce(binding.postUrl, approved.body,
         approved.contentType, intercepted.cookie);
-      if (!Number.isInteger(response.status) || response.status < 200 || response.status >= 300
-        || response.url !== binding.postUrl || response.body.byteLength > MAX_RESPONSE_BYTES) {
-        return "needs_reconciliation";
-      }
-      const confirmation = await ports.parseExactConfirmation(response, binding.job);
-      if (!confirmation || officialJobKey(confirmation.job) !== officialJobKey(binding.job)
-        || !confirmation.confirmation.trim() || confirmation.confirmation.length > 2_000) {
-        return "needs_reconciliation";
-      }
-      const plaintext = Buffer.from(JSON.stringify({ version: 1, job: binding.job,
-        url: binding.postUrl, confirmation: confirmation.confirmation.trim() }));
       try {
-        const sha256 = createHash("sha256").update(plaintext).digest("hex");
-        await ports.writeReceiptCreateOnly(binding, plaintext);
-        await ports.attestCreateOnly(binding, sha256, response.status);
-        await ports.triggerVerifier(candidateId, runId);
-        return "captured";
+        if (!Number.isInteger(response.status) || response.status < 200 || response.status >= 300
+          || response.url !== binding.postUrl || response.body.byteLength > MAX_RESPONSE_BYTES) {
+          return "needs_reconciliation";
+        }
+        const confirmation = await ports.parseExactConfirmation(response, binding.job);
+        if (!confirmation || officialJobKey(confirmation.job) !== officialJobKey(binding.job)
+          || !confirmation.confirmation.trim() || confirmation.confirmation.length > 2_000) {
+          return "needs_reconciliation";
+        }
+        const plaintext = Buffer.from(JSON.stringify({ version: 1, job: binding.job,
+          url: binding.postUrl, confirmation: confirmation.confirmation.trim() }));
+        try {
+          const sha256 = createHash("sha256").update(plaintext).digest("hex");
+          await ports.writeReceiptCreateOnly(binding, plaintext);
+          await ports.attestCreateOnly(binding, sha256, response.status);
+          await ports.triggerVerifier(candidateId, runId);
+          return "captured";
+        } finally {
+          plaintext.fill(0);
+        }
       } finally {
-        plaintext.fill(0);
+        response.body.fill(0);
       }
     } catch {
       return "needs_reconciliation";

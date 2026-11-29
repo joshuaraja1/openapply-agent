@@ -197,6 +197,22 @@ describe("trusted employer POST capture contract", () => {
     expect(f.ports.attestCreateOnly).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { name: "confirmed response", status: 200, parseThrows: false, outcome: "captured" },
+    { name: "non-success response", status: 302, parseThrows: false, outcome: "needs_reconciliation" },
+    { name: "parser failure", status: 200, parseThrows: true, outcome: "needs_reconciliation" },
+  ])("erases $name bytes after the one-send decision", async ({ status, parseThrows, outcome }) => {
+    const f = fixture();
+    const responseBytes = Buffer.from("Employer response with applicant details", "utf8");
+    f.ports.sendOnce = vi.fn(async () => ({ status, url, body: responseBytes }));
+    if (parseThrows) f.ports.parseExactConfirmation = vi.fn(async () => {
+      throw new Error("Parser could not establish exact job");
+    });
+    expect(await capture(request(), f.ports)).toBe(outcome);
+    expect(responseBytes.equals(Buffer.alloc(responseBytes.byteLength))).toBe(true);
+    expect(f.ports.sendOnce).toHaveBeenCalledOnce();
+  });
+
   it("keeps a sent application in reconciliation when the verifier does not confirm", async () => {
     const f = fixture();
     f.ports.triggerVerifier = vi.fn(async () => {
