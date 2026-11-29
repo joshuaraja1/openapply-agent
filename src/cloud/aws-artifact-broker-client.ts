@@ -20,12 +20,18 @@ function validateBrokerArn(functionArn: string, capability: string): void {
 export async function requestScopedArtifactCredentials(
   lambda: Pick<LambdaClient, "send">, functionArn: string, capability: string,
   expected: { candidateId: string; runId: string; leaseToken: string }, now = new Date(),
+  handoffPointer?: { sourceRunId: string; artifactId: string; sha256: string },
 ): Promise<ScopedArtifactCredentials> {
   validateBrokerArn(functionArn, capability);
+  if (handoffPointer && (!z.uuid().safeParse(handoffPointer.sourceRunId).success
+    || !z.uuid().safeParse(handoffPointer.artifactId).success
+    || !/^[a-f0-9]{64}$/.test(handoffPointer.sha256))) {
+    throw new Error("Handoff pointer unavailable");
+  }
   const result = await lambda.send(new InvokeCommand({ FunctionName: functionArn,
     InvocationType: "RequestResponse",
     Payload: Buffer.from(JSON.stringify({ kind: "credentials", capability,
-      leaseToken: expected.leaseToken }), "utf8") }));
+      leaseToken: expected.leaseToken, ...(handoffPointer ? { handoffPointer } : {}) }), "utf8") }));
   if (result.StatusCode !== 200 || result.FunctionError || !result.Payload
     || result.Payload.byteLength > 12_000) {
     throw new Error("Scoped artifact credentials unavailable");

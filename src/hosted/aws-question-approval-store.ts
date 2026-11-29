@@ -23,6 +23,10 @@ const attemptSchema = z.strictObject({
   pk: z.string(), sk: z.string(), candidateId: uuid, runId: uuid, promptId: uuid,
   artifactId: uuid, state: z.enum(["pending", "reconciling"]),
   expiresAtEpoch: z.number().int().positive(),
+  approvalRecoveryPk: z.literal("DUE").optional(),
+  approvalRecoveryDue: z.number().int().positive().optional(),
+  recoveryPass: z.number().int().nonnegative().optional(),
+  recoveryLeaseToken: uuid.optional(),
 });
 const ATTEMPT_SECONDS = 15 * 60;
 const tombstoneSchema = z.object({ pk: z.string(), sk: z.string(),
@@ -92,7 +96,9 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
         await this.db.send(new PutCommand({ TableName: this.table,
           Item: { ...pendingKey, candidateId: record.candidateId, runId: record.runId,
             promptId: record.promptId, artifactId, state: "pending",
-            expiresAtEpoch: startedAtEpoch + ATTEMPT_SECONDS },
+            expiresAtEpoch: startedAtEpoch + ATTEMPT_SECONDS,
+            approvalRecoveryPk: "DUE", approvalRecoveryDue: startedAtEpoch + ATTEMPT_SECONDS,
+            recoveryPass: 0 },
           ConditionExpression: "attribute_not_exists(pk)" }));
       } catch (error) {
         if (conditional(error)) throw new Error("Question approval already in progress");

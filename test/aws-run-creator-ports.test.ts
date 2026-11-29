@@ -117,6 +117,7 @@ describe("Dynamo trusted run creator", () => {
     expect(tx[6]?.ConditionCheck?.ConditionExpression).toBe("attribute_not_exists(pk)");
     expect(tx[7]?.ConditionCheck?.Key).toEqual({ pk, sk: "ACTIVE_TASK" });
     expect(tx[7]?.ConditionCheck?.ConditionExpression).toBe("attribute_not_exists(pk)");
+    expect(tx[8]?.Put?.Item?.reviewedFromRunId).toBe(blockedRunId);
   });
   it("accepts one reviewed retry ID and rejects a competing new run ID", async () => {
     const blockedRunId = "00000000-0000-4000-8000-000000000009";

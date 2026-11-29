@@ -43,6 +43,29 @@ function harness() {
 }
 
 describe("durable application outbox dispatch", () => {
+  it("returns only a terminal handoff linked to the exact reviewed retry", async () => {
+    const retryRunId = "00000000-0000-4000-8000-000000000009";
+    const pointer = { handoffArtifactId: "00000000-0000-4000-8000-000000000008",
+      handoffSha256: "a".repeat(64) };
+    let item = { pk: `CANDIDATE#${candidateId}`, sk: `DISPATCH#${runId}`,
+      candidateId, runId, state: "needs_human", body: encoded.body,
+      groupId: encoded.groupId, deduplicationId: encoded.deduplicationId,
+      createdAt: "2026-11-26T20:00:00.000Z", reviewedRetryRunId: retryRunId,
+      ...pointer };
+    const send = vi.fn(async (command: GetCommand) => {
+      expect(command.input.ConsistentRead).toBe(true);
+      return { Item: item };
+    });
+    const store = new DynamoApplicationDispatchStore({ send } as unknown as
+      Pick<DynamoDBDocumentClient, "send">, "openapply-staging-run-ledger");
+    expect(await store.readReviewedRetryPointer(candidateId, runId, retryRunId))
+      .toEqual({ artifactId: pointer.handoffArtifactId, sha256: pointer.handoffSha256 });
+    expect(await store.readReviewedRetryPointer(candidateId, runId, candidateId))
+      .toBeUndefined();
+    item = { ...item, reviewedRetryRunId: runId };
+    expect(await store.readReviewedRetryPointer(candidateId, runId, retryRunId))
+      .toBeUndefined();
+  });
   it("records only bounded pre-submit metadata and removes the pending index", async () => {
     const send = vi.fn(async (command: UpdateCommand) => {
       expect(command).toBeInstanceOf(UpdateCommand);

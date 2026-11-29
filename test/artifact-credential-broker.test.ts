@@ -4,11 +4,12 @@ import { InvokeCommand, type LambdaClient } from "@aws-sdk/client-lambda";
 import { candidateArtifactSessionPolicy, issueCandidateArtifactCredentials,
   mintArtifactRunCapability, storeEncryptedHandoff, storeEncryptedReceipt, verifyArtifactRunCapability } from "../src/cloud/artifact-credential-broker.js";
 import { requestScopedArtifactCredentials, uploadEncryptedHandoff, uploadEncryptedReceipt } from "../src/cloud/aws-artifact-broker-client.js";
-import { handoffObjectKey, questionApprovalObjectKey, receiptObjectKey } from "../src/cloud/candidate-vault.js";
+import { artifactObjectKey, handoffObjectKey, questionApprovalObjectKey, receiptObjectKey } from "../src/cloud/candidate-vault.js";
 
 const candidateId = "00000000-0000-4000-8000-000000000001";
 const otherCandidateId = "00000000-0000-4000-8000-000000000002";
 const runId = "00000000-0000-4000-8000-000000000003";
+const sourceRunId = "00000000-0000-4000-8000-000000000008";
 const leaseToken = "00000000-0000-4000-8000-000000000005";
 const subjectId = "subject-1";
 const nowEpoch = 1795737600;
@@ -17,6 +18,7 @@ const config = { dataRoleArn: "arn:aws:iam::123456789012:role/openapply-artifact
   artifactBucket: "openapply-private-test", kmsKeyArn:
     "arn:aws:kms:us-east-1:123456789012:key/00000000-0000-4000-8000-000000000004" };
 const receiptId = "00000000-0000-4000-8000-000000000006";
+const profileArtifactId = "00000000-0000-4000-8000-000000000007";
 const job = { provider: "greenhouse", employerId: "employer", requisitionId: "role" };
 const digest = "a".repeat(64);
 const encryptedReceipt = Buffer.from(JSON.stringify({ version: 1, candidateId,
@@ -32,17 +34,24 @@ function fixture() {
       _leaseToken: string, _artifactId: string, _checkedEpoch: number) => true),
     hasHandoffUploadEligibility: vi.fn(async (_candidateId: string, _runId: string,
       _leaseToken: string, _checkedEpoch: number) => true),
-    loadIdentity: vi.fn(async () => ({ subjectId, job, consentVersion: 1 })) };
+    loadIdentity: vi.fn(async () => ({ subjectId, job, consentVersion: 1 })),
+    loadProfileArtifactId: vi.fn(async () => profileArtifactId),
+    loadReviewedHandoffSource: vi.fn(async () => sourceRunId) };
   const billing = { loadEntitlements: vi.fn(async () => [{ kind: "free-grant", subjectId,
     grantId: "beta", approvedBy: "admin", startsAt: "2026-11-25T00:00:00.000Z",
     endsAt: "2026-12-01T00:00:00.000Z", revokedAt: null }]) };
   const grantFence = { reserve: vi.fn(async () => {}) };
+  const handoffs = { readReviewedRetryPointer: vi.fn(async () => ({
+    artifactId: receiptId, sha256: digest })) };
+  const reviewedTask = { loadPointer: vi.fn(async () => ({
+    sourceRunId, artifactId: receiptId, sha256: digest })) };
   const send = vi.fn(async (command: AssumeRoleCommand) => {
     expect(command).toBeInstanceOf(AssumeRoleCommand);
     return { Credentials: { AccessKeyId: "ASIATEST", SecretAccessKey: "secret",
       SessionToken: "session", Expiration: new Date((nowEpoch + 900) * 1000) } };
   });
-  return { admission, billing, grantFence, clock: vi.fn(() => nowEpoch),
+  return { admission, billing, grantFence, handoffs, reviewedTask,
+    clock: vi.fn(() => nowEpoch),
     sts: { send } as unknown as Pick<STSClient, "send">, send };
 }
 
@@ -57,7 +66,7 @@ describe("candidate-scoped artifact credentials", () => {
     expect(() => mintArtifactRunCapability(otherCandidateId, runId, Buffer.alloc(16), nowEpoch)).toThrow();
   });
 
-  it("issues only an exact-candidate S3 and KMS session policy after durable checks", async () => {
+  it("issues only the run's reviewed profile object and KMS decrypt context after durable checks", async () => {
     const ports = fixture();
     const token = mintArtifactRunCapability(candidateId, runId, secret, nowEpoch);
     const grant = await issueCandidateArtifactCredentials(token, leaseToken, secret, nowEpoch, config, ports);
@@ -70,17 +79,21 @@ describe("candidate-scoped artifact credentials", () => {
     expect(command.input.DurationSeconds).toBe(900);
     const policy = JSON.parse(command.input.Policy!);
     expect(policy.Statement[0].Resource).toEqual([
-      `arn:aws:s3:::openapply-private-test/candidates/${candidateId}/artifacts/*`,
-      `arn:aws:s3:::openapply-private-test/candidates/${candidateId}/runs/${runId}/handoffs/*`,
-    ]);
+      `arn:aws:s3:::openapply-private-test/${artifactObjectKey(candidateId, profileArtifactId)}`]);
     expect(policy.Statement[0].Action).toEqual(["s3:GetObject"]);
     expect(policy.Statement[1].Condition.StringEquals["kms:EncryptionContext:candidateId"]).toBe(candidateId);
+    expect(policy.Statement[1].Condition.StringEquals["kms:EncryptionContext:artifactId"])
+      .toBe(profileArtifactId);
     expect(policy.Statement[1].Condition.Null["kms:EncryptionContext:purpose"]).toBe("true");
     const approvalArn = `arn:aws:s3:::openapply-private-test/${questionApprovalObjectKey(
       candidateId, receiptId)}`;
-    expect(policy.Statement[0].Resource.every((arn: string) =>
-      !approvalArn.startsWith(arn.slice(0, -1)))).toBe(true);
+    expect(policy.Statement[0].Resource).not.toContain(approvalArn);
+    expect(policy.Statement[0].Resource).not.toContain(
+      `arn:aws:s3:::openapply-private-test/${artifactObjectKey(candidateId, receiptId)}`);
+    expect(policy.Statement[0].Resource).not.toContain(
+      `arn:aws:s3:::openapply-private-test/${artifactObjectKey(otherCandidateId, profileArtifactId)}`);
     expect(policy.Statement[1].Action).not.toContain("kms:Encrypt");
+    expect(policy.Statement[2].Action).toEqual(["kms:GenerateDataKey"]);
     expect(JSON.stringify(policy)).not.toContain("s3:PutObject");
     expect(JSON.stringify(policy)).not.toContain("s3:DeleteObject");
   });
@@ -120,11 +133,64 @@ describe("candidate-scoped artifact credentials", () => {
     expect(ports.send).not.toHaveBeenCalled();
   });
 
+  it("fails closed if the trusted run input changes before STS issuance", async () => {
+    const ports = fixture();
+    ports.admission.loadProfileArtifactId.mockResolvedValueOnce(profileArtifactId)
+      .mockResolvedValueOnce(receiptId);
+    const token = mintArtifactRunCapability(candidateId, runId, secret, nowEpoch);
+    await expect(issueCandidateArtifactCredentials(token, leaseToken, secret,
+      nowEpoch, config, ports)).rejects.toThrow("Task artifact input changed");
+    expect(ports.grantFence.reserve).not.toHaveBeenCalled();
+    expect(ports.send).not.toHaveBeenCalled();
+  });
+
+  it("grants one verified handoff pointer for its exact run, never a handoff wildcard", async () => {
+    const ports = fixture();
+    const token = mintArtifactRunCapability(candidateId, runId, secret, nowEpoch);
+    await issueCandidateArtifactCredentials(token, leaseToken, secret, nowEpoch,
+      config, ports, { sourceRunId, artifactId: receiptId, sha256: digest });
+    expect(ports.handoffs.readReviewedRetryPointer).toHaveBeenCalledWith(candidateId,
+      sourceRunId, runId);
+    const command = ports.send.mock.calls[0]?.[0] as AssumeRoleCommand;
+    const policy = JSON.parse(command.input.Policy!);
+    expect(policy.Statement[0].Resource).toEqual([
+      `arn:aws:s3:::openapply-private-test/${artifactObjectKey(candidateId, profileArtifactId)}`,
+      `arn:aws:s3:::openapply-private-test/${handoffObjectKey(candidateId, sourceRunId, receiptId)}`,
+    ]);
+    expect(policy.Statement[1].Condition.StringEquals["kms:EncryptionContext:artifactId"])
+      .toEqual([profileArtifactId, receiptId]);
+    expect(JSON.stringify(policy)).not.toContain("handoffs/*");
+    const wrong = fixture();
+    await expect(issueCandidateArtifactCredentials(token, leaseToken, secret,
+      nowEpoch, config, wrong, { sourceRunId, artifactId: profileArtifactId, sha256: digest }))
+      .rejects.toThrow("Reviewed retry task unavailable");
+    expect(wrong.send).not.toHaveBeenCalled();
+    const unlinked = fixture();
+    unlinked.admission.loadReviewedHandoffSource.mockResolvedValueOnce(undefined as never);
+    await expect(issueCandidateArtifactCredentials(token, leaseToken, secret,
+      nowEpoch, config, unlinked, { sourceRunId, artifactId: receiptId, sha256: digest }))
+      .rejects.toThrow("Handoff run binding unavailable");
+    expect(unlinked.send).not.toHaveBeenCalled();
+    const previewTask = fixture();
+    previewTask.reviewedTask.loadPointer.mockResolvedValueOnce(null as never);
+    await expect(issueCandidateArtifactCredentials(token, leaseToken, secret,
+      nowEpoch, config, previewTask, { sourceRunId, artifactId: receiptId, sha256: digest }))
+      .rejects.toThrow("Reviewed retry task unavailable");
+    expect(previewTask.send).not.toHaveBeenCalled();
+    const changed = fixture();
+    changed.handoffs.readReviewedRetryPointer.mockResolvedValueOnce({ artifactId: receiptId,
+      sha256: digest }).mockResolvedValueOnce(undefined as never);
+    await expect(issueCandidateArtifactCredentials(token, leaseToken, secret,
+      nowEpoch, config, changed, { sourceRunId, artifactId: receiptId, sha256: digest }))
+      .rejects.toThrow("Handoff pointer unavailable");
+    expect(changed.send).not.toHaveBeenCalled();
+  });
+
   it("rejects unsafe configuration before STS", () => {
     expect(() => candidateArtifactSessionPolicy(candidateId, runId,
-      { ...config, artifactBucket: "../other" })).toThrow();
+      profileArtifactId, { ...config, artifactBucket: "../other" })).toThrow();
     expect(() => candidateArtifactSessionPolicy(candidateId, runId,
-      { ...config, kmsKeyArn: "*" })).toThrow();
+      profileArtifactId, { ...config, kmsKeyArn: "*" })).toThrow();
   });
 
   it("accepts only a broker grant bound to the exact queued candidate and run", async () => {
@@ -146,6 +212,24 @@ describe("candidate-scoped artifact credentials", () => {
       { candidateId: otherCandidateId, runId, leaseToken }, new Date(nowEpoch * 1000))).rejects.toThrow();
     await expect(requestScopedArtifactCredentials(lambda, arn, "capability",
       { candidateId, runId, leaseToken: otherCandidateId }, new Date(nowEpoch * 1000))).rejects.toThrow();
+  });
+
+  it("requests an exact handoff pointer instead of silently using the profile-only grant", async () => {
+    const grant = { candidateId, runId, leaseToken, accessKeyId: "ASIATEST0000",
+      secretAccessKey: "secretsecret", sessionToken: "sessiontoken",
+      expiresAt: new Date((nowEpoch + 900) * 1000).toISOString() };
+    const send = vi.fn(async (command: InvokeCommand) => {
+      const payload = JSON.parse(new TextDecoder().decode(command.input.Payload as Uint8Array));
+      expect(payload).toEqual({ kind: "credentials", capability: "capability", leaseToken,
+        handoffPointer: { sourceRunId, artifactId: receiptId, sha256: digest } });
+      return { StatusCode: 200, Payload: Buffer.from(JSON.stringify(grant)) };
+    });
+    const lambda = { send } as unknown as Pick<LambdaClient, "send">;
+    const arn = "arn:aws:lambda:us-east-1:123456789012:function:openapply-staging-artifact-broker";
+    await requestScopedArtifactCredentials(lambda, arn, "capability",
+      { candidateId, runId, leaseToken }, new Date(nowEpoch * 1000),
+      { sourceRunId, artifactId: receiptId, sha256: digest });
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it("broker writes only the reserved receipt once and never hands S3 Put to worker", async () => {
