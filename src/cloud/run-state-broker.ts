@@ -123,6 +123,9 @@ export async function executeRunStateRequest(input: unknown, capability: string,
     case "loadIdentity": return run;
     case "loadProfileArtifactId": return admission.loadProfileArtifactId(scope.candidateId, scope.runId);
     case "loadReviewedRetryPointer": {
+      if (!await realSubmissionAuthorized()) {
+        throw new Error("Reviewed retry task unavailable");
+      }
       if (!await admission.hasArtifactGrantEligibility(scope.candidateId, scope.runId,
         command.leaseToken, nowEpoch)) throw new Error("Reviewed retry lease unavailable");
       requireHostedAccess(run.subjectId, await billing.loadEntitlements(run.subjectId));

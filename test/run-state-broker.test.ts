@@ -115,6 +115,14 @@ describe("trusted run state broker", () => {
     expect(store.seen.some(command => command instanceof TransactWriteCommand)).toBe(false);
   });
 
+  it("does not expose an old browser checkpoint pointer to a preview task", async () => {
+    const store = db();
+    await expect(executeRunStateRequest({ operation: "loadReviewedRetryPointer",
+      leaseToken: "00000000-0000-4000-8000-000000000004" }, capability,
+      secret, now, store.client, config)).rejects.toThrow("Reviewed retry task unavailable");
+    expect(store.seen).toHaveLength(3);
+  });
+
   it("retains confirmation for isolated synthetic crash drills", async () => {
     const store = db(true, true);
     await expect(executeRunStateRequest({ operation: "confirmAfterVerification",

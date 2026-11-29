@@ -36,7 +36,8 @@ new run stores its source run ID, and the old terminal dispatch atomically
 stores the new retry run ID. The new task obtains a fresh lease and requests
 a separate grant for the exact old handoff artifact ID and digest. The broker
 checks both link directions, same subject/lead/job, the strongly consistent
-old `needs_human` pointer, and the new lease and billing state before granting
+old `needs_human` pointer, the exact reviewed Greenhouse task definition and
+one-run real-submission permit, and the new lease and billing state before granting
 Get and Decrypt for that one old handoff object. The task verifies its digest
 then starts a fresh employer form; it does not replay old DOM edits or cookies.
 The data role and its session policy intersect. The worker's STS grant has **no
