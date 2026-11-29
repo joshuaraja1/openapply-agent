@@ -12,6 +12,7 @@ function ports() {
     { name: "Employer", host: "jobs.example.com" }], connections: [] })),
   beginConnect: vi.fn(async (_candidate: string, _host: string) => ({
     handoffPath: "/site-connect/00000000-0000-4000-8000-000000000001" })),
+  consentToSave: vi.fn(async (_candidate: string, _handoff: string, _host: string) => "consented" as const),
   disconnect: vi.fn(async (_candidate: string, _host: string) => "pending" as const) };
 }
 
@@ -62,5 +63,23 @@ describe("hosted site connection HTTP contract", () => {
     expect(response.status).toBe(202);
     expect(await response.json()).toEqual({ state: "pending" });
     expect(service.disconnect).toHaveBeenCalledWith(candidate, "jobs.example.com");
+  });
+
+  it("requires an authenticated explicit save decision and forwards no browser state", async () => {
+    const service = ports();
+    const url = `${origin}/api/candidates/site-connections/save`;
+    const headers = { authorization: auth, origin, "content-type": "application/json" };
+    const input = { siteHost: "jobs.example.com",
+      handoffId: "00000000-0000-4000-8000-000000000001",
+      acknowledgement: "Save this site session" };
+    const deps = { appOrigin: origin, issuer, verifySubject: async () => "subject-1", ports: service };
+    const response = await handleSiteConnectionsHttp(new Request(url, { method: "POST", headers,
+      body: JSON.stringify(input) }), deps);
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({ state: "consented" });
+    expect(service.consentToSave).toHaveBeenCalledWith(candidate, input.handoffId, input.siteHost);
+    expect((await handleSiteConnectionsHttp(new Request(url, { method: "POST", headers,
+      body: JSON.stringify({ ...input, browserState: { cookies: ["secret"] } }) }), deps)).status).toBe(503);
+    expect(service.consentToSave).toHaveBeenCalledTimes(1);
   });
 });

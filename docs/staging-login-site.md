@@ -81,7 +81,7 @@ deletion routes to their configured AWS origins. It also has three separate,
   run does not queue it or restore unsent employer form edits.
 - `SITE_CONNECTIONS_ENABLED=true` forwards only authenticated, same-origin
   `GET /api/candidates/site-connections` and bounded `POST` calls to its exact
-  `/connect` and `/disconnect` subpaths. The page separately requires
+  `/connect`, `/save`, and `/disconnect` subpaths. The page separately requires
   `OPENAPPLY_STAGING_SITE_CONNECTIONS_ENABLED=true` at build time. Both switches
   remain **off** until the onboarding API implements the authenticated contract,
   the live private browser handoff page exists, and disconnect is bound to the
@@ -91,8 +91,10 @@ deletion routes to their configured AWS origins. It also has three separate,
   returns only a same-origin `/site-connect/<handoff-id>` path. The UI requires
   a second explicit click before disconnect. A `pending` result is shown as
   pending, not as completed deletion. The HTTP handler in
-  `src/hosted/site-connections-http.ts` is an unwired contract, not an active
-  endpoint.
+  `src/hosted/site-connections-http.ts` is an unwired account contract, not an
+  active endpoint. Its `/save` route records one explicit, authenticated
+  consent for a bound, short-lived handoff. It accepts no browser state and
+  does not itself connect a site.
 
 Keep the Worker switches unset until an official-source lead writer has
 created a current `LEAD#<id>/VERIFIED` row, onboarding has written a reviewed

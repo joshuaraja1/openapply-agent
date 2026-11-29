@@ -28,10 +28,13 @@ describe('staging login Worker', () => {
         ...writeHeaders, cookie: 'local=secret' }, body: '{"siteHost":"example.com"}' }), env)).status).toBe(200);
       expect((await worker.fetch(new Request(`${base}/disconnect`, { method: 'POST', headers: writeHeaders,
         body: '{"siteHost":"example.com"}' }), env)).status).toBe(200);
+      expect((await worker.fetch(new Request(`${base}/save`, { method: 'POST', headers: writeHeaders,
+        body: '{"siteHost":"example.com"}' }), env)).status).toBe(200);
       expect(upstream.mock.calls.map(call => String(call[0]))).toEqual([
         base.replace('https://test.workers.dev', 'https://candidate.example.com'),
         `${base.replace('https://test.workers.dev', 'https://candidate.example.com')}/connect`,
         `${base.replace('https://test.workers.dev', 'https://candidate.example.com')}/disconnect`,
+        `${base.replace('https://test.workers.dev', 'https://candidate.example.com')}/save`,
       ]);
       expect((upstream.mock.calls[1]?.[1] as RequestInit).headers).not.toHaveProperty('cookie');
       expect((await worker.fetch(new Request(`${base}?host=example.com`, { headers: readHeaders }), env)).status).toBe(400);
@@ -39,7 +42,7 @@ describe('staging login Worker', () => {
         body: 'x'.repeat(513) }), env)).status).toBe(413);
       expect((await worker.fetch(new Request(`${base}/connect`, { method: 'POST', headers: {
         ...writeHeaders, origin: 'https://evil.example' }, body: '{}' }), env)).status).toBe(403);
-      expect(upstream).toHaveBeenCalledTimes(3);
+      expect(upstream).toHaveBeenCalledTimes(4);
     } finally { vi.unstubAllGlobals(); }
   });
   it('gates exact-question review and forwards only bounded signed-in calls', async () => {
