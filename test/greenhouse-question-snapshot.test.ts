@@ -86,6 +86,36 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
       } finally { await f.close(); }
     }, 30_000);
 
+    it("takes a fresh exact-job snapshot after a paused form was edited", async () => {
+      const f = await fixture(form("Which location can you work in?"));
+      try {
+        const before = await snapshotGreenhouseQuestions(f.frame, { job, embedUrl, postUrl });
+        await f.page.locator("#first_name").fill("Reviewed in browser only");
+        const storage = await f.page.context().storageState();
+        expect(JSON.stringify(storage)).not.toContain("Reviewed in browser only");
+        const resumedBrowser = await chromium.launch({ headless: true });
+        try {
+          const context = await resumedBrowser.newContext({ storageState: storage });
+          await context.route("https://job-boards.greenhouse.io/**", route => route.fulfill({
+            contentType: "text/html", body: form("Which location can you work in?"),
+          }));
+          const resumed = await context.newPage();
+          await resumed.goto(embedUrl);
+          expect(await resumed.locator("#first_name").inputValue()).toBe("");
+          const fresh = await snapshotGreenhouseQuestions(resumed.mainFrame(),
+            { job, embedUrl, postUrl });
+          expect(fresh.formFingerprint).toBe(before.formFingerprint);
+          await resumed.locator("fieldset legend").evaluate(element => {
+            element.textContent = "Which locations can you work in without sponsorship?";
+          });
+          const changed = await snapshotGreenhouseQuestions(resumed.mainFrame(),
+            { job, embedUrl, postUrl });
+          expect(changed.formFingerprint).not.toBe(before.formFingerprint);
+          expect(changed.questions[1]!.fingerprint).not.toBe(before.questions[1]!.fingerprint);
+        } finally { await resumedBrowser.close(); }
+      } finally { await f.close(); }
+    }, 30_000);
+
     it("binds hidden field names while excluding their values", async () => {
       const f = await fixture(form());
       try {

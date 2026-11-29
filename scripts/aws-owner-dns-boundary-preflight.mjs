@@ -75,7 +75,7 @@ export function assertDedicatedOwnerDnsBoundary(snapshot) {
         && row.Groups?.length === 1 && row.Groups[0].GroupId === serviceOutputs.EndpointSecurityGroupId;
     }), "private interface endpoints are absent or changed");
     assert(serviceOutputs.S3GatewayEndpointId === gateway?.VpcEndpointId
-      && serviceOutputs.S3PrefixListId === gateway.PrefixListId
+      && serviceOutputs.S3PrefixListId === snapshot.managedPrefixList?.PrefixLists?.[0]?.PrefixListId
       && snapshot.services.resources?.StackResources?.some(item =>
         item.LogicalResourceId === "EcrLayerGatewayEndpoint"
           && item.PhysicalResourceId === gateway.VpcEndpointId),
@@ -100,6 +100,7 @@ export function assertDedicatedOwnerDnsBoundary(snapshot) {
     && route.GatewayId === "local" && route.State === "active");
   const gatewayRoute = routeList.find(route => route.DestinationPrefixListId
     && route.GatewayId === gateway?.VpcEndpointId && route.State === "active");
+  const managedPrefix = snapshot.managedPrefixList?.PrefixLists?.[0];
   assert(Array.isArray(routes) && routes.length === 1
     && routes[0].VpcId === vpcId
     && routes[0].Associations?.some(item => item.SubnetId === subnetId
@@ -110,7 +111,9 @@ export function assertDedicatedOwnerDnsBoundary(snapshot) {
       && gateway.State === "available"
       && gateway.ServiceName === `com.amazonaws.${snapshot.region}.s3`
       && gateway.RouteTableIds?.includes(routes[0].RouteTableId)
-      && gatewayRoute.DestinationPrefixListId === gateway.PrefixListId
+      && managedPrefix?.PrefixListId === gatewayRoute.DestinationPrefixListId
+      && managedPrefix.PrefixListName === `com.amazonaws.${snapshot.region}.s3`
+      && managedPrefix.OwnerId === "AWS" && managedPrefix.State === "create-complete"
       && gatewayStatements?.length === 1
       && gatewayStatements[0].Effect === "Allow"
       && gatewayStatements[0].Principal === "*"
@@ -120,14 +123,14 @@ export function assertDedicatedOwnerDnsBoundary(snapshot) {
   "owner subnet has an unapproved route or S3 gateway");
   assert(association?.Id === associationId && association.VpcId === vpcId
     && association.FirewallRuleGroupId === groupId
-    && association.Priority === 100 && association.Status === "COMPLETE",
+    && association.Priority === 101 && association.Status === "COMPLETE",
   "DNS Firewall association is absent or changed");
   const allAssociations = snapshot.allAssociations?.FirewallRuleGroupAssociations;
   assert(Array.isArray(allAssociations) && allAssociations.length === 1
     && allAssociations[0].Id === associationId
     && allAssociations[0].VpcId === vpcId
     && allAssociations[0].FirewallRuleGroupId === groupId
-    && allAssociations[0].Priority === 100
+    && allAssociations[0].Priority === 101
     && allAssociations[0].Status === "COMPLETE",
   "dedicated VPC has an extra or changing DNS Firewall association");
   const profiles = snapshot.profileAssociations?.ProfileAssociations;
@@ -144,7 +147,10 @@ export function assertDedicatedOwnerDnsBoundary(snapshot) {
       && rule.FirewallDomainListId === listId
       && rule.Action === "BLOCK" && rule.BlockResponse === "NODATA"
       && rule.Priority === 100), "DNS Firewall rules changed");
-  assert(Array.isArray(domains) && domains.length === 1 && domains[0] === "*",
+  // Resolver returns the root wildcard as `*.` and FQDNs with a final dot.
+  // Accept only that DNS presentation normalization; never broaden a pattern.
+  assert(Array.isArray(domains) && domains.length === 1
+    && (domains[0] === "*" || domains[0] === "*."),
     "DNS Firewall wildcard changed");
   const expectedDomains = [
     `api.ecr.${snapshot.region}.amazonaws.com`,
@@ -152,8 +158,12 @@ export function assertDedicatedOwnerDnsBoundary(snapshot) {
     `logs.${snapshot.region}.amazonaws.com`,
     `prod-${snapshot.region}-starport-layer-bucket.s3.${snapshot.region}.amazonaws.com`,
   ];
+  const canonicalDomain = domain => typeof domain === "string"
+    && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\.?$/i.test(domain)
+    ? `${domain.replace(/\.$/, "").toLowerCase()}.` : null;
   assert(Array.isArray(allowed) && allowed.length === expectedDomains.length
-    && expectedDomains.every(domain => allowed.includes(domain)),
+    && new Set(allowed.map(canonicalDomain)).size === expectedDomains.length
+    && expectedDomains.every(domain => allowed.map(canonicalDomain).includes(`${domain}.`)),
   "private service DNS allowlist changed");
   return { vpcId, subnetId, groupId, associationId };
 }
@@ -210,6 +220,8 @@ export function readDedicatedOwnerDnsBoundary(stackName, region, privateServices
         "--group-ids", serviceOutputs.EndpointSecurityGroupId),
     };
   }
+  const prefixListId = servicesSnapshot?.stack?.Outputs?.find(row =>
+    row.OutputKey === "S3PrefixListId")?.OutputValue;
   return { stack,
     region, accountId,
     gateway,
@@ -219,6 +231,8 @@ export function readDedicatedOwnerDnsBoundary(stackName, region, privateServices
     subnet: aws(region, "ec2", "describe-subnets", "--subnet-ids", subnetId),
     routes: aws(region, "ec2", "describe-route-tables", "--filters",
       `Name=association.subnet-id,Values=${subnetId}`),
+    managedPrefixList: prefixListId ? aws(region, "ec2", "describe-managed-prefix-lists",
+      "--prefix-list-ids", prefixListId) : undefined,
     association: aws(region, "route53resolver", "get-firewall-rule-group-association",
       "--firewall-rule-group-association-id", outputs.OwnerDnsFirewallAssociationId),
     allAssociations: aws(region, "route53resolver", "list-firewall-rule-group-associations",

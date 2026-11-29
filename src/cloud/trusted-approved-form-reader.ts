@@ -59,6 +59,8 @@ export class DynamoTrustedApprovedFormReader {
       || record.leaseToken !== leaseToken || record.leadId !== leadId
       || record.jobKey !== officialJobKey(binding.job)
       || record.receiptArtifactId !== receiptArtifactId
+      || record.artifactId !== binding.approvedFormArtifactId
+      || record.sha256 !== binding.approvedFormSha256
       || record.consentVersion !== binding.consentVersion
       || record.postUrl !== binding.postUrl) return null;
     const now = Math.floor(this.clock() / 1000);

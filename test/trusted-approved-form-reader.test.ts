@@ -17,7 +17,8 @@ const now = 1_800_000_000;
 const job = { provider: "greenhouse", employerId: "acme", requisitionId: "123456" };
 const postUrl = "https://boards.greenhouse.io/acme/jobs/123456/apply";
 const binding = { candidateId, runId, leaseToken, leadId, receiptArtifactId,
-  job, subjectId: "user-1", consentVersion: 1, postUrl } as TrustedPostBinding;
+  job, subjectId: "user-1", consentVersion: 1, postUrl,
+  approvedFormArtifactId: artifactId } as TrustedPostBinding;
 const manifest = { candidateId, runId, leaseToken, leadId,
   jobKey: officialJobKey(job), consentVersion: 1, postUrl,
   answers: [{ name: "first_name", value: "Taylor" }], providerTokens: [], files: [] };
@@ -40,13 +41,14 @@ function fixture(approved: unknown = manifest) {
     { send } as unknown as DynamoDBDocumentClient, "run-ledger",
     { readApprovedFormVerified } as never, () => now * 1000);
   return { row, source, send, readApprovedFormVerified, reader,
+    binding: { ...binding, approvedFormSha256: row.sha256 },
     change: (patch: Record<string, unknown>) => { current = { ...current, ...patch }; } };
 }
 
 describe("trusted encrypted approved form reader", () => {
   it("binds a committed manifest to the exact current run and clears plaintext", async () => {
     const f = fixture();
-    expect(await f.reader.loadApprovedFormManifest(binding)).toEqual(manifest);
+    expect(await f.reader.loadApprovedFormManifest(f.binding)).toEqual(manifest);
     expect(f.send).toHaveBeenCalledTimes(2);
     expect(f.readApprovedFormVerified).toHaveBeenCalledWith(candidateId, runId,
       artifactId, f.row.sha256);
@@ -55,14 +57,14 @@ describe("trusted encrypted approved form reader", () => {
 
   it("rejects a changed lease before decrypting", async () => {
     const f = fixture();
-    expect(await f.reader.loadApprovedFormManifest({ ...binding,
+    expect(await f.reader.loadApprovedFormManifest({ ...f.binding,
       leaseToken: "00000000-0000-4000-8000-000000000099" })).toBeNull();
     expect(f.readApprovedFormVerified).not.toHaveBeenCalled();
   });
 
   it("rejects an unexpected cookie and clears decrypted bytes", async () => {
     const f = fixture({ ...manifest, cookie: "browser-session=unsafe" });
-    expect(await f.reader.loadApprovedFormManifest(binding)).toBeNull();
+    expect(await f.reader.loadApprovedFormManifest(f.binding)).toBeNull();
     expect(f.source.every(byte => byte === 0)).toBe(true);
   });
 
@@ -70,7 +72,7 @@ describe("trusted encrypted approved form reader", () => {
     const f = fixture();
     f.change({ providerMaterials: { attestationId,
       sha256: "a".repeat(64), capturedAtEpoch: now - 620, expiresAtEpoch: now - 20 } });
-    expect(await f.reader.loadApprovedFormManifest(binding)).toBeNull();
+    expect(await f.reader.loadApprovedFormManifest(f.binding)).toBeNull();
     expect(f.readApprovedFormVerified).not.toHaveBeenCalled();
   });
 
@@ -86,7 +88,7 @@ describe("trusted encrypted approved form reader", () => {
       { send: f.send } as unknown as DynamoDBDocumentClient, "run-ledger",
       { readApprovedFormVerified: f.readApprovedFormVerified } as never,
       () => (now + calls++) * 1000);
-    expect(await reader.loadApprovedFormManifest(binding)).toBeNull();
+    expect(await reader.loadApprovedFormManifest(f.binding)).toBeNull();
     expect(f.readApprovedFormVerified).toHaveBeenCalledOnce();
     expect(f.source.every(byte => byte === 0)).toBe(true);
   });
@@ -97,16 +99,16 @@ describe("trusted encrypted approved form reader", () => {
       f.change({ sha256: "b".repeat(64) });
       return f.source;
     });
-    expect(await f.reader.loadApprovedFormManifest(binding)).toBeNull();
+    expect(await f.reader.loadApprovedFormManifest(f.binding)).toBeNull();
     expect(f.source.every(byte => byte === 0)).toBe(true);
   });
 
   it("rejects unbacked provider tokens and duplicate answer names", async () => {
     const unbacked = fixture({ ...manifest,
       providerTokens: [{ name: "authenticity_token", value: "token" }] });
-    expect(await unbacked.reader.loadApprovedFormManifest(binding)).toBeNull();
+    expect(await unbacked.reader.loadApprovedFormManifest(unbacked.binding)).toBeNull();
     const duplicate = fixture({ ...manifest, answers: [
       { name: "first_name", value: "Taylor" }, { name: "first_name", value: "Another" }] });
-    expect(await duplicate.reader.loadApprovedFormManifest(binding)).toBeNull();
+    expect(await duplicate.reader.loadApprovedFormManifest(duplicate.binding)).toBeNull();
   });
 });

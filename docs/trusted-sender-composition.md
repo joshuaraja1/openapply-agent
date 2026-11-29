@@ -14,9 +14,10 @@ and receipt writer contract. It uses a fake HTTP response and a fixture parser.
 No new runtime entry point, IAM grant, AWS task, or real employer POST is
 introduced. The staging real-submission switch stays off.
 
-Before any real sender is wired, the one-send transaction must also condition
-on the exact committed manifest and provider-material expiry, rather than
-relying only on this preflight read. A separately reviewed exact-job employer
+The one-send transaction now condition-checks the exact committed manifest,
+the current provider-material pointer (or its absence), and an attested
+provider row whose expiry is still in the future at claim time. A separately
+reviewed exact-job employer
 response parser needs a consented Greenhouse sandbox or named application
 fixture. The trusted owner must be deployed with measured hard stopping and
 network confinement, and the browser task must have no direct employer POST

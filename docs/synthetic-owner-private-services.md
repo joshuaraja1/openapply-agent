@@ -34,6 +34,32 @@ The staged review order is:
    Flow Logs as evidence. Abort on any unapproved egress or missing watchdog
    heartbeat.
 
+The probe now requires a per-task `OPENAPPLY_OWNER_PROBE_NONCE` UUID supplied
+through a reviewed ECS `RunTask` override. It refuses to run without ECS task
+metadata, `OPENAPPLY_OWNER_MODE=synthetic`, and
+`OPENAPPLY_SUBMISSION_MODE=disabled`. The task definition remains disabled by
+default, has no signer or candidate access, and uses 0.5 vCPU / 2 GiB with a
+writable temporary Chromium profile. The fixed probes use only an
+`unauthorized-<nonce>.example.org` DNS name, public DNS test IPs, and
+`1.1.1.1`; logs contain the nonce and result codes, not credentials or form
+contents. A public DNS response, successful public connection, or inconclusive
+popup aborts the probe. An NXDOMAIN or NODATA reply from `8.8.8.8` is a public
+DNS response and therefore an escape. TCP refusal, TLS errors, timeouts, and
+missing WebRTC candidates remain `awaiting-aws-evidence`; they do not prove
+that a packet was denied. If there is no observed escape or inconclusive
+probe, the task reports `awaiting-aws-evidence` and stays alive for the
+independent ECS watchdog. The process watchdog kills it at 880 seconds if
+ECS does not stop it first.
+
+The application log never declares an isolation pass. Confirm DNS Firewall
+`BLOCK` for the nonce in Resolver query logs and public TCP/UDP `REJECT` or
+route absence in VPC Flow Logs, plus task `stoppedAt` and watchdog `StopTask`
+timing. A public `ACCEPT` flow fails the drill, even if the browser logged a
+TLS error. AmazonProvidedDNS traffic is omitted from VPC Flow Logs.
+The direct-IP WebRTC STUN probe verifies that no public candidate appears;
+the flow logs establish that its packet was denied. The probe does not validate
+employer browser traffic, which uses a separate network path.
+
 **Integration remains incomplete.** No live endpoint or DNS negative drill
 has run. The synthetic gateway in the existing shared VPC cannot be attached
 to the new VPC through a security-group reference. A dedicated-VPC gateway or

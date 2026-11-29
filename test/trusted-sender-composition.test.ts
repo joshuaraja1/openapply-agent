@@ -18,7 +18,16 @@ const job = { provider: "greenhouse", employerId: "acme", requisitionId: "123456
 const postUrl = "https://boards.greenhouse.io/acme/jobs/123456/apply";
 const now = 1_800_000_000;
 const binding = { candidateId, runId, leaseToken, leadId, receiptArtifactId,
-  job, subjectId: "user-1", consentVersion: 1, postUrl } as TrustedPostBinding;
+  job, subjectId: "user-1", consentVersion: 1, postUrl,
+  taskArn: "arn:aws:ecs:us-east-1:123456789012:task/browser-cluster/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  approvedFormArtifactId: artifactId,
+  approvedFormSha256: createHash("sha256").update(JSON.stringify({ candidateId,
+    runId, leaseToken, leadId, jobKey: officialJobKey(job), consentVersion: 1,
+    postUrl, answers: [{ name: "first_name", value: "Taylor" }],
+    providerTokens: [], files: [] })).digest("hex") } as TrustedPostBinding;
+const capture = (request: Parameters<typeof captureTrustedGreenhousePost>[0],
+  ports: TrustedEmployerPostPorts) => captureTrustedGreenhousePost(request, ports,
+  binding.taskArn);
 const manifest = { candidateId, runId, leaseToken, leadId,
   jobKey: officialJobKey(job), consentVersion: 1, postUrl,
   answers: [{ name: "first_name", value: "Taylor" }], providerTokens: [], files: [] };
@@ -79,8 +88,8 @@ function fixture() {
 describe("synthetic trusted sender composition", () => {
   it("uses the encrypted exact-run manifest, one transport POST, and its own receipt bytes", async () => {
     const f = fixture();
-    expect(await captureTrustedGreenhousePost(request(), f.ports)).toBe("captured");
-    expect(await captureTrustedGreenhousePost(request(), f.ports)).toBe("needs_reconciliation");
+    expect(await capture(request(), f.ports)).toBe("captured");
+    expect(await capture(request(), f.ports)).toBe("needs_reconciliation");
     expect(f.fetchOnce).toHaveBeenCalledTimes(1);
     expect(f.vault.readApprovedFormVerified).toHaveBeenCalledWith(candidateId, runId,
       artifactId, f.row.sha256);
@@ -91,7 +100,7 @@ describe("synthetic trusted sender composition", () => {
   it("never claims or sends when the committed manifest is absent", async () => {
     const f = fixture();
     f.hideManifest();
-    await expect(captureTrustedGreenhousePost(request(), f.ports)).rejects.toThrow("approved form");
+    await expect(capture(request(), f.ports)).rejects.toThrow("approved form");
     expect(f.ports.claimOneSend).not.toHaveBeenCalled();
     expect(f.fetchOnce).not.toHaveBeenCalled();
   });
@@ -99,8 +108,8 @@ describe("synthetic trusted sender composition", () => {
   it("does not retry an ambiguous send after response parsing fails", async () => {
     const f = fixture();
     f.ports.parseExactConfirmation = vi.fn(async () => { throw new Error("ambiguous receipt"); });
-    expect(await captureTrustedGreenhousePost(request(), f.ports)).toBe("needs_reconciliation");
-    expect(await captureTrustedGreenhousePost(request(), f.ports)).toBe("needs_reconciliation");
+    expect(await capture(request(), f.ports)).toBe("needs_reconciliation");
+    expect(await capture(request(), f.ports)).toBe("needs_reconciliation");
     expect(f.fetchOnce).toHaveBeenCalledTimes(1);
     expect(f.ports.attestCreateOnly).not.toHaveBeenCalled();
   });

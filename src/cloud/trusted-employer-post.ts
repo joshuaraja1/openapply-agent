@@ -22,6 +22,8 @@ export interface TrustedPostBinding {
   reviewedLeadFingerprint: string;
   consentVersion: number;
   taskDefinitionArn: string;
+  /** Exact ECS task instance authenticated by the private API. */
+  taskArn: string;
   permitApprovedBy: string;
   permitReviewedPostingUrl: string;
   permitApprovedAtEpoch: number;
@@ -31,6 +33,10 @@ export interface TrustedPostBinding {
   postUrl: string;
   /** Reserved by the durable submit intent before this service is called. */
   receiptArtifactId: string;
+  /** Exact encrypted manifest observed by the trusted binding reader. The
+   * one-send transaction must fence these values before any employer POST. */
+  approvedFormArtifactId: string;
+  approvedFormSha256: string;
   /** Canonical row observed by the trusted reader; the one-send transaction
    * must condition-check its complete record in the entitlement table. */
   entitlement: { pk: string; sk: string; record: HostedEntitlement };
@@ -58,7 +64,7 @@ export interface EmployerPostResponse {
 export interface TrustedEmployerPostPorts {
   /** Must check current consent, entitlement, lease, permit, intent, and exact job. */
   loadAuthorizedBinding(candidateId: string, runId: string,
-    leaseToken: string): Promise<TrustedPostBinding | null>;
+    leaseToken: string, callerTaskArn: string): Promise<TrustedPostBinding | null>;
   /** Load exact reviewed fields and approved answers from trusted storage. */
   loadApprovedFormManifest(binding: TrustedPostBinding): Promise<ApprovedEmployerFormManifest | null>;
   /** Atomic, durable, create-only claim. Never clear it after an ambiguous send. */
@@ -92,10 +98,12 @@ function trustedGreenhouseUrl(raw: string): string {
 /** This slice is not wired to a browser task or AWS role. The capture service,
  * not the browser, owns the one upstream POST and encrypted receipt bytes. */
 export async function captureTrustedGreenhousePost(request: InterceptedEmployerPost,
-  ports: TrustedEmployerPostPorts): Promise<EmployerPostOutcome> {
+  ports: TrustedEmployerPostPorts, callerTaskArn: string): Promise<EmployerPostOutcome> {
   const candidateId = uuid.parse(request.candidateId).toLowerCase();
   const runId = uuid.parse(request.runId).toLowerCase();
   const leaseToken = uuid.parse(request.leaseToken).toLowerCase();
+  if (!/^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task\/[A-Za-z0-9_-]+\/[A-Za-z0-9-]+$/.test(
+    callerTaskArn)) throw new Error("Authenticated employer task is unavailable");
   if (request.body.byteLength < 1 || request.body.byteLength > MAX_FORM_BYTES
     || request.contentType.length > 160
     || !/^(?:multipart\/form-data; boundary=[a-zA-Z0-9'()+_,.\/:=?-]{1,70}|application\/x-www-form-urlencoded)$/i
@@ -112,9 +120,11 @@ export async function captureTrustedGreenhousePost(request: InterceptedEmployerP
     ...(request.cookie === undefined ? {} : { cookie: request.cookie }),
     body: formBytes };
   try {
-    const binding = await ports.loadAuthorizedBinding(candidateId, runId, leaseToken);
+    const binding = await ports.loadAuthorizedBinding(candidateId, runId, leaseToken,
+      callerTaskArn);
     if (!binding || binding.candidateId !== candidateId || binding.runId !== runId
       || binding.leaseToken !== leaseToken
+      || binding.taskArn !== callerTaskArn
       || binding.job.provider.toLowerCase() !== "greenhouse"
       || !uuid.safeParse(binding.receiptArtifactId).success
       || trustedGreenhouseUrl(binding.postUrl) !== trustedGreenhouseUrl(intercepted.url)) {
@@ -133,25 +143,29 @@ export async function captureTrustedGreenhousePost(request: InterceptedEmployerP
       // ambiguous and requires reconciliation rather than a second employer POST.
       const response = await ports.sendOnce(binding.postUrl, approved.body,
         approved.contentType, intercepted.cookie);
-      if (!Number.isInteger(response.status) || response.status < 200 || response.status >= 300
-        || response.url !== binding.postUrl || response.body.byteLength > MAX_RESPONSE_BYTES) {
-        return "needs_reconciliation";
-      }
-      const confirmation = await ports.parseExactConfirmation(response, binding.job);
-      if (!confirmation || officialJobKey(confirmation.job) !== officialJobKey(binding.job)
-        || !confirmation.confirmation.trim() || confirmation.confirmation.length > 2_000) {
-        return "needs_reconciliation";
-      }
-      const plaintext = Buffer.from(JSON.stringify({ version: 1, job: binding.job,
-        url: binding.postUrl, confirmation: confirmation.confirmation.trim() }));
       try {
-        const sha256 = createHash("sha256").update(plaintext).digest("hex");
-        await ports.writeReceiptCreateOnly(binding, plaintext);
-        await ports.attestCreateOnly(binding, sha256, response.status);
-        await ports.triggerVerifier(candidateId, runId);
-        return "captured";
+        if (!Number.isInteger(response.status) || response.status < 200 || response.status >= 300
+          || response.url !== binding.postUrl || response.body.byteLength > MAX_RESPONSE_BYTES) {
+          return "needs_reconciliation";
+        }
+        const confirmation = await ports.parseExactConfirmation(response, binding.job);
+        if (!confirmation || officialJobKey(confirmation.job) !== officialJobKey(binding.job)
+          || !confirmation.confirmation.trim() || confirmation.confirmation.length > 2_000) {
+          return "needs_reconciliation";
+        }
+        const plaintext = Buffer.from(JSON.stringify({ version: 1, job: binding.job,
+          url: binding.postUrl, confirmation: confirmation.confirmation.trim() }));
+        try {
+          const sha256 = createHash("sha256").update(plaintext).digest("hex");
+          await ports.writeReceiptCreateOnly(binding, plaintext);
+          await ports.attestCreateOnly(binding, sha256, response.status);
+          await ports.triggerVerifier(candidateId, runId);
+          return "captured";
+        } finally {
+          plaintext.fill(0);
+        }
       } finally {
-        plaintext.fill(0);
+        response.body.fill(0);
       }
     } catch {
       return "needs_reconciliation";

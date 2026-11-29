@@ -15,17 +15,23 @@ const binding = { candidateId, runId, subjectId: "user-1", leaseToken, job, lead
   leadVerifiedAtEpoch: 1_800_000_000,
   reviewedLeadFingerprint: "a".repeat(64), consentVersion: 1,
   taskDefinitionArn: "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-staging-greenhouse:7",
+  taskArn: "arn:aws:ecs:us-east-1:123456789012:task/browser-cluster/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   permitApprovedBy: "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh",
   permitReviewedPostingUrl: "https://boards.greenhouse.io/acme/jobs/123456",
   permitApprovedAtEpoch: 1_799_999_940,
   formActionApprovedBy: "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh",
   formActionReviewedAtEpoch: 1_800_000_000,
   postUrl: url, receiptArtifactId: artifactId,
+  approvedFormArtifactId: "00000000-0000-4000-8000-000000000007",
+  approvedFormSha256: "b".repeat(64),
   entitlement: { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#free-grant#fixture",
     record: { kind: "free-grant" as const, subjectId: "user-1", grantId: "fixture",
       approvedBy: "staging", startsAt: "2020-01-01T00:00:00Z",
       endsAt: "2099-01-01T00:00:00Z", revokedAt: null } },
   entitlementRevision: "00000000-0000-4000-8000-000000000006" };
+const capture = (request: Parameters<typeof captureTrustedGreenhousePost>[0],
+  ports: TrustedEmployerPostPorts) => captureTrustedGreenhousePost(request, ports,
+  binding.taskArn);
 const request = () => ({ candidateId, runId, leaseToken, url, contentType: "application/x-www-form-urlencoded",
   body: new TextEncoder().encode("first_name=Taylor") });
 const manifest = { candidateId, runId, leaseToken, jobKey: officialJobKey(job), leadId,
@@ -58,8 +64,8 @@ function fixture() {
 describe("trusted employer POST capture contract", () => {
   it("claims exactly one send and attests the encrypted receipt bytes it created", async () => {
     const f = fixture();
-    expect(await captureTrustedGreenhousePost(request(), f.ports)).toBe("captured");
-    expect(await captureTrustedGreenhousePost(request(), f.ports)).toBe("needs_reconciliation");
+    expect(await capture(request(), f.ports)).toBe("captured");
+    expect(await capture(request(), f.ports)).toBe("needs_reconciliation");
     expect(f.ports.sendOnce).toHaveBeenCalledTimes(1);
     expect(f.ports.writeReceiptCreateOnly).toHaveBeenCalledTimes(1);
     expect(f.attested()).toBe(createHash("sha256").update(f.receipt()!).digest("hex"));
@@ -72,14 +78,14 @@ describe("trusted employer POST capture contract", () => {
     { name: "another host", patch: { url: "https://boards.greenhouse.io.evil.test/acme/jobs/123456/apply" } },
   ])("rejects $name before claiming or sending", async ({ patch }) => {
     const f = fixture();
-    await expect(captureTrustedGreenhousePost({ ...request(), ...patch }, f.ports)).rejects.toThrow();
+    await expect(capture({ ...request(), ...patch }, f.ports)).rejects.toThrow();
     expect(f.ports.claimOneSend).not.toHaveBeenCalled();
     expect(f.ports.sendOnce).not.toHaveBeenCalled();
   });
 
   it("rejects a request whose lease differs from the trusted run binding", async () => {
     const f = fixture();
-    await expect(captureTrustedGreenhousePost({ ...request(),
+    await expect(capture({ ...request(),
       leaseToken: "00000000-0000-4000-8000-000000000099" }, f.ports))
       .rejects.toThrow("not bound");
     expect(f.ports.claimOneSend).not.toHaveBeenCalled();
@@ -87,14 +93,14 @@ describe("trusted employer POST capture contract", () => {
 
   it("rejects changed and extra applicant answers before making the permanent claim", async () => {
     const f = fixture();
-    await expect(captureTrustedGreenhousePost({ ...request(),
+    await expect(capture({ ...request(),
       body: new TextEncoder().encode("first_name=Invented") }, f.ports)).rejects.toThrow("form data");
-    await expect(captureTrustedGreenhousePost({ ...request(),
+    await expect(capture({ ...request(),
       body: new TextEncoder().encode("first_name=Taylor&visa=yes") }, f.ports)).rejects.toThrow("form data");
-    await expect(captureTrustedGreenhousePost({ ...request(),
+    await expect(capture({ ...request(),
       body: new TextEncoder().encode("first_name=Taylor&first_name=Taylor") }, f.ports))
       .rejects.toThrow("form data");
-    await expect(captureTrustedGreenhousePost({ ...request(), cookie: "secret=x" }, f.ports))
+    await expect(capture({ ...request(), cookie: "secret=x" }, f.ports))
       .rejects.toThrow("form data");
     expect(f.ports.claimOneSend).not.toHaveBeenCalled();
     expect(f.ports.sendOnce).not.toHaveBeenCalled();
@@ -116,7 +122,7 @@ describe("trusted employer POST capture contract", () => {
       intercepted.contentType = "application/x-www-form-urlencoded; changed=yes";
       return true;
     });
-    expect(await captureTrustedGreenhousePost(intercepted, f.ports)).toBe("captured");
+    expect(await capture(intercepted, f.ports)).toBe("captured");
     expect(f.ports.sendOnce).toHaveBeenCalledOnce();
     const [destination, transmitted, contentType] = vi.mocked(f.ports.sendOnce).mock.calls[0]!;
     expect(destination).toBe(url);
@@ -133,7 +139,7 @@ describe("trusted employer POST capture contract", () => {
       sent = Uint8Array.from(body);
       return { status: 200, url, body: new TextEncoder().encode("Application received for 123456") };
     });
-    expect(await captureTrustedGreenhousePost({ ...request(),
+    expect(await capture({ ...request(),
       body: new TextEncoder().encode("first_name=%54aylor") }, f.ports)).toBe("captured");
     expect(new TextDecoder().decode(sent)).toBe("first_name=Taylor");
   });
@@ -153,7 +159,7 @@ describe("trusted employer POST capture contract", () => {
       sentType = contentType;
       return { status: 200, url, body: new TextEncoder().encode("Application received for 123456") };
     });
-    expect(await captureTrustedGreenhousePost({ ...request(), body,
+    expect(await capture({ ...request(), body,
       contentType: `multipart/form-data; boundary=${boundary}` }, f.ports)).toBe("captured");
     expect(sentType).toMatch(/^multipart\/form-data; boundary=openapply-[a-f0-9]{48}$/);
     expect(sent?.includes(Buffer.from("X-Untrusted"))).toBe(false);
@@ -175,9 +181,9 @@ describe("trusted employer POST capture contract", () => {
 
   it("rejects oversized form bytes and header injection before loading a run", async () => {
     const f = fixture();
-    await expect(captureTrustedGreenhousePost({ ...request(),
+    await expect(capture({ ...request(),
       body: new Uint8Array(2 * 1024 * 1024 + 1) }, f.ports)).rejects.toThrow();
-    await expect(captureTrustedGreenhousePost({ ...request(), cookie: "session=x\r\nInjected: yes" },
+    await expect(capture({ ...request(), cookie: "session=x\r\nInjected: yes" },
       f.ports)).rejects.toThrow();
     expect(f.ports.loadAuthorizedBinding).not.toHaveBeenCalled();
   });
@@ -185,10 +191,26 @@ describe("trusted employer POST capture contract", () => {
   it("leaves a timed-out send claimed and never retries upstream", async () => {
     const f = fixture();
     f.ports.sendOnce = vi.fn(async () => { throw new Error("ambiguous timeout"); });
-    expect(await captureTrustedGreenhousePost(request(), f.ports)).toBe("needs_reconciliation");
-    expect(await captureTrustedGreenhousePost(request(), f.ports)).toBe("needs_reconciliation");
+    expect(await capture(request(), f.ports)).toBe("needs_reconciliation");
+    expect(await capture(request(), f.ports)).toBe("needs_reconciliation");
     expect(f.ports.sendOnce).toHaveBeenCalledOnce();
     expect(f.ports.attestCreateOnly).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "confirmed response", status: 200, parseThrows: false, outcome: "captured" },
+    { name: "non-success response", status: 302, parseThrows: false, outcome: "needs_reconciliation" },
+    { name: "parser failure", status: 200, parseThrows: true, outcome: "needs_reconciliation" },
+  ])("erases $name bytes after the one-send decision", async ({ status, parseThrows, outcome }) => {
+    const f = fixture();
+    const responseBytes = Buffer.from("Employer response with applicant details", "utf8");
+    f.ports.sendOnce = vi.fn(async () => ({ status, url, body: responseBytes }));
+    if (parseThrows) f.ports.parseExactConfirmation = vi.fn(async () => {
+      throw new Error("Parser could not establish exact job");
+    });
+    expect(await capture(request(), f.ports)).toBe(outcome);
+    expect(responseBytes.equals(Buffer.alloc(responseBytes.byteLength))).toBe(true);
+    expect(f.ports.sendOnce).toHaveBeenCalledOnce();
   });
 
   it("keeps a sent application in reconciliation when the verifier does not confirm", async () => {
@@ -196,8 +218,8 @@ describe("trusted employer POST capture contract", () => {
     f.ports.triggerVerifier = vi.fn(async () => {
       throw new Error("Trusted receipt verifier did not confirm the exact job");
     });
-    expect(await captureTrustedGreenhousePost(request(), f.ports)).toBe("needs_reconciliation");
-    expect(await captureTrustedGreenhousePost(request(), f.ports)).toBe("needs_reconciliation");
+    expect(await capture(request(), f.ports)).toBe("needs_reconciliation");
+    expect(await capture(request(), f.ports)).toBe("needs_reconciliation");
     expect(f.ports.sendOnce).toHaveBeenCalledOnce();
     expect(f.ports.triggerVerifier).toHaveBeenCalledOnce();
   });
@@ -206,20 +228,20 @@ describe("trusted employer POST capture contract", () => {
     const redirect = fixture();
     redirect.ports.sendOnce = vi.fn(async () => ({ status: 302, url,
       body: new Uint8Array() }));
-    expect(await captureTrustedGreenhousePost(request(), redirect.ports))
+    expect(await capture(request(), redirect.ports))
       .toBe("needs_reconciliation");
     expect(redirect.ports.attestCreateOnly).not.toHaveBeenCalled();
 
     const wrong = fixture();
     wrong.ports.parseExactConfirmation = vi.fn(async () => ({
       job: { ...job, requisitionId: "654321" }, confirmation: "Application received" }));
-    expect(await captureTrustedGreenhousePost(request(), wrong.ports))
+    expect(await capture(request(), wrong.ports))
       .toBe("needs_reconciliation");
     expect(wrong.ports.writeReceiptCreateOnly).not.toHaveBeenCalled();
 
     const missing = fixture();
     missing.ports.parseExactConfirmation = vi.fn(async () => null);
-    expect(await captureTrustedGreenhousePost(request(), missing.ports))
+    expect(await capture(request(), missing.ports))
       .toBe("needs_reconciliation");
     expect(missing.ports.writeReceiptCreateOnly).not.toHaveBeenCalled();
   });

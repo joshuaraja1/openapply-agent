@@ -14,13 +14,16 @@ const job = z.object({ provider: z.literal("greenhouse"), employerId: z.string()
 const key = z.string().regex(/^JOB#[a-f0-9]{64}$/);
 const arn = z.string().regex(
   /^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task-definition\/[A-Za-z0-9_-]+:\d+$/);
+const taskInstanceArn = z.string().regex(
+  /^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task\/[A-Za-z0-9_-]+\/[A-Za-z0-9-]+$/);
 const reviewer = z.string().regex(
   /^arn:aws[a-z-]*:(?:iam|sts)::\d{12}:(?:user|assumed-role)\/[A-Za-z0-9+=,.@_\/-]{1,180}$/);
 const runRow = z.object({ pk: z.string(), sk: z.string(), candidateId: uuid, runId: uuid,
   subjectId: z.string().min(1).max(128), consentVersion: z.number().int().positive(),
   leadId: uuid, jobKey: key, job });
 const taskRow = z.object({ pk: z.string(), sk: z.string(), candidateId: uuid, runId: uuid,
-  state: z.literal("started"), realSubmission: z.literal(true), taskDefinitionArn: arn });
+  state: z.literal("started"), realSubmission: z.literal(true), taskDefinitionArn: arn,
+  taskArn: taskInstanceArn });
 const consentRow = z.object({ pk: z.string(), sk: z.string(), runId: uuid,
   version: z.number().int().positive(), state: z.literal("granted") });
 const leaseRow = z.object({ pk: z.string(), sk: z.literal("LEASE"),
@@ -46,6 +49,11 @@ const intentRow = z.object({ pk: z.string(), sk: z.string(),
   state: z.literal("submit_intent"), runId: uuid, ownerToken: uuid,
   consentVersion: z.number().int().positive(), receiptArtifactId: uuid,
   receiptSha256: z.never().optional() });
+const manifestRow = z.object({ pk: z.string(), sk: z.string(), version: z.literal(1),
+  artifactId: uuid, sha256: digest, candidateId: uuid, runId: uuid,
+  subjectId: z.string().min(1).max(128), jobKey: key, leadId: uuid,
+  receiptArtifactId: uuid, leaseToken: uuid,
+  consentVersion: z.number().int().positive(), postUrl: z.url() });
 
 function exactClassicGreenhousePost(raw: string, employerId: string,
   requisitionId: string): boolean {
@@ -74,10 +82,11 @@ export class DynamoTrustedEmployerBinding {
   }
 
   async loadAuthorizedBinding(candidateIdInput: string, runIdInput: string,
-    leaseTokenInput: string): Promise<TrustedPostBinding | null> {
+    leaseTokenInput: string, callerTaskArnInput: string): Promise<TrustedPostBinding | null> {
     const candidateId = uuid.parse(candidateIdInput);
     const runId = uuid.parse(runIdInput);
     const leaseToken = uuid.parse(leaseTokenInput);
+    const callerTaskArn = taskInstanceArn.parse(callerTaskArnInput);
     const pk = `CANDIDATE#${candidateId}`;
     const read = async (rowPk: string, sk: string) => (await this.db.send(new GetCommand({
       TableName: this.ledgerTable, Key: { pk: rowPk, sk }, ConsistentRead: true,
@@ -92,11 +101,13 @@ export class DynamoTrustedEmployerBinding {
     const nowEpoch = Math.floor(nowMs / 1000);
     if (!Number.isSafeInteger(nowEpoch) || nowEpoch < 0) return null;
     const jobKey = identity.jobKey;
-    const [taskRaw, consentRaw, leaseRaw, permitRaw, leadRaw, actionRaw, intentRaw] = await Promise.all([
+    const [taskRaw, consentRaw, leaseRaw, permitRaw, leadRaw, actionRaw, intentRaw,
+      manifestRaw] = await Promise.all([
       read(pk, `TASK#${runId}`), read(pk, `CONSENT#${runId}`), read(pk, "LEASE"),
       read(pk, `REAL_SUBMISSION_PERMIT#${runId}`),
       read(`LEAD#${identity.leadId}`, "VERIFIED"),
       read(pk, `REVIEWED_FORM_ACTION#${runId}`), read(pk, jobKey),
+      read(pk, `APPROVED_FORM_MANIFEST#${runId}`),
     ]);
     const task = taskRow.safeParse(taskRaw);
     const consent = consentRow.safeParse(consentRaw);
@@ -105,11 +116,13 @@ export class DynamoTrustedEmployerBinding {
     const lead = leadRow.safeParse(leadRaw);
     const action = actionRow.safeParse(actionRaw);
     const intent = intentRow.safeParse(intentRaw);
+    const manifest = manifestRow.safeParse(manifestRaw);
     if (!task.success || !consent.success || !lease.success || !permit.success
-      || !lead.success || !action.success || !intent.success) return null;
+      || !lead.success || !action.success || !intent.success || !manifest.success) return null;
     if (task.data.pk !== pk || task.data.sk !== `TASK#${runId}`
       || task.data.candidateId !== candidateId || task.data.runId !== runId
       || task.data.taskDefinitionArn !== this.reviewedTaskArn
+      || task.data.taskArn !== callerTaskArn
       || consent.data.pk !== pk || consent.data.sk !== `CONSENT#${runId}`
       || consent.data.runId !== runId || consent.data.version !== identity.consentVersion
       || lease.data.pk !== pk || lease.data.ownerToken !== leaseToken
@@ -141,7 +154,15 @@ export class DynamoTrustedEmployerBinding {
         identity.job.requisitionId)
       || intent.data.pk !== pk || intent.data.sk !== jobKey || intent.data.runId !== runId
       || intent.data.ownerToken !== leaseToken
-      || intent.data.consentVersion !== identity.consentVersion) return null;
+      || intent.data.consentVersion !== identity.consentVersion
+      || manifest.data.pk !== pk || manifest.data.sk !== `APPROVED_FORM_MANIFEST#${runId}`
+      || manifest.data.candidateId !== candidateId || manifest.data.runId !== runId
+      || manifest.data.subjectId !== identity.subjectId
+      || manifest.data.jobKey !== jobKey || manifest.data.leadId !== identity.leadId
+      || manifest.data.receiptArtifactId !== intent.data.receiptArtifactId
+      || manifest.data.leaseToken !== leaseToken
+      || manifest.data.consentVersion !== identity.consentVersion
+      || manifest.data.postUrl !== action.data.postUrl) return null;
     let entitlement: CanonicalEntitlementRow | undefined;
     let entitlementRevision: string | undefined;
     try {
@@ -166,12 +187,15 @@ export class DynamoTrustedEmployerBinding {
       leadId: identity.leadId, leadVerifiedAtEpoch: lead.data.verifiedAtEpoch,
       reviewedLeadFingerprint: permit.data.reviewedLeadFingerprint,
       consentVersion: identity.consentVersion, taskDefinitionArn: this.reviewedTaskArn,
+      taskArn: callerTaskArn,
       permitApprovedBy: permit.data.approvedBy,
       permitReviewedPostingUrl: permit.data.reviewedPostingUrl,
       permitApprovedAtEpoch: permit.data.approvedAtEpoch,
       formActionApprovedBy: action.data.approvedBy,
       formActionReviewedAtEpoch: action.data.reviewedAtEpoch,
       postUrl: action.data.postUrl, receiptArtifactId: intent.data.receiptArtifactId,
+      approvedFormArtifactId: manifest.data.artifactId,
+      approvedFormSha256: manifest.data.sha256,
       entitlement, entitlementRevision };
   }
 }
