@@ -16,6 +16,16 @@ export interface FactBackedRun {
   candidateId: string; runId: string; subjectId: string;
   profileArtifactId: string; leaseToken: string; consentVersion: number;
   leadId: string; job: OfficialJobIdentity; postUrl: string;
+  /** Trusted run-creator value from #348, never from the browser task. */
+  reviewedFromRunId?: string;
+}
+
+export interface ReviewedApprovalSource {
+  candidateId: string; sourceRunId: string; reviewedRetryRunId: string;
+  subjectId: string; leadId: string; jobKey: string; consentVersion: number;
+  /** The source dispatch must still be terminal needs_human with its exact
+   * reviewedRetryRunId pointer. Current retry consent/lease remain separate. */
+  state: "needs_human";
 }
 
 export interface ExactQuestionAnswer {
@@ -26,15 +36,22 @@ export interface ExactQuestionAnswer {
 }
 
 export interface FactBackedManifestPorts {
-  /** Trusted ledger read. Must reject withdrawn consent, a lost lease, deletion,
-   * and a changed reviewed form action. Browser tasks cannot implement this. */
+  /** Trusted ledger read. Must reject withdrawn consent, expired entitlement,
+   * a lost lease, deletion, and a changed reviewed form action. Browser tasks
+   * cannot implement this. */
   loadCurrentRun(candidateId: string, runId: string): Promise<FactBackedRun | null>;
+  /** Independently read source RUN + terminal DISPATCH + source consent and
+   * deletion fence. Both directional run pointers must agree. The original
+   * prompt and approval remain bound to the source lease. */
+  loadReviewedApprovalSource(candidateId: string, sourceRunId: string,
+    retryRunId: string): Promise<ReviewedApprovalSource | null>;
   /** Decrypt only the exact artifact bound to RUN. Caller zeroes the bytes. */
   readApprovedProfile(candidateId: string, artifactId: string): Promise<Uint8Array>;
   /** Full independently attested #334 snapshot, not a browser task claim. */
   loadVerifiedSnapshot(candidateId: string, runId: string): Promise<GreenhouseQuestionSnapshot | null>;
-  /** Only a current exact-job approval from the private approval store may answer
-   * an otherwise unknown question. Return null for revoked or expired approval. */
+  /** Read a current exact-job approval from the private approval store. For a
+   * reviewed retry, source-run approval remains bound to its original prompt,
+   * consent and lease; never rewrite the approved answer or source metadata. */
   loadExactAnswer(candidateId: string, runId: string,
     questionFingerprint: string): Promise<ExactQuestionAnswer | null>;
   /** KMS-encrypted, create-only object under approved-forms/. */
@@ -52,8 +69,9 @@ export interface ManifestVersionRecord {
   runId: string; subjectId: string; jobKey: string; leadId: string;
   profileArtifactId: string; profileSha256: string; formFingerprint: string;
   postUrl: string; leaseToken: string; consentVersion: number;
-  approvedQuestions: { promptId: string; questionFingerprint: string;
-    answerSha256: string }[];
+  approvedQuestions: { promptId: string; sourceRunId: string;
+    sourceLeaseToken: string; sourceConsentVersion: number;
+    questionFingerprint: string; answerSha256: string }[];
 }
 
 /** Only raise this when the ledger confirms that its create transaction did
@@ -64,14 +82,12 @@ export class ManifestVersionRejectedError extends Error {
 }
 
 const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-const knownFields: ReadonlyMap<string, "firstName" | "lastName" | "email" | "phone"> = new Map([
-  ["first name", "firstName"], ["last name", "lastName"],
+const knownFields: ReadonlyMap<string, "email" | "phone"> = new Map([
   ["email", "email"], ["email address", "email"],
   ["phone", "phone"], ["phone number", "phone"],
 ] as const);
 
-function knownValue(question: GreenhouseQuestion, fullName: string,
-  email: string, phone: string): string | null {
+function knownValue(question: GreenhouseQuestion, email: string, phone: string): string | null {
   if (question.kind !== "text" || question.group || question.choices.length) return null;
   const label = normalize(question.label);
   const expected = knownFields.get(label);
@@ -82,20 +98,23 @@ function knownValue(question: GreenhouseQuestion, fullName: string,
     && !(expected === "phone" && name === "phone")) return null;
   if (expected === "email") return question.inputType === "email" || question.inputType === "text"
     ? email : null;
-  if (expected === "phone") return question.inputType === "tel" || question.inputType === "text"
-    ? phone : null;
-  if (question.inputType !== "text") return null;
-  const parts = fullName.trim().split(/\s+/);
-  if (parts.length < 2) return null;
-  return expected === "firstName" ? parts[0]! : parts.slice(1).join(" ");
+  return question.inputType === "tel" || question.inputType === "text" ? phone : null;
 }
 
 function validateApprovedAnswer(answer: ExactQuestionAnswer, run: FactBackedRun,
-  snapshot: GreenhouseQuestionSnapshot, question: GreenhouseQuestion): boolean {
+  snapshot: GreenhouseQuestionSnapshot, question: GreenhouseQuestion,
+  source: ReviewedApprovalSource | null): boolean {
+  const fromCurrentRun = answer.runId === run.runId
+    && answer.leaseToken === run.leaseToken
+    && answer.consentVersion === run.consentVersion;
+  const fromReviewedSource = source !== null
+    && answer.runId === source.sourceRunId
+    && answer.consentVersion === source.consentVersion
+    && uuid.safeParse(answer.leaseToken).success;
   if (!uuid.safeParse(answer.promptId).success || !digest.test(answer.answerSha256)
-    || answer.candidateId !== run.candidateId || answer.runId !== run.runId
-    || answer.jobKey !== snapshot.jobKey || answer.leaseToken !== run.leaseToken
-    || answer.consentVersion !== run.consentVersion || answer.state !== "active"
+    || answer.candidateId !== run.candidateId
+    || answer.jobKey !== snapshot.jobKey || !(fromCurrentRun || fromReviewedSource)
+    || answer.state !== "active"
     || answer.useScope !== "this-run-only" || answer.formFingerprint !== snapshot.formFingerprint
     || answer.questionFingerprint !== question.fingerprint || answer.answer.length < 1
     || answer.answer.length > 2000
@@ -120,8 +139,24 @@ export async function issueFactBackedFormManifest(candidateId: string, runId: st
     || !exactClassicGreenhousePost(run.postUrl, run.job.employerId, run.job.requisitionId)) {
     throw new Error("Current exact-job run unavailable");
   }
+  const jobKey = officialJobKey(run.job);
+  let source: ReviewedApprovalSource | null = null;
+  if (run.reviewedFromRunId !== undefined) {
+    if (!uuid.safeParse(run.reviewedFromRunId).success
+      || run.reviewedFromRunId === run.runId) throw new Error("Reviewed retry link unavailable");
+    source = await ports.loadReviewedApprovalSource(candidateId,
+      run.reviewedFromRunId, runId);
+    if (!source || source.candidateId !== candidateId
+      || source.sourceRunId !== run.reviewedFromRunId
+      || source.reviewedRetryRunId !== runId || source.subjectId !== run.subjectId
+      || source.leadId !== run.leadId || source.jobKey !== jobKey
+      || source.consentVersion !== run.consentVersion
+      || source.state !== "needs_human") {
+      throw new Error("Reviewed retry link unavailable");
+    }
+  }
   const profileBytes = await ports.readApprovedProfile(candidateId, run.profileArtifactId);
-  let identity: { fullName: string; email: string; phone: string };
+  let identity: { email: string; phone: string };
   let profileSha256: string;
   try {
     const profile = parseApprovedHostedProfile(profileBytes, candidateId);
@@ -129,7 +164,6 @@ export async function issueFactBackedFormManifest(candidateId: string, runId: st
     profileSha256 = createHash("sha256").update(profileBytes).digest("hex");
   } finally { profileBytes.fill(0); }
   const snapshot = await ports.loadVerifiedSnapshot(candidateId, runId);
-  const jobKey = officialJobKey(run.job);
   if (!snapshot || snapshot.jobKey !== jobKey || snapshot.postUrl !== run.postUrl
     || !isExactGreenhouseEmbed(snapshot.embedUrl, { boardToken: run.job.employerId,
       requisitionId: run.job.requisitionId })
@@ -151,12 +185,16 @@ export async function issueFactBackedFormManifest(candidateId: string, runId: st
     if (question.fingerprint !== expectedQuestionFingerprint) {
       throw new Error("Employer question fingerprint changed");
     }
-    const value = knownValue(question, identity.fullName, identity.email, identity.phone);
+    const value = knownValue(question, identity.email, identity.phone);
     if (value !== null) { answers.push({ name: question.name, value }); continue; }
-    const approval = await ports.loadExactAnswer(candidateId, runId, question.fingerprint);
-    if (approval && validateApprovedAnswer(approval, run, snapshot, question)) {
+    const currentApproval = await ports.loadExactAnswer(candidateId, runId, question.fingerprint);
+    const approval = currentApproval ?? (source ? await ports.loadExactAnswer(candidateId,
+      source.sourceRunId, question.fingerprint) : null);
+    if (approval && validateApprovedAnswer(approval, run, snapshot, question, source)) {
       answers.push({ name: question.name, value: approval.answer });
       approvedQuestions.push({ promptId: approval.promptId,
+        sourceRunId: approval.runId, sourceLeaseToken: approval.leaseToken,
+        sourceConsentVersion: approval.consentVersion,
         questionFingerprint: approval.questionFingerprint,
         answerSha256: approval.answerSha256 });
     } else if (question.required) {

@@ -29,8 +29,7 @@ function question(name: string, label: string, required = true) {
     multiple: false, accept: null, group: null, label, question: label,
     required, choices: [] };
 }
-function snapshot(questions = [question("first_name", "First name"),
-  question("last_name", "Last name"), question("email", "Email")], hiddenNames: string[] = []) {
+function snapshot(questions = [question("email", "Email")], hiddenNames: string[] = []) {
   const formFingerprint = digest({ version: 1, jobKey, embedUrl, postUrl, hiddenNames, questions });
   return { jobKey, embedUrl, postUrl, hiddenNames, formFingerprint,
     questions: questions.map(item => ({ ...item,
@@ -44,6 +43,7 @@ function fixture(form = snapshot()) {
     _artifactId: string) => {});
   const ports: FactBackedManifestPorts = {
     loadCurrentRun: vi.fn(async () => run),
+    loadReviewedApprovalSource: vi.fn(async () => null),
     readApprovedProfile: vi.fn(async () => Buffer.from(profile)),
     loadVerifiedSnapshot: vi.fn(async () => form),
     loadExactAnswer: vi.fn(async () => null),
@@ -54,7 +54,7 @@ function fixture(form = snapshot()) {
 }
 
 describe("fact-backed form manifest issuer", () => {
-  it("issues only exact identity facts and binds the profile revision and form", async () => {
+  it("issues only exact email facts and binds the profile revision and form", async () => {
     const { ports, put, commit } = fixture();
     const record = await issueFactBackedFormManifest(candidateId, runId, ports);
     expect(record.profileSha256).toBe(createHash("sha256").update(profile).digest("hex"));
@@ -66,6 +66,14 @@ describe("fact-backed form manifest issuer", () => {
     const bytes = put.mock.calls[0]?.[3] as Uint8Array;
     // Issuer zeroes its plaintext buffer after the trusted store takes it.
     expect([...bytes].every(value => value === 0)).toBe(true);
+  });
+
+  it("requires separately reviewed first and last name components", async () => {
+    const form = snapshot([question("first_name", "First name"), question("email", "Email")]);
+    const { ports, put } = fixture(form);
+    await expect(issueFactBackedFormManifest(candidateId, runId, ports))
+      .rejects.toThrow("needs exact job seeker approval");
+    expect(put).not.toHaveBeenCalled();
   });
 
   it("requires exact approval for an unknown required answer", async () => {
@@ -82,8 +90,41 @@ describe("fact-backed form manifest issuer", () => {
       answer: "Yes", answerSha256: createHash("sha256").update("Yes").digest("hex") }));
     const record = await issueFactBackedFormManifest(candidateId, runId, ports);
     expect(record.approvedQuestions).toEqual([{ promptId,
+      sourceRunId: runId, sourceLeaseToken: leaseToken, sourceConsentVersion: 1,
       questionFingerprint: form.questions[1]!.fingerprint,
       answerSha256: createHash("sha256").update("Yes").digest("hex") }]);
+  });
+
+  it("uses an old exact approval only through both reviewed retry pointers", async () => {
+    const oldRunId = "00000000-0000-4000-8000-000000000007";
+    const oldLeaseToken = "00000000-0000-4000-8000-000000000008";
+    const form = snapshot([question("email", "Email"),
+      question("question_1", "Are you authorized to work?")]);
+    const { ports } = fixture(form);
+    ports.loadCurrentRun = vi.fn(async () => ({ ...run, reviewedFromRunId: oldRunId }));
+    const source = { candidateId, sourceRunId: oldRunId, reviewedRetryRunId: runId,
+      subjectId: run.subjectId, leadId: run.leadId, jobKey, consentVersion: 1,
+      state: "needs_human" as const };
+    ports.loadReviewedApprovalSource = vi.fn(async () => source);
+    ports.loadExactAnswer = vi.fn(async (_candidateId, sourceRunId, fingerprint) =>
+      sourceRunId === oldRunId ? { promptId, candidateId, runId: oldRunId,
+        jobKey, leaseToken: oldLeaseToken, consentVersion: 1, state: "active" as const,
+        useScope: "this-run-only" as const, formFingerprint: form.formFingerprint,
+        questionFingerprint: fingerprint, answer: "Yes",
+        answerSha256: createHash("sha256").update("Yes").digest("hex") } : null);
+    const record = await issueFactBackedFormManifest(candidateId, runId, ports);
+    expect(record.approvedQuestions).toEqual([{ promptId, sourceRunId: oldRunId,
+      sourceLeaseToken: oldLeaseToken, sourceConsentVersion: 1,
+      questionFingerprint: form.questions[1]!.fingerprint,
+      answerSha256: createHash("sha256").update("Yes").digest("hex") }]);
+    ports.loadReviewedApprovalSource = vi.fn(async () => ({ ...source,
+      reviewedRetryRunId: "00000000-0000-4000-8000-000000000009" }));
+    await expect(issueFactBackedFormManifest(candidateId, runId, ports))
+      .rejects.toThrow("Reviewed retry link unavailable");
+    ports.loadReviewedApprovalSource = vi.fn(async () => ({ ...source,
+      subjectId: "someone-else" }));
+    await expect(issueFactBackedFormManifest(candidateId, runId, ports))
+      .rejects.toThrow("Reviewed retry link unavailable");
   });
 
   it("rejects a cross-job approval, hidden fields, changed fingerprint, and stale commit", async () => {
