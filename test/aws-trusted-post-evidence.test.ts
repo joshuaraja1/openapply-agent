@@ -38,8 +38,8 @@ function fixture() {
     throw new Error("Unexpected Dynamo command");
   }) };
   const lambda = { send: vi.fn(async (_command: unknown): Promise<{
-    StatusCode: number; FunctionError?: string;
-  }> => ({ StatusCode: 200 })) };
+    StatusCode: number; FunctionError?: string; Payload?: Uint8Array;
+  }> => ({ StatusCode: 200, Payload: Buffer.from('"confirmed"') })) };
   const adapter = new AwsTrustedPostEvidence(db as never, "run-ledger", "attestations",
     vault as unknown as CandidateVault, lambda as never, verifierArn);
   return { adapter, db, vault, lambda, saved: () => saved, lastRead: () => lastRead };
@@ -145,5 +145,16 @@ describe("trusted capture receipt evidence adapter", () => {
     await expect(f.adapter.triggerVerifier(candidateId, runId))
       .rejects.toThrow("verifier invocation failed");
     expect(f.lambda.send).toHaveBeenCalledOnce();
+  });
+
+  it("does not treat a successful Lambda transport as receipt confirmation", async () => {
+    const f = fixture();
+    f.lambda.send.mockResolvedValueOnce({ StatusCode: 200,
+      Payload: Buffer.from('"needs_reconciliation"') });
+    await expect(f.adapter.triggerVerifier(candidateId, runId))
+      .rejects.toThrow("verifier invocation failed");
+    f.lambda.send.mockResolvedValueOnce({ StatusCode: 200 });
+    await expect(f.adapter.triggerVerifier(candidateId, runId))
+      .rejects.toThrow("verifier invocation failed");
   });
 });

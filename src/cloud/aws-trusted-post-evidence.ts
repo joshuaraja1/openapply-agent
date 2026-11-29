@@ -126,8 +126,17 @@ export class AwsTrustedPostEvidence implements EvidencePorts {
       Payload: Buffer.from(JSON.stringify({ candidateId: uuid.parse(candidateId),
         runId: uuid.parse(runId) })),
     }));
-    if (response.StatusCode !== 200 || response.FunctionError) {
+    if (response.StatusCode !== 200 || response.FunctionError
+      || !response.Payload || response.Payload.byteLength < 1
+      || response.Payload.byteLength > 64) {
       throw new Error("Trusted receipt verifier invocation failed");
     }
+    let result: unknown;
+    try {
+      result = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(response.Payload));
+    } catch {
+      throw new Error("Trusted receipt verifier invocation failed");
+    }
+    if (result !== "confirmed") throw new Error("Trusted receipt verifier invocation failed");
   }
 }
