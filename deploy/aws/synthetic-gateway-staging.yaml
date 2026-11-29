@@ -1,0 +1,359 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disabled synthetic-only private gateway drill. No employer network or POST capability.
+
+Parameters:
+  EnableSyntheticGateway:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  ListenerSubnetA:
+    Type: AWS::EC2::Subnet::Id
+  ListenerSubnetB:
+    Type: AWS::EC2::Subnet::Id
+  GatewayTaskSubnetId:
+    Type: AWS::EC2::Subnet::Id
+  ReviewedTaskSubnetId:
+    Type: AWS::EC2::Subnet::Id
+  ReviewedTaskSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+  ExistingEndpointSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+  S3PrefixListId:
+    Type: String
+    Description: Same regional S3 prefix list used by the isolated task for ECR layers.
+  ClusterArn:
+    Type: String
+    Default: ''
+  GatewayImageUri:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^.+\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/.+@sha256:[a-f0-9]{64}$'
+  DrillTokenSecretArn:
+    Type: String
+    Default: ''
+
+Conditions:
+  Enabled: !Equals [!Ref EnableSyntheticGateway, 'true']
+
+Rules:
+  EnabledConfiguration:
+    RuleCondition: !Equals [!Ref EnableSyntheticGateway, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ClusterArn, '']]
+        AssertDescription: A staging ECS cluster is required.
+      - Assert: !Not [!Equals [!Ref GatewayImageUri, '']]
+        AssertDescription: An immutable synthetic gateway image is required.
+      - Assert: !Not [!Equals [!Ref DrillTokenSecretArn, '']]
+        AssertDescription: A dedicated synthetic-only Secrets Manager token is required.
+
+Resources:
+  GatewayListenerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: Enabled
+    Properties:
+      GroupDescription: Synthetic gateway private listener; reviewed tasks only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          SourceSecurityGroupId: !Ref ReviewedTaskSecurityGroupId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          DestinationSecurityGroupId: !GetAtt GatewayTaskSecurityGroup.GroupId
+
+  GatewayTaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: Enabled
+    Properties:
+      GroupDescription: Synthetic gateway task; private listener only, no outbound traffic
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationSecurityGroupId: !Ref ExistingEndpointSecurityGroupId
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationSecurityGroupId: !GetAtt SecretEndpointSecurityGroup.GroupId
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationPrefixListId: !Ref S3PrefixListId
+
+  GatewayTaskIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: Enabled
+    Properties:
+      GroupId: !GetAtt GatewayTaskSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 8080
+      ToPort: 8080
+      SourceSecurityGroupId: !GetAtt GatewayListenerSecurityGroup.GroupId
+
+  SecretEndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: Enabled
+    Properties:
+      GroupDescription: Secrets Manager private endpoint for synthetic gateway task only
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 127.0.0.1/32
+
+  SecretEndpointIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: Enabled
+    Properties:
+      GroupId: !GetAtt SecretEndpointSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      SourceSecurityGroupId: !GetAtt GatewayTaskSecurityGroup.GroupId
+
+  SecretEndpointIngressFromDrillClient:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: Enabled
+    Properties:
+      GroupId: !GetAtt SecretEndpointSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      SourceSecurityGroupId: !Ref ReviewedTaskSecurityGroupId
+
+  ExistingEndpointIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: Enabled
+    Properties:
+      GroupId: !Ref ExistingEndpointSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      SourceSecurityGroupId: !GetAtt GatewayTaskSecurityGroup.GroupId
+
+  SecretEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.secretsmanager'
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref GatewayTaskSubnetId]
+      SecurityGroupIds: [!GetAtt SecretEndpointSecurityGroup.GroupId]
+
+  ReviewedToGatewayEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: Enabled
+    Properties:
+      GroupId: !Ref ReviewedTaskSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 8080
+      ToPort: 8080
+      DestinationSecurityGroupId: !GetAtt GatewayListenerSecurityGroup.GroupId
+
+  ReviewedToSecretEndpointEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: Enabled
+    Properties:
+      GroupId: !Ref ReviewedTaskSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      DestinationSecurityGroupId: !GetAtt SecretEndpointSecurityGroup.GroupId
+
+  GatewayLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: Enabled
+    Properties:
+      LogGroupName: /openapply/staging/synthetic-gateway
+      RetentionInDays: 14
+
+  GatewayExecutionRole:
+    Type: AWS::IAM::Role
+    Condition: Enabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: PullImageLogsAndDrillToken
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:GetDownloadUrlForLayer, ecr:BatchGetImage]
+                Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/openapply-staging-synthetic-gateway'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/openapply/staging/synthetic-gateway:*'
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref DrillTokenSecretArn
+
+  GatewayTaskRole:
+    Type: AWS::IAM::Role
+    Condition: Enabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      # The synthetic process has no AWS data, queue, or task-launch grants.
+
+  GatewayTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Condition: Enabled
+    Properties:
+      Family: openapply-staging-synthetic-gateway
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform: { OperatingSystemFamily: LINUX, CpuArchitecture: X86_64 }
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt GatewayExecutionRole.Arn
+      TaskRoleArn: !GetAtt GatewayTaskRole.Arn
+      ContainerDefinitions:
+        - Name: synthetic-gateway
+          Image: !Ref GatewayImageUri
+          Essential: true
+          User: '10001:10001'
+          ReadonlyRootFilesystem: true
+          LinuxParameters:
+            Capabilities:
+              Drop: [ALL]
+          PortMappings:
+            - ContainerPort: 8080
+              Protocol: tcp
+          Secrets:
+            - Name: OPENAPPLY_SYNTHETIC_GATEWAY_TOKEN
+              ValueFrom: !Ref DrillTokenSecretArn
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref GatewayLogGroup
+              awslogs-region: !Ref 'AWS::Region'
+              awslogs-stream-prefix: synthetic-gateway
+
+  SyntheticDrillClientTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Condition: Enabled
+    Properties:
+      Family: openapply-staging-synthetic-gateway-client
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform: { OperatingSystemFamily: LINUX, CpuArchitecture: X86_64 }
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt GatewayExecutionRole.Arn
+      TaskRoleArn: !GetAtt GatewayTaskRole.Arn
+      ContainerDefinitions:
+        - Name: synthetic-gateway-client
+          Image: !Ref GatewayImageUri
+          Essential: true
+          User: '10001:10001'
+          ReadonlyRootFilesystem: true
+          LinuxParameters:
+            Capabilities:
+              Drop: [ALL]
+          Command: [node, /app/synthetic-gateway-client.mjs]
+          Environment:
+            - { Name: OPENAPPLY_SYNTHETIC_GATEWAY_DRILL_CLIENT, Value: '1' }
+            - Name: OPENAPPLY_SYNTHETIC_GATEWAY_URL
+              Value: !Sub 'http://${PrivateGatewayLoadBalancer.DNSName}:8080/'
+          Secrets:
+            - Name: OPENAPPLY_SYNTHETIC_GATEWAY_TOKEN
+              ValueFrom: !Ref DrillTokenSecretArn
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref GatewayLogGroup
+              awslogs-region: !Ref 'AWS::Region'
+              awslogs-stream-prefix: synthetic-gateway-client
+
+  PrivateGatewayLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Condition: Enabled
+    Properties:
+      Scheme: internal
+      Type: application
+      Subnets: [!Ref ListenerSubnetA, !Ref ListenerSubnetB]
+      SecurityGroups: [!GetAtt GatewayListenerSecurityGroup.GroupId]
+
+  GatewayTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref VpcId
+      TargetType: ip
+      Protocol: HTTP
+      Port: 8080
+      HealthCheckPath: /healthz
+      HealthCheckProtocol: HTTP
+      Matcher: { HttpCode: '200' }
+
+  PrivateGatewayListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Condition: Enabled
+    Properties:
+      LoadBalancerArn: !Ref PrivateGatewayLoadBalancer
+      Port: 8080
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref GatewayTargetGroup
+
+  GatewayService:
+    Type: AWS::ECS::Service
+    Condition: Enabled
+    DependsOn: PrivateGatewayListener
+    Properties:
+      Cluster: !Ref ClusterArn
+      DesiredCount: 1
+      LaunchType: FARGATE
+      TaskDefinition: !Ref GatewayTaskDefinition
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: [!Ref GatewayTaskSubnetId]
+          SecurityGroups: [!GetAtt GatewayTaskSecurityGroup.GroupId]
+      LoadBalancers:
+        - ContainerName: synthetic-gateway
+          ContainerPort: 8080
+          TargetGroupArn: !Ref GatewayTargetGroup
+
+Outputs:
+  PrivateGatewayDnsName:
+    Condition: Enabled
+    Value: !GetAtt PrivateGatewayLoadBalancer.DNSName
+  GatewayServiceArn:
+    Condition: Enabled
+    Value: !Ref GatewayService
+  SyntheticDrillClientTaskDefinitionArn:
+    Condition: Enabled
+    Value: !Ref SyntheticDrillClientTaskDefinition
+  DrillClientSubnetId:
+    Condition: Enabled
+    Value: !Ref ReviewedTaskSubnetId
+  DrillClientSecurityGroupId:
+    Condition: Enabled
+    Value: !Ref ReviewedTaskSecurityGroupId
+  GatewayListenerSecurityGroupId:
+    Condition: Enabled
+    Value: !GetAtt GatewayListenerSecurityGroup.GroupId
+  SecretEndpointSecurityGroupId:
+    Condition: Enabled
+    Value: !GetAtt SecretEndpointSecurityGroup.GroupId

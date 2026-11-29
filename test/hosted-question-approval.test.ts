@@ -10,18 +10,20 @@ const subject = "user-1";
 const candidateId = candidateIdForSubject(issuer, subject);
 const runId = "00000000-0000-4000-8000-000000000001";
 const promptId = "00000000-0000-4000-8000-000000000002";
+const leaseToken = "00000000-0000-4000-8000-000000000003";
 const fingerprint = "a".repeat(64);
 const questionFingerprint = "b".repeat(64);
 const prompt: TrustedQuestionPrompt = { candidateId, runId, subjectId: subject,
   promptId, job: { provider: "greenhouse", employerId: "acme", requisitionId: "123" },
   formFingerprint: fingerprint, questionFingerprint,
   questionText: "How many years of paid Python experience do you have?",
-  capturedAtEpoch: 100, expiresAtEpoch: 200, consentVersion: 1,
+  capturedAtEpoch: 100, expiresAtEpoch: 200, consentVersion: 1, leaseToken,
   state: "needs_human" };
 const approval = { runId, promptId, formFingerprint: fingerprint, questionFingerprint,
   answer: "2", acknowledgement: "I reviewed this exact answer for this job" };
 
 function ports(options: { prompt?: TrustedQuestionPrompt; consent?: boolean;
+  access?: boolean;
   outcome?: "created" | "identical" | "conflict" } = {}) {
   const saved: StoredQuestionApproval[] = [];
   let captured = "";
@@ -29,6 +31,7 @@ function ports(options: { prompt?: TrustedQuestionPrompt; consent?: boolean;
   const value: QuestionApprovalPorts = {
     loadTrustedPrompt: async () => options.prompt === undefined ? prompt : options.prompt,
     hasCurrentConsent: async () => options.consent !== false,
+    hasCurrentAccess: async () => options.access !== false,
     createApproval: async (record, answer) => {
       captured = Buffer.from(answer).toString("utf8");
       saved.push(record);
@@ -59,6 +62,8 @@ describe("hosted exact-question approval", () => {
     await expect(approveExactQuestion(candidateId, subject, approval, store.value, 200)).rejects.toThrow();
     await expect(approveExactQuestion(candidateId, subject, approval,
       ports({ consent: false }).value, 150)).rejects.toThrow();
+    await expect(approveExactQuestion(candidateId, subject, approval,
+      ports({ access: false }).value, 150)).rejects.toThrow();
     expect(store.saved).toHaveLength(0);
   });
 

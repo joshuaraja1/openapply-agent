@@ -50,6 +50,10 @@ Resources:
           AttributeType: S
         - AttributeName: deletionDue
           AttributeType: N
+        - AttributeName: approvalRecoveryPk
+          AttributeType: S
+        - AttributeName: approvalRecoveryDue
+          AttributeType: N
       KeySchema:
         - AttributeName: pk
           KeyType: HASH
@@ -73,6 +77,15 @@ Resources:
           Projection:
             ProjectionType: INCLUDE
             NonKeyAttributes: [candidateId, subjectId, state]
+        - IndexName: ApprovalRecoveryDueIndex
+          KeySchema:
+            - AttributeName: approvalRecoveryPk
+              KeyType: HASH
+            - AttributeName: approvalRecoveryDue
+              KeyType: RANGE
+          Projection:
+            ProjectionType: INCLUDE
+            NonKeyAttributes: [candidateId, runId, promptId, artifactId, recoveryPass]
       SSESpecification:
         SSEEnabled: true
       PointInTimeRecoverySpecification:

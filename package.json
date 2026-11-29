@@ -52,6 +52,7 @@
     "staging:login:build": "npm run build && node scripts/build-staging-login.mjs",
     "staging:synthetic:preflight": "node scripts/aws-synthetic-drill-preflight.mjs",
     "staging:reviewed-network:preflight": "node scripts/aws-reviewed-network-preflight.mjs",
+    "staging:approval-recovery:index-preflight": "node scripts/aws-approval-recovery-index-preflight.mjs",
     "build:run-creator-lambda": "esbuild src/hosted/aws-run-creator-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-run-creator-lambda.cjs",
     "build:onboarding-lambda": "esbuild src/hosted/aws-onboarding-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-onboarding-lambda.cjs",
     "build:artifact-broker-lambda": "esbuild src/cloud/aws-artifact-credential-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-artifact-credential-lambda.cjs",
@@ -75,7 +76,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "npm run typecheck && npm test && node --test scripts/stripe-sandbox-smoke.test.mjs scripts/aws-reviewed-network-preflight.test.mjs && npm run build"
+    "check": "npm run typecheck && npm test && node --test scripts/stripe-sandbox-smoke.test.mjs scripts/aws-reviewed-network-preflight.test.mjs scripts/aws-synthetic-gateway-preflight.test.mjs scripts/aws-approval-recovery-index-preflight.test.mjs && npm run build"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1178.0",

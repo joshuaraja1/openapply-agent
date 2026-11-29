@@ -26,11 +26,13 @@ export interface TrustedQuestionPrompt {
   capturedAtEpoch: number;
   expiresAtEpoch: number;
   consentVersion: number;
+  leaseToken: string;
   state: "needs_human";
 }
 
 export interface StoredQuestionApproval {
   candidateId: string;
+  subjectId: string;
   runId: string;
   promptId: string;
   jobKey: string;
@@ -38,6 +40,7 @@ export interface StoredQuestionApproval {
   questionFingerprint: string;
   answerSha256: string;
   consentVersion: number;
+  leaseToken: string;
   useScope: "this-run-only";
   version: 1;
   createdAtEpoch: number;
@@ -47,6 +50,8 @@ export interface QuestionApprovalPorts {
   /** Must read a trusted browser-owner capture, never a client-written prompt. */
   loadTrustedPrompt(candidateId: string, runId: string, promptId: string): Promise<TrustedQuestionPrompt | undefined>;
   hasCurrentConsent(candidateId: string, runId: string, version: number): Promise<boolean>;
+  /** Fail fast on an expired account; the storage transaction also fences paid access. */
+  hasCurrentAccess(subjectId: string): Promise<boolean>;
   /** Must encrypt answer and atomically create a run/prompt pointer; no plaintext answer in ledger. */
   /** "identical" requires equality with the persisted identity, scope, consent
    * version, and answer digest. A different existing answer is "conflict". */
@@ -69,22 +74,24 @@ export async function approveExactQuestion(candidateId: string, subjectId: strin
     || prompt.runId !== input.runId || prompt.promptId !== input.promptId
     || prompt.state !== "needs_human" || prompt.formFingerprint !== input.formFingerprint
     || prompt.questionFingerprint !== input.questionFingerprint
-    || !prompt.questionText.trim() || !Number.isSafeInteger(prompt.consentVersion)
+    || !prompt.questionText.trim() || !uuid.safeParse(prompt.leaseToken).success
+    || !Number.isSafeInteger(prompt.consentVersion)
     || prompt.consentVersion < 1 || !Number.isSafeInteger(prompt.capturedAtEpoch)
     || !Number.isSafeInteger(prompt.expiresAtEpoch) || !Number.isSafeInteger(nowEpoch)
     || nowEpoch < prompt.capturedAtEpoch || nowEpoch >= prompt.expiresAtEpoch
-    || prompt.expiresAtEpoch - prompt.capturedAtEpoch > 3600
-    || !await ports.hasCurrentConsent(candidateId, input.runId, prompt.consentVersion)) {
+    || prompt.expiresAtEpoch - prompt.capturedAtEpoch > 7 * 24 * 60 * 60
+    || !await ports.hasCurrentConsent(candidateId, input.runId, prompt.consentVersion)
+    || !await ports.hasCurrentAccess(subjectId)) {
     throw new Error("Exact question approval unavailable");
   }
   const answer = Buffer.from(input.answer, "utf8");
   try {
     const record: StoredQuestionApproval = {
-      candidateId, runId: input.runId, promptId: input.promptId,
+      candidateId, subjectId, runId: input.runId, promptId: input.promptId,
       jobKey: officialJobKey(prompt.job), formFingerprint: input.formFingerprint,
       questionFingerprint: input.questionFingerprint,
       answerSha256: createHash("sha256").update(answer).digest("hex"),
-      consentVersion: prompt.consentVersion, useScope: "this-run-only", version: 1,
+      consentVersion: prompt.consentVersion, leaseToken: prompt.leaseToken, useScope: "this-run-only", version: 1,
       createdAtEpoch: nowEpoch,
     };
     const outcome = await ports.createApproval(record, answer);
