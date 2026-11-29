@@ -18,10 +18,25 @@ is still a factual result of that one authorized click. Revoked consent or a
 deletion fence continues to block confirmation.
 
 `deploy/aws/trusted-receipt-verifier.yaml` has no public endpoint or browser
-task invoke grant. It creates the attestation table with **no writer grant**.
-The independently trusted capture/reconciliation writer is not implemented or
-deployed. The table is therefore empty and real confirmation fails closed.
-The browser-authored JSON cannot prove an employer submission on its own.
+task invoke grant. It creates the attestation table with **no writer grant by
+default**. A dedicated capture-evidence role is defined behind
+`EnableTrustedCaptureRole=false`; do not enable it until the sender, parser,
+network boundary, and deletion fence have been reviewed and staged. The table
+is therefore empty in the current deployment, and real confirmation fails
+closed. The browser-authored JSON cannot prove an employer submission on its
+own.
+
+`AwsTrustedPostEvidence` implements the capture contract's receipt and
+attestation ports but is **unwired**. It requires the durable one-send claim
+before writing the reserved receipt through the envelope-encrypted vault. It
+then re-reads that exact object, compares its plaintext SHA-256, and atomically
+condition-checks the claimed send, reserved submit intent, and deletion fence
+while creating the independent attestation row. It invokes only the exact
+verifier function. A crash after an S3 write or attestation write remains
+`needs_reconciliation`; this adapter never retries the employer POST. The
+pre-write claim and deletion-fence reads cannot make S3 and DynamoDB atomic,
+so a sender/deletion race and orphan cleanup require a separate staging drill
+before deployment.
 
 Before enabling this path for real applications:
 
