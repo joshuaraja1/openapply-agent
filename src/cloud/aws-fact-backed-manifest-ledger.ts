@@ -12,7 +12,10 @@ import { entitlementStateKey } from "../hosted/entitlement-state.js";
 import { canonicalQuestionPromptPayload, questionSnapshotDigest } from "../hosted/aws-question-prompt-store.js";
 import { ManifestVersionRejectedError, type ExactQuestionAnswer,
   type FactBackedManifestPorts, type FactBackedRun,
-  type ManifestVersionRecord, type ReviewedApprovalSource } from "./fact-backed-form-manifest.js";
+  type ManifestVersionRecord, type ReviewedApprovalSource,
+  type VerifiedProviderMaterials } from "./fact-backed-form-manifest.js";
+import { assertProviderCaptureBinding,
+  verifySignedProviderCapture } from "./provider-material-attestation.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const hex = z.string().regex(/^[a-f0-9]{64}$/);
@@ -47,6 +50,26 @@ const approvalSchema = z.object({ candidateId: uuid, runId: uuid,
   leaseToken: uuid, consentVersion: z.number().int().positive(),
   useScope: z.literal("this-run-only"), state: z.literal("active"),
   version: z.literal(1), createdAtEpoch: z.number().int().positive() });
+const providerMaterialsSchema = z.strictObject({ attestationId: uuid,
+  candidateId: uuid, runId: uuid, jobKey: jobKeySchema, leadId: uuid,
+  leaseToken: uuid, consentVersion: z.number().int().positive(),
+  postUrl: z.url(), formFingerprint: hex,
+  capturedAtEpoch: z.number().int().nonnegative(),
+  expiresAtEpoch: z.number().int().positive(),
+  hiddenValues: z.array(z.strictObject({ name: fieldName,
+    value: z.string().min(1).max(4096).refine(value =>
+      !/[\u0000-\u001f\u007f]/.test(value)) })).max(20),
+  files: z.array(z.strictObject({ name: fieldName, artifactId: uuid,
+    filename: safeFilename, contentType: z.literal("application/pdf"),
+    sha256: hex, sizeBytes: z.number().int().min(100).max(2 * 1024 * 1024) })).max(1),
+});
+const providerRowSchema = z.object({ candidateId: uuid, runId: uuid,
+  jobKey: jobKeySchema, leadId: uuid, leaseToken: uuid,
+  consentVersion: z.number().int().positive(), postUrl: z.url(),
+  formFingerprint: hex, capturedAtEpoch: z.number().int().nonnegative(),
+  expiresAtEpoch: z.number().int().positive(), materialsSha256: hex,
+  captureArtifactId: uuid, fileArtifactId: uuid.optional(),
+  state: z.literal("attested") });
 const recordSchema = z.object({ version: z.literal(1), artifactId: uuid,
   sha256: hex, candidateId: uuid, runId: uuid, subjectId: z.string().min(1),
   jobKey: jobKeySchema, leadId: uuid, receiptArtifactId: uuid, profileArtifactId: uuid,
@@ -72,17 +95,21 @@ const conditional = (error: unknown) => {
  * QUESTION_APPROVAL, QUESTION_PROMPT, and APPROVED_FORM_MANIFEST writes. */
 export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPorts,
   "loadCurrentRun" | "loadReviewedApprovalSource" | "loadExactAnswer"
+  | "loadVerifiedProviderMaterials"
   | "putEncryptedManifest" | "readEncryptedManifestVerified"
   | "reserveManifestAttempt" | "commitManifestVersion"> {
   private readonly plans: DynamoCandidatePlanStatus;
   private readonly attesterKeys = new Map<string, ReturnType<typeof createPublicKey>>();
+  private readonly providerAttesterPems = new Map<string, string>();
   constructor(private readonly db: Pick<DynamoDBDocumentClient, "send">,
     private readonly ledgerTable: string, private readonly entitlementTable: string,
     private readonly vault: Pick<CandidateVault,
       "read" | "readQuestionApproval" | "putApprovedForm"
-      | "readApprovedFormVerified" | "deleteApprovedForm">,
+      | "readApprovedFormVerified" | "deleteApprovedForm"
+      | "readProviderInputs" | "readVerifiedJobPdf">,
     trustedAttesters: ReadonlyMap<string, string>,
-    private readonly nowEpoch: () => number = () => Math.floor(Date.now() / 1000)) {
+    private readonly nowEpoch: () => number = () => Math.floor(Date.now() / 1000),
+    trustedProviderAttesters: ReadonlyMap<string, string> = new Map()) {
     if (ledgerTable !== "openapply-staging-run-ledger" || !entitlementTable
       || ledgerTable === entitlementTable || trustedAttesters.size < 1) {
       throw new Error("Trusted manifest ledger unavailable");
@@ -92,12 +119,254 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
       if (key.asymmetricKeyType !== "ed25519") throw new Error("Ed25519 attester key required");
       this.attesterKeys.set(id, key);
     }
+    for (const [id, pem] of trustedProviderAttesters) {
+      const key = createPublicKey(pem);
+      if (key.asymmetricKeyType !== "ed25519") throw new Error("Ed25519 provider owner key required");
+      this.providerAttesterPems.set(id, pem);
+    }
     this.plans = new DynamoCandidatePlanStatus(db, entitlementTable);
   }
 
   private async read(pk: string, sk: string) {
     return (await this.db.send(new GetCommand({ TableName: this.ledgerTable,
       Key: { pk, sk }, ConsistentRead: true }))).Item;
+  }
+
+  async loadVerifiedProviderMaterials(candidateIdInput: string, runIdInput: string,
+    formFingerprintInput: string): Promise<VerifiedProviderMaterials | null> {
+    const candidateId = uuid.parse(candidateIdInput);
+    const runId = uuid.parse(runIdInput);
+    const formFingerprint = hex.parse(formFingerprintInput);
+    const current = await this.loadCurrentRun(candidateId, runId);
+    if (!current) return null;
+    const pk = `CANDIDATE#${candidateId}`;
+    const pointer = await this.read(pk, `PROVIDER_INPUTS_CURRENT#${runId}`);
+    const attestationId = uuid.safeParse(pointer?.attestationId);
+    if (!attestationId.success) return null;
+    const parsed = providerRowSchema.safeParse(await this.read(pk,
+      `PROVIDER_INPUTS#${runId}#${attestationId.data}`));
+    if (!parsed.success) return null;
+    const row = parsed.data;
+    const now = this.nowEpoch();
+    if (pointer?.formFingerprint !== formFingerprint
+      || pointer?.attestationId !== attestationId.data
+      || row.candidateId !== candidateId || row.runId !== runId
+      || row.jobKey !== officialJobKey(current.job)
+      || row.leadId !== current.leadId || row.leaseToken !== current.leaseToken
+      || row.consentVersion !== current.consentVersion
+      || row.postUrl !== current.postUrl || row.formFingerprint !== formFingerprint
+      || row.capturedAtEpoch > now || row.expiresAtEpoch <= now
+      || row.expiresAtEpoch - row.capturedAtEpoch > 600) return null;
+    const bytes = await this.vault.readProviderInputs(candidateId, runId,
+      row.captureArtifactId);
+    try {
+      const stored = z.strictObject({ record: providerMaterialsSchema,
+        signed: z.unknown() }).parse(JSON.parse(bytes.toString("utf8")));
+      const signed = verifySignedProviderCapture(stored.signed, this.providerAttesterPems);
+      assertProviderCaptureBinding(signed.payload, current, now);
+      const record = stored.record;
+      if (record.attestationId !== attestationId.data
+        || record.candidateId !== candidateId || record.runId !== runId
+        || record.jobKey !== row.jobKey || record.leadId !== row.leadId
+        || record.leaseToken !== row.leaseToken
+        || record.consentVersion !== row.consentVersion
+        || record.postUrl !== row.postUrl
+        || record.formFingerprint !== row.formFingerprint
+        || record.capturedAtEpoch !== row.capturedAtEpoch
+        || record.expiresAtEpoch !== row.expiresAtEpoch
+        || signed.payload.candidateId !== candidateId
+        || signed.payload.runId !== runId
+        || signed.payload.jobKey !== row.jobKey
+        || signed.payload.leadId !== row.leadId
+        || signed.payload.leaseToken !== row.leaseToken
+        || signed.payload.consentVersion !== row.consentVersion
+        || signed.payload.postUrl !== row.postUrl
+        || signed.payload.formFingerprint !== row.formFingerprint
+        || JSON.stringify(signed.payload.hiddenValues) !== JSON.stringify(record.hiddenValues)
+        || signed.payload.files.length !== record.files.length
+        || Boolean(record.files[0]) !== Boolean(row.fileArtifactId)
+        || record.files.some((item, index) => item.artifactId !== row.fileArtifactId
+          || item.name !== signed.payload.files[index]?.name
+          || item.filename !== signed.payload.files[index]?.filename
+          || item.contentType !== signed.payload.files[index]?.contentType)) return null;
+      const materialsSha256 = createHash("sha256").update(JSON.stringify({
+        providerTokens: record.hiddenValues,
+        files: record.files.map(({ name, filename, contentType, sha256 }) =>
+          ({ name, filename, contentType, sha256 })) })).digest("hex");
+      if (materialsSha256 !== row.materialsSha256) return null;
+      if (record.files[0]) {
+        const pdf = await this.vault.readVerifiedJobPdf(candidateId, runId,
+          record.files[0].artifactId, record.files[0].sha256);
+        try { if (pdf.byteLength !== record.files[0].sizeBytes) return null; }
+        finally { pdf.fill(0); }
+      }
+      return record;
+    } finally { bytes.fill(0); }
+  }
+
+  async commitProviderMaterials(value: VerifiedProviderMaterials,
+    captureArtifactIdInput: string, materialsSha256Input: string): Promise<void> {
+    const record = providerMaterialsSchema.parse(value);
+    const captureArtifactId = uuid.parse(captureArtifactIdInput);
+    const materialsSha256 = hex.parse(materialsSha256Input);
+    const current = await this.loadCurrentRun(record.candidateId, record.runId);
+    const now = this.nowEpoch();
+    if (!current || record.jobKey !== officialJobKey(current.job)
+      || record.leadId !== current.leadId || record.leaseToken !== current.leaseToken
+      || record.consentVersion !== current.consentVersion
+      || record.postUrl !== current.postUrl || record.capturedAtEpoch > now
+      || record.expiresAtEpoch <= now
+      || record.expiresAtEpoch - record.capturedAtEpoch > 600) {
+      throw new Error("Current provider material run unavailable");
+    }
+    const pk = `CANDIDATE#${record.candidateId}`;
+    const [action, permit, lead] = await Promise.all([
+      this.read(pk, `REVIEWED_FORM_ACTION#${record.runId}`),
+      this.read(pk, `REAL_SUBMISSION_PERMIT#${record.runId}`),
+      this.read(`LEAD#${record.leadId}`, "VERIFIED"),
+    ]);
+    let leadFingerprint;
+    try { leadFingerprint = officialLeadReviewFingerprint(lead); }
+    catch { throw new Error("Exact reviewed lead unavailable"); }
+    if (!permit || !action?.taskDefinitionArn || action.taskDefinitionArn !== permit.taskDefinitionArn
+      || !Number.isSafeInteger(permit.approvedAtEpoch)
+      || permit.approvedAtEpoch > now || permit.expiresAtEpoch <= now
+      || permit.expiresAtEpoch - permit.approvedAtEpoch > 900
+      || lead?.status !== "open" || lead.expiresAt <= now
+      || lead.jobKey !== record.jobKey || lead.leadId !== record.leadId
+      || leadFingerprint !== action.reviewedLeadFingerprint
+      || leadFingerprint !== permit.reviewedLeadFingerprint
+      || lead.canonicalUrl !== permit.reviewedPostingUrl) {
+      throw new Error("Reviewed action or permit changed");
+    }
+    const manifestDigest = createHash("sha256").update(JSON.stringify({
+      providerTokens: record.hiddenValues,
+      files: record.files.map(({ name, filename, contentType, sha256 }) =>
+        ({ name, filename, contentType, sha256 })) })).digest("hex");
+    if (manifestDigest !== materialsSha256) throw new Error("Provider material digest changed");
+    const capture = await this.vault.readProviderInputs(record.candidateId,
+      record.runId, captureArtifactId);
+    try {
+      const stored = z.strictObject({ record: providerMaterialsSchema,
+        signed: z.unknown() }).parse(JSON.parse(capture.toString("utf8")));
+      const signed = verifySignedProviderCapture(stored.signed, this.providerAttesterPems);
+      assertProviderCaptureBinding(signed.payload, current, now);
+      if (JSON.stringify(stored.record) !== JSON.stringify(record)
+        || signed.payload.candidateId !== record.candidateId
+        || signed.payload.runId !== record.runId
+        || signed.payload.jobKey !== record.jobKey
+        || signed.payload.leadId !== record.leadId
+        || signed.payload.leaseToken !== record.leaseToken
+        || signed.payload.consentVersion !== record.consentVersion
+        || signed.payload.postUrl !== record.postUrl
+        || signed.payload.formFingerprint !== record.formFingerprint
+        || signed.payload.capturedAtEpoch !== record.capturedAtEpoch
+        || signed.payload.expiresAtEpoch !== record.expiresAtEpoch
+        || JSON.stringify(signed.payload.hiddenValues) !== JSON.stringify(record.hiddenValues)
+        || signed.payload.files.length !== record.files.length
+        || record.files.some((item, index) =>
+          item.name !== signed.payload.files[index]?.name
+          || item.filename !== signed.payload.files[index]?.filename
+          || item.contentType !== signed.payload.files[index]?.contentType)) {
+        throw new Error("Provider capture artifact changed");
+      }
+    } finally { capture.fill(0); }
+    if (record.files[0]) {
+      const pdf = await this.vault.readVerifiedJobPdf(record.candidateId,
+        record.runId, record.files[0].artifactId, record.files[0].sha256);
+      try { if (pdf.byteLength !== record.files[0].sizeBytes) {
+        throw new Error("Verified job PDF size changed");
+      } } finally { pdf.fill(0); }
+    }
+    const stable = await this.plans.loadStablePaidRows(current.subjectId);
+    if (!stable) throw new Error("Paid access changed");
+    let access;
+    try { access = requireHostedAccess(current.subjectId,
+      stable.rows.map(row => row.record), new Date(now * 1000)); }
+    catch { throw new Error("Paid access unavailable"); }
+    const entitlement = stable.rows.find(row => row.sk ===
+      `ENTITLEMENT#${access.kind}#${access.sourceId}`);
+    if (!entitlement || access.kind === "free-grant"
+      || entitlement.sk !== hostedEntitlementStorageKey(entitlement.record)) {
+      throw new Error("Paid access unavailable");
+    }
+    const checks: NonNullable<ConstructorParameters<typeof TransactWriteCommand>[0]>["TransactItems"] = [
+      { ConditionCheck: { TableName: this.ledgerTable, Key: { pk, sk: "DELETED" },
+        ConditionExpression: "attribute_not_exists(pk)" } },
+      { ConditionCheck: { TableName: this.ledgerTable, Key: { pk, sk: `RUN#${record.runId}` },
+        ConditionExpression: "candidateId=:candidate AND runId=:run AND subjectId=:subject AND jobKey=:job AND leadId=:lead AND profileArtifactId=:profile AND consentVersion=:version",
+        ExpressionAttributeValues: { ":candidate": record.candidateId,
+          ":run": record.runId, ":job": record.jobKey, ":lead": record.leadId,
+          ":subject": current.subjectId, ":profile": current.profileArtifactId,
+          ":version": record.consentVersion } } },
+      { ConditionCheck: { TableName: this.ledgerTable, Key: { pk, sk: `CONSENT#${record.runId}` },
+        ConditionExpression: "runId=:run AND version=:version AND #state=:granted AND #scope=:scope",
+        ExpressionAttributeNames: { "#state": "state", "#scope": "scope" },
+        ExpressionAttributeValues: { ":run": record.runId,
+          ":version": record.consentVersion, ":granted": "granted",
+          ":scope": "apply-one-job" } } },
+      { ConditionCheck: { TableName: this.ledgerTable, Key: { pk, sk: "LEASE" },
+        ConditionExpression: "runId=:run AND ownerToken=:owner AND expiresAt>:now",
+        ExpressionAttributeValues: { ":run": record.runId,
+          ":owner": record.leaseToken, ":now": now } } },
+      { ConditionCheck: { TableName: this.ledgerTable,
+        Key: { pk, sk: `REVIEWED_FORM_ACTION#${record.runId}` },
+        ConditionExpression: "candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND ownerToken=:owner AND consentVersion=:version AND postUrl=:url AND taskDefinitionArn=:task AND reviewedLeadFingerprint=:fingerprint AND #state=:reviewed AND expiresAtEpoch>:now",
+        ExpressionAttributeNames: { "#state": "state" },
+        ExpressionAttributeValues: { ":candidate": record.candidateId,
+          ":run": record.runId, ":job": record.jobKey, ":lead": record.leadId,
+          ":owner": record.leaseToken, ":version": record.consentVersion,
+          ":url": record.postUrl, ":task": action.taskDefinitionArn,
+          ":fingerprint": leadFingerprint, ":reviewed": "reviewed", ":now": now } } },
+      { ConditionCheck: { TableName: this.ledgerTable,
+        Key: { pk, sk: `REAL_SUBMISSION_PERMIT#${record.runId}` },
+        ConditionExpression: "candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND consentVersion=:version AND taskDefinitionArn=:task AND reviewedLeadFingerprint=:fingerprint AND reviewedPostingUrl=:posting AND #state=:approved AND expiresAtEpoch>:now",
+        ExpressionAttributeNames: { "#state": "state" },
+        ExpressionAttributeValues: { ":candidate": record.candidateId,
+          ":run": record.runId, ":job": record.jobKey, ":lead": record.leadId,
+          ":version": record.consentVersion, ":task": permit.taskDefinitionArn,
+          ":fingerprint": leadFingerprint, ":posting": lead.canonicalUrl,
+          ":approved": "approved", ":now": now } } },
+      { ConditionCheck: { TableName: this.ledgerTable,
+        Key: { pk: `LEAD#${record.leadId}`, sk: "VERIFIED" },
+        ConditionExpression: "#status=:open AND leadId=:lead AND jobKey=:job AND canonicalUrl=:posting AND expiresAt>:now AND attribute_not_exists(embeddedApplicationUrl)",
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: { ":open": "open", ":lead": record.leadId,
+          ":job": record.jobKey, ":posting": lead.canonicalUrl, ":now": now } } },
+      { ConditionCheck: { TableName: this.ledgerTable,
+        Key: { pk, sk: record.jobKey },
+        ConditionExpression: "#state=:intent AND runId=:run AND ownerToken=:owner AND consentVersion=:version AND receiptArtifactId=:receipt AND attribute_not_exists(receiptSha256)",
+        ExpressionAttributeNames: { "#state": "state" },
+        ExpressionAttributeValues: { ":intent": "submit_intent",
+          ":run": record.runId, ":owner": record.leaseToken,
+          ":version": record.consentVersion,
+          ":receipt": current.receiptArtifactId } } },
+      { ConditionCheck: { TableName: this.entitlementTable,
+        Key: { pk: entitlement.pk, sk: entitlement.sk },
+        ConditionExpression: "#record=:record",
+        ExpressionAttributeNames: { "#record": "record" },
+        ExpressionAttributeValues: { ":record": entitlement.record } } },
+      { ConditionCheck: { TableName: this.entitlementTable,
+        Key: { pk: entitlement.pk, sk: entitlementStateKey },
+        ConditionExpression: "revision=:revision",
+        ExpressionAttributeValues: { ":revision": stable.revision } } },
+      { Put: { TableName: this.ledgerTable,
+        Item: { pk, sk: `PROVIDER_INPUTS_CURRENT#${record.runId}`,
+          attestationId: record.attestationId, formFingerprint: record.formFingerprint },
+        ConditionExpression: "attribute_not_exists(pk)" } },
+      { Put: { TableName: this.ledgerTable,
+        Item: { pk, sk: `PROVIDER_INPUTS#${record.runId}#${record.attestationId}`,
+          candidateId: record.candidateId, runId: record.runId,
+          jobKey: record.jobKey, leadId: record.leadId,
+          leaseToken: record.leaseToken, consentVersion: record.consentVersion,
+          postUrl: record.postUrl, formFingerprint: record.formFingerprint,
+          capturedAtEpoch: record.capturedAtEpoch,
+          expiresAtEpoch: record.expiresAtEpoch, materialsSha256,
+          captureArtifactId, state: "attested",
+          ...(record.files[0] ? { fileArtifactId: record.files[0].artifactId } : {}) },
+        ConditionExpression: "attribute_not_exists(pk)" } },
+    ];
+    await this.db.send(new TransactWriteCommand({ TransactItems: checks }));
   }
 
   async loadCurrentRun(candidateIdInput: string, runIdInput: string): Promise<FactBackedRun | null> {

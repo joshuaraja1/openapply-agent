@@ -6,7 +6,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import {
   approvedFormObjectKey, artifactObjectKey, handoffObjectKey, questionApprovalObjectKey,
-  receiptObjectKey,
+  receiptObjectKey, providerInputsObjectKey, verifiedJobPdfObjectKey,
   CandidateVault, type ArtifactStorePort, type DataKeyPort,
 } from "../src/cloud/candidate-vault.js";
 import { S3ArtifactStore } from "../src/cloud/aws-artifact-store.js";
@@ -61,6 +61,33 @@ class FakeObjects implements ArtifactStorePort {
 }
 
 describe("cloud candidate vault", () => {
+  it("encrypts owner provider inputs and immutable PDF outside browser artifact grants", async () => {
+    const keys = new FakeKeys();
+    const objects = new FakeObjects();
+    const vault = new CandidateVault(keys, objects);
+    const inputs = Buffer.from('{"hidden":"secret-owner-value"}');
+    const pdf = Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.alloc(200, 42)]);
+    const digest = createHash("sha256").update(pdf).digest("hex");
+    await vault.putProviderInputs(alice, bob, resume, inputs);
+    expect(keys.generatedContext?.purpose).toBe("provider-inputs");
+    await vault.putVerifiedJobPdf(alice, bob, profile, pdf);
+    expect(keys.generatedContext?.purpose).toBe("verified-job-pdf");
+    expect(objects.versions.has(artifactObjectKey(alice, resume))).toBe(false);
+    expect(objects.versions.has(providerInputsObjectKey(alice, bob, resume))).toBe(true);
+    expect(objects.versions.has(verifiedJobPdfObjectKey(alice, bob, profile))).toBe(true);
+    expect(Buffer.from(await objects.get(providerInputsObjectKey(alice, bob, resume)))
+      .toString()).not.toContain("secret-owner-value");
+    const restored = await vault.readProviderInputs(alice, bob, resume);
+    expect(restored).toEqual(inputs);
+    restored.fill(0);
+    const restoredPdf = await vault.readVerifiedJobPdf(alice, bob, profile, digest);
+    expect(restoredPdf).toEqual(pdf);
+    restoredPdf.fill(0);
+    await expect(vault.readVerifiedJobPdf(alice, bob, profile, "a".repeat(64)))
+      .rejects.toThrow("digest mismatch");
+    await expect(vault.putVerifiedJobPdf(alice, bob, profile, pdf))
+      .rejects.toThrow("already exists");
+  });
   it("keeps exact-question answers outside browser artifacts with a distinct KMS context", async () => {
     const keys = new FakeKeys();
     const objects = new FakeObjects();
