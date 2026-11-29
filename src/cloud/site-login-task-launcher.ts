@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { RunTaskCommand, type ECSClient } from "@aws-sdk/client-ecs";
+import { DescribeTasksCommand, ListTasksCommand, RunTaskCommand, StopTaskCommand,
+  type ECSClient, type RunTaskCommandOutput } from "@aws-sdk/client-ecs";
 import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient }
   from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
@@ -15,6 +16,9 @@ const rowSchema = z.strictObject({ pk: z.string(), sk: z.string(),
   createdAtEpoch: z.number().int().positive(), expiresAtEpoch: z.number().int().positive(),
   taskArn: taskArn.optional() });
 type Row = z.infer<typeof rowSchema>;
+const slotSchema = z.strictObject({ pk: z.literal("LAUNCHER#staging"),
+  sk: z.literal("SITE_LOGIN_SLOT#0"), candidateId: uuid, handoffId: uuid,
+  siteHost: z.string(), clientToken: z.string().regex(/^[a-f0-9]{64}$/) });
 
 export interface SiteLoginLaunchConfig {
   enabled: boolean; clusterArn: string; taskDefinitionArn: string;
@@ -34,10 +38,12 @@ function token(scope: SiteLoginLaunchScope): string {
     .update(`site-login:${scope.candidateId}:${scope.handoffId}`)
     .digest("hex");
 }
-function validate(config: SiteLoginLaunchConfig, scope: SiteLoginLaunchScope): void {
+function validate(config: SiteLoginLaunchConfig, scope: SiteLoginLaunchScope,
+  requireEnabled = true): void {
   const cluster = clusterArn.parse(config.clusterArn);
   const definition = definitionArn.parse(config.taskDefinitionArn);
-  if (!config.enabled || config.ledgerTable !== "openapply-staging-run-ledger"
+  if ((requireEnabled && !config.enabled)
+    || config.ledgerTable !== "openapply-staging-run-ledger"
     || config.siteTable !== "openapply-staging-site-sessions"
     || !/^subnet-[a-f0-9]+$/.test(config.subnetId)
     || !/^sg-[a-f0-9]+$/.test(config.securityGroupId)
@@ -98,7 +104,8 @@ export class DynamoSiteLoginLaunchStore {
           ConditionExpression: "attribute_not_exists(pk)" } },
         { Put: { TableName: config.ledgerTable,
           Item: { ...slot, candidateId: scope.candidateId,
-            handoffId: scope.handoffId, clientToken: row.clientToken },
+            handoffId: scope.handoffId, siteHost: scope.siteHost,
+            clientToken: row.clientToken },
           ConditionExpression: "attribute_not_exists(pk)" } },
       ] }));
       return "created";
@@ -143,6 +150,102 @@ export class DynamoSiteLoginLaunchStore {
           ":handoff": scope.handoffId, ":token": token(scope) } } },
     ] }));
   }
+
+  async readSlot(): Promise<SiteLoginLaunchScope & { clientToken: string } | null> {
+    const raw = (await this.db.send(new GetCommand({
+      TableName: "openapply-staging-run-ledger", Key: slot,
+      ConsistentRead: true }))).Item;
+    if (!raw) return null;
+    const parsed = slotSchema.parse(raw);
+    if (canonicalSiteHost(parsed.siteHost) !== parsed.siteHost) {
+      throw new Error("Site login slot host changed");
+    }
+    return parsed;
+  }
+
+  async markStopped(scope: SiteLoginLaunchScope, clientToken: string): Promise<void> {
+    if (clientToken !== token(scope)) throw new Error("Site login stop token changed");
+    await this.db.send(new TransactWriteCommand({ TransactItems: [
+      { Update: { TableName: "openapply-staging-run-ledger", Key: scopeKey(scope),
+        UpdateExpression: "SET #state=:stopped",
+        ConditionExpression: "candidateId=:candidate AND handoffId=:handoff "
+          + "AND siteHost=:host AND clientToken=:token AND #state IN (:reserved,:started)",
+        ExpressionAttributeNames: { "#state": "state" },
+        ExpressionAttributeValues: { ":candidate": scope.candidateId,
+          ":handoff": scope.handoffId, ":host": scope.siteHost,
+          ":token": clientToken, ":reserved": "reserved",
+          ":started": "started", ":stopped": "stopped" } } },
+      { Delete: { TableName: "openapply-staging-run-ledger", Key: slot,
+        ConditionExpression: "candidateId=:candidate AND handoffId=:handoff "
+          + "AND siteHost=:host AND clientToken=:token",
+        ExpressionAttributeValues: { ":candidate": scope.candidateId,
+          ":handoff": scope.handoffId, ":host": scope.siteHost,
+          ":token": clientToken } } },
+    ] }));
+  }
+}
+
+/** A repeated control-plane sweep discovers a task after a lost RunTask
+ * response. No task or an ambiguous ECS read keeps the slot occupied; a task
+ * is released only after exact identity checks and a STOPPED description. */
+export async function reconcileSiteLoginSlot(config: SiteLoginLaunchConfig,
+  ports: { store: Pick<DynamoSiteLoginLaunchStore,
+    "readSlot" | "read" | "markStopped">; ecs: Pick<ECSClient, "send"> }
+): Promise<"clear" | "pending" | "stopped"> {
+  const occupied = await ports.store.readSlot();
+  if (!occupied) return "clear";
+  const scope = { candidateId: occupied.candidateId,
+    handoffId: occupied.handoffId, siteHost: occupied.siteHost };
+  validate(config, scope, false);
+  const row = await ports.store.read(scope);
+  if (!row || row.clientToken !== occupied.clientToken
+    || row.state === "stopped") throw new Error("Site login slot disagrees with reservation");
+  let observedArn = row.taskArn;
+  if (!observedArn) {
+    const listed = await ports.ecs.send(new ListTasksCommand({ cluster: config.clusterArn,
+      startedBy: token(scope).slice(0, 32) }));
+    if ((listed.taskArns?.length ?? 0) !== 1) return "pending";
+    observedArn = listed.taskArns![0];
+  }
+  const task = taskArn.parse(observedArn);
+  const expectedPrefix = config.clusterArn.replace(":cluster/", ":task/") + "/";
+  if (!task.startsWith(expectedPrefix)) throw new Error("Site login task cluster changed");
+  const described = await ports.ecs.send(new DescribeTasksCommand({
+    cluster: config.clusterArn, tasks: [task], include: ["TAGS"] }));
+  if ((described.failures?.length ?? 0) !== 0 || described.tasks?.length !== 1) {
+    return "pending";
+  }
+  const item = described.tasks[0]!;
+  const tags = new Map((item.tags ?? []).map(tag => [tag.key, tag.value]));
+  if (item.taskArn !== task || item.clusterArn !== config.clusterArn
+    || item.taskDefinitionArn !== config.taskDefinitionArn
+    || item.startedBy !== token(scope).slice(0, 32)
+    || tags.size !== 4 || tags.get("openapply:purpose") !== "site-login"
+    || tags.get("openapply:candidate") !== scope.candidateId
+    || tags.get("openapply:handoff") !== scope.handoffId
+    || tags.get("openapply:site") !== scope.siteHost) {
+    throw new Error("Site login task identity changed");
+  }
+  if (item.lastStatus !== "STOPPED") {
+    await ports.ecs.send(new StopTaskCommand({ cluster: config.clusterArn,
+      task, reason: "OpenApply site login handoff cleanup" }));
+    return "pending";
+  }
+  await ports.store.markStopped(scope, occupied.clientToken);
+  return "stopped";
+}
+
+/** Deletion invokes this even when new launches have been turned off. An
+ * unbound pending intent can still own an ECS task after a lost response. */
+export async function stopCandidateSiteLoginTasks(candidateIdInput: string,
+  config: SiteLoginLaunchConfig,
+  ports: Parameters<typeof reconcileSiteLoginSlot>[1]
+): Promise<"stopped" | "pending"> {
+  const candidateId = uuid.parse(candidateIdInput);
+  const occupied = await ports.store.readSlot();
+  if (!occupied || occupied.candidateId !== candidateId) return "stopped";
+  const outcome = await reconcileSiteLoginSlot(config, ports);
+  return outcome === "pending" ? "pending" : "stopped";
 }
 
 export async function launchSiteLoginTask(scope: SiteLoginLaunchScope,
@@ -158,7 +261,8 @@ export async function launchSiteLoginTask(scope: SiteLoginLaunchScope,
     if (!row || row.state === "stopped") throw new Error("Site login reservation changed");
     return row.taskArn ? { state: "started", taskArn: row.taskArn } : { state: "pending" };
   }
-  const result = await ports.ecs.send(new RunTaskCommand({
+  let result: RunTaskCommandOutput;
+  try { result = await ports.ecs.send(new RunTaskCommand({
     cluster: config.clusterArn, taskDefinition: config.taskDefinitionArn,
     launchType: "FARGATE", platformVersion: "LATEST", count: 1,
     clientToken: token(scope), startedBy: token(scope).slice(0, 32),
@@ -177,7 +281,10 @@ export async function launchSiteLoginTask(scope: SiteLoginLaunchScope,
       { name: "OPENAPPLY_SITE_HOST", value: scope.siteHost },
       { name: "OPENAPPLY_SUBMISSION_MODE", value: "disabled" },
     ] }] },
-  }));
+  })); } catch (error) {
+    await reconcileSiteLoginSlot(config, ports).catch(() => {});
+    throw error;
+  }
   if ((result.failures?.length ?? 0) !== 0 || result.tasks?.length !== 1) {
     throw new Error("Site login ECS launch unavailable");
   }
@@ -189,6 +296,10 @@ export async function launchSiteLoginTask(scope: SiteLoginLaunchScope,
     || task.taskDefinitionArn !== config.taskDefinitionArn) {
     throw new Error("Site login ECS launch identity changed");
   }
-  await ports.store.markStarted(scope, task.taskArn, Math.floor(Date.now() / 1000));
+  try { await ports.store.markStarted(scope, task.taskArn, Math.floor(Date.now() / 1000)); }
+  catch (error) {
+    await reconcileSiteLoginSlot(config, ports).catch(() => {});
+    throw error;
+  }
   return { state: "started", taskArn: task.taskArn };
 }

@@ -34,7 +34,8 @@ function ports() {
     activateFirst: vi.fn(async () => {}), activateAfterPurge: vi.fn(async () => {}) };
   const vault = { putSiteSession: vi.fn(async () => {}),
     deleteSiteSession: vi.fn(async () => {}) };
-  return { intents, registry, vault, assertCandidateActive: vi.fn(async () => {}) };
+  return { intents, registry, vault, assertCandidateActive: vi.fn(async () => {}),
+    stopOwner: vi.fn(async () => {}) };
 }
 
 describe("private site capture invocation", () => {
@@ -62,6 +63,7 @@ describe("private site capture invocation", () => {
     expect(value.intents.requireConsented).toHaveBeenCalledWith(candidateId, handoffId,
       siteHost, Math.floor(now.getTime() / 1000));
     expect(value.vault.putSiteSession).toHaveBeenCalledTimes(1);
+    expect(value.stopOwner).toHaveBeenCalledWith(candidateId, taskArn);
   });
 
   it("rejects wrong task or changed signed state before any vault upload", async () => {

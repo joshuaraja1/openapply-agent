@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { RunTaskCommand } from "@aws-sdk/client-ecs";
+import { createHash } from "node:crypto";
+import { DescribeTasksCommand, ListTasksCommand, RunTaskCommand,
+  StopTaskCommand } from "@aws-sdk/client-ecs";
 import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
-import { DynamoSiteLoginLaunchStore, launchSiteLoginTask,
+import { DynamoSiteLoginLaunchStore, launchSiteLoginTask, reconcileSiteLoginSlot,
+  stopCandidateSiteLoginTasks,
   type SiteLoginLaunchConfig, type SiteLoginLaunchScope }
   from "../src/cloud/site-login-task-launcher.js";
 
@@ -80,5 +83,62 @@ describe("disabled site login ECS launcher", () => {
     expect(await launchSiteLoginTask(scope, config, { store, ecs } as never, now))
       .toEqual({ state: "pending" });
     expect(ecs.send).not.toHaveBeenCalled();
+  });
+
+  it("stops a task discovered after a lost RunTask response before freeing its slot", async () => {
+    const clientToken = createHash("sha256")
+      .update(`site-login:${scope.candidateId}:${scope.handoffId}`).digest("hex");
+    const row = { ...scope, state: "reserved", clientToken,
+      createdAtEpoch: now, expiresAtEpoch: now + 600 };
+    const store = { reserve: vi.fn(async () => "created"),
+      readSlot: vi.fn(async () => ({ ...scope, clientToken })),
+      read: vi.fn(async () => row), markStopped: vi.fn(async () => {}) };
+    let stopped = false;
+    const task = { taskArn, clusterArn: config.clusterArn,
+      taskDefinitionArn: config.taskDefinitionArn,
+      startedBy: clientToken.slice(0, 32),
+      lastStatus: "RUNNING", tags: [
+        { key: "openapply:purpose", value: "site-login" },
+        { key: "openapply:candidate", value: scope.candidateId },
+        { key: "openapply:handoff", value: scope.handoffId },
+        { key: "openapply:site", value: scope.siteHost },
+      ] };
+    const ecs = { send: vi.fn(async (command: unknown) => {
+      if (command instanceof RunTaskCommand) throw new Error("response lost");
+      if (command instanceof ListTasksCommand) return { taskArns: [taskArn] };
+      if (command instanceof DescribeTasksCommand) return { tasks: [{ ...task,
+        lastStatus: stopped ? "STOPPED" : "RUNNING" }], failures: [] };
+      if (command instanceof StopTaskCommand) { stopped = true; return {}; }
+      throw new Error("unexpected command");
+    }) };
+    await expect(launchSiteLoginTask(scope, config, { store, ecs } as never, now))
+      .rejects.toThrow("response lost");
+    expect(ecs.send.mock.calls.some(call => call[0] instanceof StopTaskCommand)).toBe(true);
+    expect(store.markStopped).not.toHaveBeenCalled();
+    const replayStore = { ...store, reserve: vi.fn(async () => "existing") };
+    expect(await launchSiteLoginTask(scope, config,
+      { store: replayStore, ecs } as never, now))
+      .toEqual({ state: "pending" });
+    expect(ecs.send.mock.calls.filter(call => call[0] instanceof RunTaskCommand)).toHaveLength(1);
+    expect(await reconcileSiteLoginSlot(config, { store, ecs } as never)).toBe("stopped");
+    expect(store.markStopped).toHaveBeenCalledWith(scope, clientToken);
+  });
+
+  it("blocks deletion on an unbound pending slot even when new launches are disabled", async () => {
+    const clientToken = createHash("sha256")
+      .update(`site-login:${scope.candidateId}:${scope.handoffId}`).digest("hex");
+    const store = { readSlot: vi.fn(async () => ({ ...scope, clientToken })),
+      read: vi.fn(async () => ({ ...scope, state: "reserved", clientToken,
+        createdAtEpoch: now, expiresAtEpoch: now + 600 })),
+      markStopped: vi.fn(async () => {}) };
+    const ecs = { send: vi.fn(async (command: unknown) => {
+      if (command instanceof ListTasksCommand) return { taskArns: [] };
+      throw new Error("unexpected command");
+    }) };
+    expect(await stopCandidateSiteLoginTasks(scope.candidateId,
+      { ...config, enabled: false }, { store, ecs } as never)).toBe("pending");
+    expect(store.markStopped).not.toHaveBeenCalled();
+    expect(await stopCandidateSiteLoginTasks("00000000-0000-4000-8000-000000000009",
+      { ...config, enabled: false }, { store, ecs } as never)).toBe("stopped");
   });
 });

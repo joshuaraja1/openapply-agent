@@ -19,7 +19,7 @@ assumed-role ARN and VPC endpoint ID to the registration handler. The handler
 derives the task ARN from that identity, describes the running task, checks the
 exact cluster, task definition, task role,
 purpose/candidate/handoff/site tags, and reads
-the strongly consistent admitted launch row. It then binds only the public key
+the strongly consistent admitted `started` launch row. It then binds only the public key
 and nonce to the exact pending intent. The private key stays in task memory and
 can sign a capture only for that job seeker, handoff, site, task, time, and
 browser-state digest. The account API never accepts browser state.
@@ -37,9 +37,14 @@ Before enabling this path:
    authenticated request context.
 3. Add a private, authenticated live browser handoff and user click for Save.
    Never log private registration or capture events.
-4. Reconcile an ambiguous ECS RunTask response and confirm exact ECS STOPPED
-   before releasing the one-slot reservation. A failed late-start fence must
-   stop the task and retain a retryable cleanup pointer.
+4. Schedule `reconcileSiteLoginSlot` and wire
+   `stopCandidateSiteLoginTasks` into deletion. The library discovers a task
+   after an ambiguous RunTask response using the deterministic start marker,
+   verifies its exact definition and tags, requests stop, and releases the slot
+   only after ECS reports `STOPPED`. If no task is found, it retains the slot
+   because an uncertain launch may still appear. The scheduled retry and
+   operator alert are not wired yet. A failed late-start fence must stop the
+   task and retain a retryable cleanup pointer.
 5. Drill task startup, MFA handoff, expired intent, deletion during sign-in,
    aborted upload, repeated request, and candidate isolation in staging.
 
