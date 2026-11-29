@@ -11,9 +11,13 @@ job-seeker-reviewed record, and puts it in a create-only encrypted
 deletion marker, exact run/job and consent version, and the trusted prompt's
 candidate/run/job, form and question fingerprints, state, and expiry. It writes
 only the artifact pointer, digest, and scope to the ledger. A losing concurrent
-create purges its own artifact. An identical active row is an idempotent retry;
-a different or revoked row is a conflict. The response path never logs or
-returns the answer.
+create purges its own artifact. It reports an identical active retry only when
+DynamoDB says the four authorization checks passed and the final create-only
+Put alone collided. Revoked consent, a changed run, an expired prompt, or a
+deletion fails closed even if an old matching row exists. A different or revoked
+row is a conflict. The expiry check uses a fresh trusted clock after S3/KMS
+encryption, so a prompt that expires during object creation cannot commit. The
+response path never logs or returns the answer.
 
 Revoke tombstones the run/prompt row and purges all encrypted artifact versions.
 If purge fails, a retry reattempts it. The candidate deletion pipeline also

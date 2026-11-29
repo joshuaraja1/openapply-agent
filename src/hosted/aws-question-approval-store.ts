@@ -27,6 +27,18 @@ function conditional(error: unknown): boolean {
     && value.CancellationReasons?.some(reason => reason.Code === "ConditionalCheckFailed") === true;
 }
 
+/** DynamoDB cancellation reasons follow TransactItems order. An identical
+ * retry is safe to report only when the approval Put was the sole failed
+ * condition; a revoked consent, changed run, expired prompt, or deletion must
+ * fail closed even if an older identical approval row still exists. */
+function approvalPutCollisionOnly(error: unknown): boolean {
+  const value = error as { name?: string; CancellationReasons?: { Code?: string }[] } | null;
+  const reasons = value?.CancellationReasons;
+  return value?.name === "TransactionCanceledException" && reasons?.length === 5
+    && reasons.slice(0, 4).every(reason => reason.Code === "None")
+    && reasons[4]?.Code === "ConditionalCheckFailed";
+}
+
 function keys(candidateId: string, runId: string, promptId: string) {
   const pk = `CANDIDATE#${uuid.parse(candidateId)}`;
   return { pk, sk: `QUESTION_APPROVAL#${uuid.parse(runId)}#${uuid.parse(promptId)}` };
@@ -38,7 +50,8 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
   "createApproval" | "revokeApproval"> {
   constructor(private readonly db: Pick<DynamoDBDocumentClient, "send">,
     private readonly table: string,
-    private readonly vault: Pick<CandidateVault, "put" | "deleteArtifact">) {
+    private readonly vault: Pick<CandidateVault, "put" | "deleteArtifact">,
+    private readonly nowEpoch: () => number = () => Math.floor(Date.now() / 1000)) {
     if (!table) throw new Error("Question approval table required");
   }
 
@@ -56,6 +69,14 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
     try {
       await this.vault.put(record.candidateId, artifactId, answer);
       try {
+        // Capture time here, after potentially slow S3/KMS writes. A prompt
+        // that expires during encryption cannot pass this transaction.
+        const transactionEpoch = this.nowEpoch();
+        if (!Number.isSafeInteger(transactionEpoch)
+          || transactionEpoch < record.createdAtEpoch) {
+          await this.vault.deleteArtifact(record.candidateId, artifactId);
+          throw new Error("Question approval clock unavailable");
+        }
         await this.db.send(new TransactWriteCommand({ TransactItems: [
           { ConditionCheck: { TableName: this.table,
             Key: { pk: key.pk, sk: "DELETED" },
@@ -83,7 +104,7 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
               ":job": record.jobKey, ":form": record.formFingerprint,
               ":question": record.questionFingerprint,
               ":version": record.consentVersion, ":human": "needs_human",
-              ":now": record.createdAtEpoch } } },
+              ":now": transactionEpoch } } },
           { Put: { TableName: this.table,
             Item: { ...key, ...record, state: "active", answerArtifactId: artifactId },
             ConditionExpression: "attribute_not_exists(pk)" } },
@@ -94,6 +115,9 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
         // A failed condition means this transaction did not commit. Remove its
         // private object; an identical winner owns a different artifact ID.
         await this.vault.deleteArtifact(record.candidateId, artifactId);
+        if (!approvalPutCollisionOnly(error)) {
+          throw new Error("Question approval unavailable");
+        }
         const existing = await this.db.send(new GetCommand({ TableName: this.table,
           Key: key, ConsistentRead: true }));
         const parsed = rowSchema.safeParse(existing.Item);

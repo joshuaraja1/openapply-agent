@@ -19,18 +19,21 @@ const record: StoredQuestionApproval = { candidateId, runId, promptId,
 const pk = `CANDIDATE#${candidateId}`;
 const sk = `QUESTION_APPROVAL#${runId}#${promptId}`;
 
-function fixture(send: (command: GetCommand | TransactWriteCommand | UpdateCommand) => Promise<unknown>) {
+function fixture(send: (command: GetCommand | TransactWriteCommand | UpdateCommand) => Promise<unknown>,
+  nowEpoch: () => number = () => record.createdAtEpoch + 1) {
   const put = vi.fn(async (_candidateId: string, _artifactId: string, _bytes: Uint8Array) => {});
   const deleteArtifact = vi.fn(async (_candidateId: string, _artifactId: string) => {});
   const store = new DynamoQuestionApprovalStore({ send } as unknown as
     Pick<DynamoDBDocumentClient, "send">, "ledger", { put, deleteArtifact } as unknown as
-    Pick<CandidateVault, "put" | "deleteArtifact">);
+    Pick<CandidateVault, "put" | "deleteArtifact">, nowEpoch);
   return { store, put, deleteArtifact };
 }
 
-function conditionalFailure(): Error {
+function conditionalFailure(at = 4): Error {
   return Object.assign(new Error("condition"), { name: "TransactionCanceledException",
-    CancellationReasons: [{ Code: "ConditionalCheckFailed" }] });
+    CancellationReasons: Array.from({ length: 5 }, (_, index) => ({
+      Code: index === at ? "ConditionalCheckFailed" : "None",
+    })) });
 }
 
 describe("Dynamo question approval store", () => {
@@ -93,6 +96,35 @@ describe("Dynamo question approval store", () => {
       return {};
     });
     expect(await rejected.store.createApproval(record, answer)).toBe("conflict");
+  });
+
+  it.each([
+    ["deleted job seeker", 0], ["changed run", 1], ["revoked consent", 2],
+    ["expired or changed prompt", 3],
+  ] as const)("fails closed for %s even when an identical old approval exists", async (_name, failedAt) => {
+    const { store, deleteArtifact } = fixture(async command => {
+      if (command instanceof TransactWriteCommand) throw conditionalFailure(failedAt);
+      if (command instanceof GetCommand) return { Item: { pk, sk, ...record,
+        state: "active", answerArtifactId: promptId } };
+      return {};
+    });
+    await expect(store.createApproval(record, answer)).rejects.toThrow("Question approval unavailable");
+    expect(deleteArtifact).toHaveBeenCalledOnce();
+  });
+
+  it("uses a fresh transaction clock after a slow encrypted write and rejects an expired prompt", async () => {
+    let now = record.createdAtEpoch;
+    const { store, put, deleteArtifact } = fixture(async command => {
+      if (command instanceof TransactWriteCommand) {
+        const promptCheck = command.input.TransactItems?.[3]?.ConditionCheck;
+        expect(promptCheck?.ExpressionAttributeValues?.[":now"]).toBe(record.createdAtEpoch + 3600);
+        throw conditionalFailure(3);
+      }
+      return {};
+    }, () => now);
+    put.mockImplementation(async () => { now = record.createdAtEpoch + 3600; });
+    await expect(store.createApproval(record, answer)).rejects.toThrow("Question approval unavailable");
+    expect(deleteArtifact).toHaveBeenCalledOnce();
   });
 
   it("tombstones and purges the encrypted answer, including on revoke retry", async () => {
