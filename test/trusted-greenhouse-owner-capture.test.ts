@@ -1,8 +1,12 @@
 import { generateKeyPairSync } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { chromium } from "playwright";
 import { describe, expect, it } from "vitest";
 import { captureTrustedGreenhouseOwner }
   from "../src/browser/trusted-greenhouse-owner-capture.js";
+import { launchBrowser } from "../src/browser/runtime.js";
 import { verifySignedProviderCapture }
   from "../src/cloud/provider-material-attestation.js";
 
@@ -34,15 +38,19 @@ const form = (extra = "") => `<!doctype html><html><body>
   </form></body></html>`;
 
 async function fixture(html = form(), outer = `<iframe src="${embedUrl}"></iframe>`) {
-  const browser = await chromium.launch({ headless: true });
-  const context = await browser.newContext({ serviceWorkers: "block" });
+  const root = await mkdtemp(join(tmpdir(), "greenhouse-owner-test-"));
+  const browser = await launchBrowser({ profileDirectory: join(root, "profile"),
+    headless: true, serviceWorkers: "block" });
+  const context = browser.context;
   const page = await context.newPage();
   const fetchRequest = async (route: import("playwright").Route) => {
     const request = route.request();
     return { status: 200, url: request.url(), headers: { "content-type": "text/html" },
       body: Buffer.from(request.url() === postingUrl ? outer : html) };
   };
-  return { browser, context, page, fetchRequest, close: () => browser.close() };
+  return { browser, context, page, fetchRequest, close: async () => {
+    await browser.close(); await rm(root, { recursive: true, force: true });
+  } };
 }
 
 describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
@@ -138,5 +146,16 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
             body: Buffer.alloc(0) }) })).rejects.toThrow();
         expect(f.page.isClosed()).toBe(true);
       } finally { await f.close(); }
+    }, 30_000);
+
+    it("rejects an unmarked context even when its options say service workers are blocked", async () => {
+      const browser = await chromium.launch({ headless: true });
+      try {
+        const context = await browser.newContext({ serviceWorkers: "block" });
+        const page = await context.newPage();
+        await expect(captureTrustedGreenhouseOwner({ ...owner, page }))
+          .rejects.toThrow("block service workers at launch");
+        expect(page.url()).toBe("about:blank");
+      } finally { await browser.close(); }
     }, 30_000);
   });

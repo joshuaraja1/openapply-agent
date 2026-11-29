@@ -2,6 +2,7 @@ import { createPrivateKey, sign, type KeyObject } from "node:crypto";
 import type { Frame, Page, Route } from "playwright";
 import { z } from "zod";
 import { officialSourceForLead } from "./verify-official.js";
+import { assertServiceWorkersBlocked } from "./runtime.js";
 import { snapshotGreenhouseQuestions } from "./greenhouse-question-snapshot.js";
 import { isExactGreenhouseEmbed } from "./greenhouse-frame.js";
 import { officialJobKey } from "../cloud/durable-journal.js";
@@ -82,6 +83,10 @@ async function captureLoadedTrustedGreenhouseOwner(input: {
   pdfFilename?: string; nowEpoch?: number;
 }): Promise<SignedProviderCapture> {
   const { page, run } = input;
+  assertServiceWorkersBlocked(page.context());
+  if (page.context().serviceWorkers().length || page.context().backgroundPages().length) {
+    throw new Error("Fresh service-worker-free Greenhouse owner context required");
+  }
   const now = input.nowEpoch ?? Math.floor(Date.now() / 1000);
   const official = officialSourceForLead(input.postingUrl);
   if (run.job.provider !== "greenhouse" || !official
@@ -155,6 +160,10 @@ export async function captureTrustedGreenhouseOwner(input: {
   fetchRequest?: (route: Route) => Promise<OwnerFetchedResponse>;
 }): Promise<SignedProviderCapture> {
   const { page, run } = input;
+  assertServiceWorkersBlocked(page.context());
+  if (page.context().serviceWorkers().length || page.context().backgroundPages().length) {
+    throw new Error("Fresh service-worker-free Greenhouse owner context required");
+  }
   const official = officialSourceForLead(input.postingUrl);
   if (run.job.provider !== "greenhouse" || !official
     || official.source.provider !== "greenhouse"
