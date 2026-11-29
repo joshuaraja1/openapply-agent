@@ -32,7 +32,7 @@ Parameters:
     Default: 'false'
   OwnerReadLauncherArn:
     Type: String
-    Default: ''
+    Default: arn:aws:lambda:us-east-1:000000000000:function:disabled-owner-read-launcher
   EnableQuestionApproval:
     Type: String
     AllowedValues: ['true', 'false']
@@ -117,7 +117,7 @@ Rules:
         AssertDescription: Owner stop requires candidate deletion.
       - Assert: !Equals [!Ref EnableDeletionEcsStop, 'true']
         AssertDescription: Owner stop requires browser task stop.
-      - Assert: !Not [!Equals [!Ref OwnerReadLauncherArn, '']]
+      - Assert: !Not [!Equals [!Ref OwnerReadLauncherArn, 'arn:aws:lambda:us-east-1:000000000000:function:disabled-owner-read-launcher']]
         AssertDescription: Exact owner read launcher ARN is required.
   QuestionApprovalConfiguration:
     RuleCondition: !Equals [!Ref EnableQuestionApproval, 'true']
