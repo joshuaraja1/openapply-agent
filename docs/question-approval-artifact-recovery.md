@@ -17,11 +17,12 @@ The attempt stays in `reconciling` so later sweeps can remove an object that
 arrives late after an ambiguous S3 write. No other candidate artifact prefix
 is enumerated or deleted.
 
-The caller must be a trusted scheduler that enumerates attempt rows for the
-same job seeker and repeats reconciliation until the original writer and
-object-store request are quiescent. That scheduler, its IAM policy, and an AWS
-crash/redelivery drill are **not implemented here**. Attempts are deliberately
-permanent until a separately reviewed retention policy proves it can safely
-stop repeated sweeps. A retry of the same prompt while an attempt row remains
-fails closed; the job seeker must receive a newly captured prompt identity.
-No live submission or approval route is enabled by this change.
+The optional trusted scheduler and IAM policy are described in
+`approval-artifact-recovery-staging.md`. They remain disabled and require a
+sparse ledger index migration and an AWS crash/redelivery drill before use.
+The scheduler repeats a successful orphan purge three times over the next
+31 hours, then removes the row from the due index; the attempt tombstone
+remains. This interval exceeds the original writer's 15-minute deadline but
+still needs live staging validation. A retry of the same prompt while an
+attempt row remains fails closed; the job seeker must receive a newly
+captured prompt identity. No live submission or approval route is enabled.
