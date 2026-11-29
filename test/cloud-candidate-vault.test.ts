@@ -5,7 +5,8 @@ import {
 } from "@aws-sdk/client-s3";
 import { describe, expect, it, vi } from "vitest";
 import {
-  artifactObjectKey, handoffObjectKey, receiptObjectKey, CandidateVault, type ArtifactStorePort, type DataKeyPort,
+  approvedFormObjectKey, artifactObjectKey, handoffObjectKey, receiptObjectKey,
+  CandidateVault, type ArtifactStorePort, type DataKeyPort,
 } from "../src/cloud/candidate-vault.js";
 import { S3ArtifactStore } from "../src/cloud/aws-artifact-store.js";
 
@@ -57,6 +58,24 @@ class FakeObjects implements ArtifactStorePort {
 }
 
 describe("cloud candidate vault", () => {
+  it("isolates approved form secrets in a create-only encrypted run object", async () => {
+    const objects = new FakeObjects();
+    const vault = new CandidateVault(new FakeKeys(), objects);
+    const bytes = Buffer.from('{"cookie":"private-token","answer":"Taylor"}');
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    await vault.putApprovedForm(alice, bob, profile, bytes);
+    const key = approvedFormObjectKey(alice, bob, profile);
+    expect(Buffer.from(await objects.get(key)).toString()).not.toContain("private-token");
+    const restored = await vault.readApprovedFormVerified(alice, bob, profile, digest);
+    expect(restored).toEqual(bytes);
+    restored.fill(0);
+    await expect(vault.readApprovedFormVerified(alice, bob, profile, "0".repeat(64)))
+      .rejects.toThrow("Approved form digest mismatch");
+    await expect(vault.putApprovedForm(alice, bob, profile, bytes)).rejects.toThrow();
+    await expect(vault.readApprovedFormVerified(alice, resume, profile, digest)).rejects.toThrow();
+    await vault.deleteCandidate(alice);
+    expect(objects.versions.has(key)).toBe(false);
+  });
   it("stores worker receipts outside immutable reviewed input objects", async () => {
     const objects = new FakeObjects();
     const vault = new CandidateVault(new FakeKeys(), objects);
