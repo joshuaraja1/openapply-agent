@@ -24,9 +24,11 @@ The intended sequence is:
 The browser can supply form data and session cookies. The capture contract now
 requires an exact approved-form manifest comparison before the permanent send
 claim. It rejects changed or extra answers, changed uploaded bytes and
-unreviewed cookies, but no trusted manifest loader/writer or transactional
-manifest fence exists. A production sender must reserialize validated fields
-to avoid multipart parser differences. See
+unreviewed cookies. It rebuilds the outgoing URL-encoded or multipart body
+from the approved semantic fields and verified file bytes, with a new multipart
+boundary and only controlled headers. The browser's raw multipart bytes and
+unrecognized part headers are never forwarded. A trusted manifest loader/writer
+and transactional manifest fence are still required. See
 `docs/approved-employer-form-boundary.md`. The provider response parser also
 remains unimplemented.
 

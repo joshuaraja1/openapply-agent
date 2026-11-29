@@ -126,6 +126,53 @@ describe("trusted employer POST capture contract", () => {
     expect(contentType).toBe("application/x-www-form-urlencoded");
   });
 
+  it("canonicalizes URL encoding instead of forwarding browser-owned bytes", async () => {
+    const f = fixture();
+    let sent: Uint8Array | undefined;
+    f.ports.sendOnce = vi.fn(async (_destination, body) => {
+      sent = Uint8Array.from(body);
+      return { status: 200, url, body: new TextEncoder().encode("Application received for 123456") };
+    });
+    expect(await captureTrustedGreenhousePost({ ...request(),
+      body: new TextEncoder().encode("first_name=%54aylor") }, f.ports)).toBe("captured");
+    expect(new TextDecoder().decode(sent)).toBe("first_name=Taylor");
+  });
+
+  it("rebuilds approved multipart fields and file bytes without browser headers", async () => {
+    const f = fixture();
+    const file = Buffer.from("%PDF-1.0\nreviewed resume\n", "utf8");
+    const boundary = "browser-boundary";
+    const body = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="first_name"\r\nX-Untrusted: injected\r\n\r\nTaylor\r\n--${boundary}\r\nContent-Disposition: form-data; name="resume"; filename="resume.pdf"\r\nContent-Type: application/pdf\r\nX-Untrusted: injected\r\n\r\n${file.toString("utf8")}\r\n--${boundary}--\r\n`);
+    f.ports.loadApprovedFormManifest = vi.fn(async () => ({ ...manifest,
+      files: [{ name: "resume", filename: "resume.pdf", contentType: "application/pdf",
+        sha256: createHash("sha256").update(file).digest("hex") }] }));
+    let sent: Buffer | undefined;
+    let sentType: string | undefined;
+    f.ports.sendOnce = vi.fn(async (_destination, bytes, contentType) => {
+      sent = Buffer.from(bytes);
+      sentType = contentType;
+      return { status: 200, url, body: new TextEncoder().encode("Application received for 123456") };
+    });
+    expect(await captureTrustedGreenhousePost({ ...request(), body,
+      contentType: `multipart/form-data; boundary=${boundary}` }, f.ports)).toBe("captured");
+    expect(sentType).toMatch(/^multipart\/form-data; boundary=openapply-[a-f0-9]{48}$/);
+    expect(sent?.includes(Buffer.from("X-Untrusted"))).toBe(false);
+    expect(sent?.includes(Buffer.from(boundary))).toBe(false);
+    expect(sent?.includes(file)).toBe(true);
+    const sentForm = await new Request("https://localhost.invalid/", { method: "POST",
+      headers: { "content-type": sentType! }, body: Uint8Array.from(sent!).buffer }).formData();
+    expect(sentForm.get("first_name")).toBe("Taylor");
+    const sentFile = sentForm.get("resume");
+    expect(sentFile).not.toBeNull();
+    expect(typeof sentFile).not.toBe("string");
+    if (sentFile && typeof sentFile !== "string") {
+      expect(sentFile.name).toBe("resume.pdf");
+      expect(Buffer.from(await sentFile.arrayBuffer())).toEqual(file);
+    }
+    const transmitted = vi.mocked(f.ports.sendOnce).mock.calls[0]![1];
+    expect(Buffer.from(transmitted)).toEqual(Buffer.alloc(transmitted.byteLength));
+  });
+
   it("rejects oversized form bytes and header injection before loading a run", async () => {
     const f = fixture();
     await expect(captureTrustedGreenhousePost({ ...request(),
