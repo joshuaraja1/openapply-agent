@@ -86,6 +86,21 @@ strongly consistent read decides whether to retain the object and intent for
 reconciliation; it must not purge an object that an active row may reference.
 The handoff UUID alone grants nothing.
 
+The save contract now also requires a fresh Ed25519 capture proof. The account
+service binds one public key and random nonce to the exact ECS task ARN in the
+short-lived intent before consent; the isolated owner task signs the job seeker,
+handoff, site host, task ARN, capture time, nonce, and browser-state digest.
+The save service verifies that proof before any vault upload. A matching ARN
+string alone is insufficient. A future launcher must generate a different key
+per handoff, provision its private half only to that task, verify the ECS task
+identity before binding, and destroy the private half when the task stops.
+The verifier caps the parsed capture state before hashing and the vault has
+its own plaintext bound. The private capture transport must also cap raw
+request bytes before JSON parsing or cloning, so an oversized body cannot
+consume unbounded memory upstream of the verifier.
+Until that launcher and private capture transport exist, this remains a
+disabled contract and not an operational site-login feature.
+
 This code is not yet deployed or wired into the account Lambda. The live
 `/site-connect/<id>` page and private browser capture/owner-task proof do not
 exist, nor does a concrete ECS stop-and-wait adapter for disconnect. Pending

@@ -3,12 +3,10 @@ import type { CandidateVault } from "../cloud/candidate-vault.js";
 import type { DynamoHostedSiteSessionRegistry } from "../cloud/aws-hosted-site-session-registry.js";
 import type { DynamoSiteConnectIntents } from "../cloud/aws-site-connect-intent.js";
 import { canonicalSiteHost, encodeHostedSiteSession } from "../cloud/hosted-site-session.js";
+import { verifySiteCaptureProof, type SiteCaptureProof }
+  from "../cloud/site-capture-attestation.js";
 
-export interface TrustedSiteBrowserCapture {
-  taskArn: string;
-  capturedAt: string;
-  browserState: { cookies: unknown[]; origins: unknown[] };
-}
+export type TrustedSiteBrowserCapture = SiteCaptureProof;
 
 /** Trusted account/owner service only. No public request supplies browser
  * state, a task ARN, or an artifact ID. The capture port must authenticate the
@@ -29,22 +27,36 @@ export async function saveHostedSiteSession(candidateId: string, handoffId: stri
   const nowEpoch = Math.floor(now.getTime() / 1000);
   await ports.assertCandidateActive(candidateId);
   const intent = await ports.intents.requireConsented(candidateId, handoffId, siteHost, nowEpoch);
-  if (!intent.ownerTaskArn) throw new Error("Site capture task is unavailable");
+  if (!intent.ownerTaskArn || !intent.capturePublicKey || !intent.captureNonce) {
+    throw new Error("Site capture task is unavailable");
+  }
   const prior = await ports.registry.read(candidateId, siteHost);
   if (prior && (prior.state !== "revoked" || !prior.purgeComplete)) {
     throw new Error("Site session is already active or being purged");
   }
   const captured = await ports.capture(candidateId, handoffId, siteHost, intent.ownerTaskArn);
-  if (captured.taskArn !== intent.ownerTaskArn) throw new Error("Site capture task changed");
+  // Capture callbacks may retain and mutate their return value while the save
+  // waits on account/intent checks. Verify and encrypt the same private copy.
+  const browserState = structuredClone(captured.browserState);
+  const capturedAt = captured.capturedAt;
+  verifySiteCaptureProof({ taskArn: captured.taskArn, capturedAt,
+    signature: captured.signature, browserState }, { candidateId, handoffId, siteHost,
+    taskArn: intent.ownerTaskArn, publicKey: intent.capturePublicKey,
+    nonce: intent.captureNonce }, clock());
   await ports.assertCandidateActive(candidateId);
-  await ports.intents.requireConsented(candidateId, handoffId, siteHost,
-    Math.floor(clock().getTime() / 1000));
+  const stillConsented = await ports.intents.requireConsented(candidateId, handoffId,
+    siteHost, Math.floor(clock().getTime() / 1000));
+  if (stillConsented.ownerTaskArn !== intent.ownerTaskArn
+    || stillConsented.capturePublicKey !== intent.capturePublicKey
+    || stillConsented.captureNonce !== intent.captureNonce) {
+    throw new Error("Site capture binding changed");
+  }
   const artifactId = randomUUID();
-  const capturedEpoch = Date.parse(captured.capturedAt);
+  const capturedEpoch = Date.parse(capturedAt);
   const expiresAt = new Date(capturedEpoch + 30 * 86400 * 1000).toISOString();
   const plaintext = encodeHostedSiteSession({ version: 1, candidateId, artifactId,
-    siteHost, capturedAt: captured.capturedAt, expiresAt,
-    browserState: captured.browserState }, { candidateId, artifactId, siteHost }, clock());
+    siteHost, capturedAt, expiresAt,
+    browserState }, { candidateId, artifactId, siteHost }, clock());
   try {
     await ports.intents.reserveSave(candidateId, handoffId, siteHost, artifactId, nowEpoch);
   } catch (error) { plaintext.fill(0); throw error; }
@@ -54,7 +66,8 @@ export async function saveHostedSiteSession(candidateId: string, handoffId: stri
     await ports.vault.putSiteSession(candidateId, artifactId, plaintext);
     await ports.assertCandidateActive(candidateId);
     await ports.intents.requireSaving(candidateId, handoffId, siteHost,
-      artifactId, intent.ownerTaskArn, Math.floor(clock().getTime() / 1000));
+      artifactId, intent.ownerTaskArn, intent.capturePublicKey,
+      intent.captureNonce, Math.floor(clock().getTime() / 1000));
     const activationEpoch = Math.floor(clock().getTime() / 1000);
     try {
       if (!prior) await ports.registry.activateFirst(candidateId, siteHost, artifactId,

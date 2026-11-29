@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { generateKeyPairSync } from "node:crypto";
 import { GetCommand, PutCommand, UpdateCommand,
   type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { DynamoSiteConnectIntents } from "../src/cloud/aws-site-connect-intent.js";
@@ -7,6 +8,9 @@ const candidate = "00000000-0000-4000-8000-000000000001";
 const other = "00000000-0000-4000-8000-000000000009";
 const handoff = "00000000-0000-4000-8000-000000000002";
 const now = 1_800_000_000;
+const capturePublicKey = generateKeyPairSync("ed25519").publicKey
+  .export({ format: "der", type: "spki" }).toString("base64url");
+const captureNonce = "a".repeat(64);
 
 describe("site connection intent", () => {
   it("creates a short-lived tenant-bound intent without credentials", async () => {
@@ -45,19 +49,22 @@ describe("site connection intent", () => {
     const intents = new DynamoSiteConnectIntents({ send } as unknown as DynamoDBDocumentClient,
       "openapply-staging-site-sessions");
     const ownerTaskArn = "arn:aws:ecs:us-east-1:123456789012:task/reviewed/abc123";
-    await intents.bindOwnerTask(candidate, handoff, ownerTaskArn, now);
+    await intents.bindOwnerTask(candidate, handoff, ownerTaskArn,
+      capturePublicKey, captureNonce, now);
     const command = send.mock.calls[0]?.[0] as unknown as UpdateCommand;
     expect(command.input.ConditionExpression).toContain("attribute_not_exists(ownerTaskArn)");
     expect(command.input.ConditionExpression).toContain("#state=:pending");
     expect(command.input.ConditionExpression).toContain("expiresAtEpoch>:now");
     expect(command.input.ExpressionAttributeValues).toMatchObject({ ":candidate": candidate,
-      ":handoff": handoff, ":task": ownerTaskArn });
+      ":handoff": handoff, ":task": ownerTaskArn,
+      ":key": capturePublicKey, ":nonce": captureNonce });
   });
 
   it("strongly reads only its candidate and refuses a foreign or expired intent", async () => {
     const row = { pk: `CANDIDATE#${candidate}`, sk: `CONNECT#${handoff}`, candidateId: candidate,
       handoffId: handoff, siteHost: "jobs.example.com", state: "consented",
       ownerTaskArn: "arn:aws:ecs:us-east-1:123456789012:task/reviewed/abc123",
+      capturePublicKey, captureNonce,
       createdAtEpoch: now - 30, consentedAtEpoch: now - 10,
       expiresAtEpoch: now + 570, ttlEpoch: now + 86400 };
     const send = vi.fn(async (command: unknown) => command instanceof GetCommand ? { Item: row } : {});
