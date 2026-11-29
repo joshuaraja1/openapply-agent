@@ -19,13 +19,21 @@ export interface PinnedReadTransport {
     signal: AbortSignal): Promise<TrustedReadResponse>;
 }
 
-function exactPosting(raw: string): URL {
+function exactReadDestination(raw: string): URL {
   const destination = new URL(raw);
+  const posting = ["boards.greenhouse.io", "job-boards.greenhouse.io"]
+    .includes(destination.hostname) && !destination.search
+    && /^\/[A-Za-z0-9_-]{1,80}\/jobs\/\d{1,20}$/.test(destination.pathname);
+  const embedBoard = destination.searchParams.get("for");
+  const embedToken = destination.searchParams.get("token");
+  const embed = destination.hostname === "job-boards.greenhouse.io"
+    && destination.pathname === "/embed/job_app"
+    && embedBoard !== null && /^[A-Za-z0-9_-]{1,80}$/.test(embedBoard)
+    && embedToken !== null && /^\d{1,20}$/.test(embedToken)
+    && destination.search === `?for=${encodeURIComponent(embedBoard)}&token=${embedToken}`;
   if (destination.protocol !== "https:"
-    || !["boards.greenhouse.io", "job-boards.greenhouse.io"].includes(destination.hostname)
     || destination.username || destination.password || destination.port
-    || destination.search || destination.hash
-    || !/^\/[A-Za-z0-9_-]{1,80}\/jobs\/\d{1,20}$/.test(destination.pathname)) {
+    || destination.hash || (!posting && !embed)) {
     throw new Error("Trusted Greenhouse read destination is unavailable");
   }
   return destination;
@@ -73,7 +81,7 @@ const defaultTransport: PinnedReadTransport = { resolve4, getPinned };
  * Redirects are returned to the caller for rejection, never followed. */
 export async function fetchPinnedGreenhousePostingOnce(rawUrl: string, init: RequestInit,
   transport: PinnedReadTransport = defaultTransport): Promise<TrustedReadResponse> {
-  const destination = exactPosting(rawUrl);
+  const destination = exactReadDestination(rawUrl);
   if ((init.method !== "GET" && init.method !== "HEAD") || init.redirect !== "manual"
     || init.body !== undefined && init.body !== null
     || init.credentials && init.credentials !== "omit"

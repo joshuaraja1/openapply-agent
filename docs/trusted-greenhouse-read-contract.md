@@ -10,7 +10,8 @@ task. The separately reviewed POST stack is also disabled.
 `src/cloud/signed-private-greenhouse-read-client.ts` is a narrow AWS SigV4
 client for a **dedicated reviewed owner task**. It accepts only the
 CloudFormation private base URL, endpoint ID, region, candidate ID, run ID,
-lease token, and GET/HEAD. It signs with that task's AWS credentials, accepts
+lease token, a `posting` or `embed` selector, and GET/HEAD. It signs with
+that task's AWS credentials, accepts
 only exact 200 HTML from the same URL, and caps the returned UTF-8 body at
 512 KiB. It is not called by the current preview task or the disabled
 `greenhouse` task mode. The disabled
@@ -22,7 +23,9 @@ browser task the owner signing key or owner ledger permissions to use this
 client.
 
 The reviewed owner may request `GET` or `HEAD` for the official job posting
-by exact run and current lease. It may not provide a destination URL, headers,
+or its classic form embed by exact run and current lease. The embed URL is
+derived from the reviewed posting's board and requisition, never from iframe
+markup or caller input. It may not provide a destination URL, headers,
 cookies, body, or response parser. The new adapter reads the caller's
 AWS_IAM-authenticated assumed-role ARN and VPC endpoint ID from API Gateway's
 request context, extracts the ECS task session ID, and matches it to the
@@ -40,7 +43,9 @@ one-run operator permit, unchanged official Greenhouse lead and posting URL,
 absence of a submit intent, current paid entitlement, and the subject's
 stable entitlement revision. It reads only the canonical
 `https://boards.greenhouse.io/<board>/jobs/<post-id>` (or equivalent
-`job-boards.greenhouse.io`) URL from the trusted lead. The transport uses one
+`job-boards.greenhouse.io`) URL from the trusted lead, or the derived
+`https://job-boards.greenhouse.io/embed/job_app?for=<board>&token=<post-id>`.
+The transport uses one
 15-second `GET` or `HEAD`, resolves only public IPv4 answers, pins the chosen
 address while verifying the Greenhouse TLS hostname, and never follows a
 redirect. It sends no cookies and only HTML Accept and identity-encoding
@@ -70,14 +75,16 @@ the read-only preflight must be run and retained as deployment evidence. Keep
 `EnableTrustedRead=false` until the role, endpoint, network, task definition,
 and source artifact are ready together. Test
 wrong task, role, endpoint, method, expired lease, consent revocation, paid
-revocation, and a consented read-only Greenhouse posting. A trusted launcher
+revocation, and a consented read-only Greenhouse posting and embed. A trusted launcher
 still needs to write and reconcile `OWNER_TASK#<run>` conditionally, stop it
 on deletion or revocation, pass the exact API and lease configuration, and
 prove the separate task role and private endpoint in staging. The owner read
-entry hashes and discards HTML; it is a connectivity probe, not form capture.
-A browser route must fulfill only the approved posting
-document from its response; form/embed assets need a separate bounded read
-contract. Browser scripts, XHR, WebSockets,
+entry hashes and discards both HTML bodies; it is a connectivity probe, not form capture.
+The existing owner capture can render only the reviewed posting and derived
+embed through this signed client; it rejects all other assets, writes,
+WebSockets, and redirects. The owner material service still lacks a deployed
+task entry and exact private-read configuration, so no live form is captured
+by this change. Browser scripts, XHR, WebSockets,
 arbitrary hosts, and employer POST remain denied. A separate claimed one-send
 transport, fact-backed manifest, exact employer response fixture, and
 independent receipt verifier are required before any real application

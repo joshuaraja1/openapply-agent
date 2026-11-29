@@ -89,8 +89,11 @@ export async function runOwnerReadTask(env: NodeJS.ProcessEnv = process.env,
     read?: typeof readPrivateGreenhousePosting } = {}): Promise<string> {
   const input = ownerReadTaskEnvironment(env);
   await verifyOwnerTaskMetadata(input, ports.metadataFetch);
-  const html = await (ports.read ?? readPrivateGreenhousePosting)(input.config, input.scope, "GET");
-  return createHash("sha256").update(html).digest("hex");
+  const read = ports.read ?? readPrivateGreenhousePosting;
+  const posting = await read(input.config, input.scope, "GET", undefined, "posting");
+  const embed = await read(input.config, input.scope, "GET", undefined, "embed");
+  return createHash("sha256").update("posting\0").update(posting)
+    .update("\0embed\0").update(embed).digest("hex");
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

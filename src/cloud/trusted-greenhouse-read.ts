@@ -181,6 +181,7 @@ export interface TrustedGreenhouseReadRequest {
   runId: string;
   leaseToken: string;
   method: "GET" | "HEAD";
+  resource?: "posting" | "embed";
 }
 export interface TrustedGreenhouseReadPorts {
   authenticateCaller(): Promise<AuthenticatedReviewedTask | null>;
@@ -189,8 +190,9 @@ export interface TrustedGreenhouseReadPorts {
   fetchOnce(url: string, init: RequestInit): Promise<TrustedReadResponse>;
 }
 
-/** The browser chooses only a run and method; the trusted lead supplies URL.
- * This function has no POST path, cookie forwarding, redirects, or receipt. */
+/** The owner task chooses only a run and one of two exact read resources. The
+ * trusted lead supplies the posting URL and its board/requisition derive the
+ * classic Greenhouse form embed. No caller-selected URL reaches the network. */
 export async function readTrustedGreenhousePosting(request: TrustedGreenhouseReadRequest,
   ports: TrustedGreenhouseReadPorts): Promise<{ status: 200; url: string;
     contentType: "text/html"; body: Uint8Array } | null> {
@@ -208,10 +210,15 @@ export async function readTrustedGreenhousePosting(request: TrustedGreenhouseRea
   if (!URL.canParse(binding.postingUrl)) return null;
   const path = new URL(binding.postingUrl).pathname.match(/^\/([A-Za-z0-9_-]+)\/jobs\/(\d{1,20})$/);
   if (!path || !exactPostingUrl(binding.postingUrl, path[1]!, path[2]!)) return null;
-  const response = await ports.fetchOnce(binding.postingUrl, { method: request.method,
+  if (request.resource !== undefined && request.resource !== "posting"
+    && request.resource !== "embed") return null;
+  const destination = request.resource === "embed"
+    ? `https://job-boards.greenhouse.io/embed/job_app?for=${encodeURIComponent(path[1]!)}&token=${path[2]}`
+    : binding.postingUrl;
+  const response = await ports.fetchOnce(destination, { method: request.method,
     redirect: "manual", headers: { accept: "text/html" },
     signal: AbortSignal.timeout(15_000) });
-  if (response.status !== 200 || response.url !== binding.postingUrl
+  if (response.status !== 200 || response.url !== destination
     || response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
       !== "text/html") {
     await response.body?.cancel().catch(() => {});
@@ -235,6 +242,6 @@ export async function readTrustedGreenhousePosting(request: TrustedGreenhouseRea
   // suppresses the response. Exact revalidation still does not authorize POST.
   const current = await ports.loadBinding(candidateId, runId, leaseToken, caller.taskArn);
   if (!current || JSON.stringify(current) !== JSON.stringify(binding)) return null;
-  return { status: 200, url: binding.postingUrl, contentType: "text/html",
+  return { status: 200, url: destination, contentType: "text/html",
     body: request.method === "HEAD" ? new Uint8Array() : Buffer.concat(chunks, total) };
 }
