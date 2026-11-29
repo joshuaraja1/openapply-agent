@@ -57,7 +57,7 @@ On 2026-11-29 the following ran in the isolated integration worktree:
 | `docker compose -f compose.demo.yaml config` | Passed syntax/configuration validation. |
 | `docker compose -f compose.demo.yaml build` and `docker compose -f compose.demo.yaml run --rm fictional-demo` | Passed after starting Docker Desktop. The network-isolated container produced two exact-job fixture receipts and one Submit request per application; output was saved under ignored `demo-output/`. |
 
-The Docker Desktop run was a one-time local container proof; no demo container remains, and Docker Desktop was stopped. A GitHub Actions workflow now runs the fictional browser suite and Compose build/run on a hosted runner for future pull requests. Its first CI run passed; the review-fix head needs its own rerun.
+The Docker Desktop run was a one-time local container proof; no demo container remains, and Docker Desktop was stopped. A GitHub Actions workflow now runs the fictional browser suite and Compose build/run on a hosted runner for future pull requests. The final integration head passed its hosted CI run and was merged to `main`.
 
 The existing non-root cloud browser image now has an opt-in `fictional-acceptance` diagnostic gated by both `OPENAPPLY_CLOUD_ACCEPTANCE_ONLY=1` and disabled real submission. A compiled Node 24 run of the same A/B fixture completed locally with one simulated Submit per application; the image-level GitHub Actions run with networking disabled passed on the previous PR head and is rerunning after review changes. A separate Fargate diagnostic task definition and one-off 0→1→0 run script are prepared, but the task has **not** been deployed or run. It has no applicant-data task role and does not enable real employers.
 
