@@ -69,6 +69,7 @@ describe("Dynamo question approval store", () => {
         expect(tx[1]?.ConditionCheck?.ConditionExpression).toContain("jobKey=:job");
         expect(tx[2]?.ConditionCheck?.ConditionExpression).toContain("#state=:granted");
         expect(tx[3]?.ConditionCheck?.ConditionExpression).toContain("handoffLeaseToken=:owner");
+        expect(tx[3]?.ConditionCheck?.ConditionExpression).toContain("handoffStatus=:status");
         expect(tx[3]?.ConditionCheck?.ConditionExpression).toContain("attribute_not_exists(reviewedRetryRunId)");
         expect(tx[4]?.ConditionCheck?.ConditionExpression).toContain("attribute_not_exists(pk)");
         expect(tx[5]?.ConditionCheck?.ConditionExpression).toContain("expiresAtEpoch>:now");

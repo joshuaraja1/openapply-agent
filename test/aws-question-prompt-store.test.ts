@@ -198,7 +198,7 @@ describe("trusted question prompt ledger", () => {
       consentVersion: 1, state: "needs_human", attestedBy: reviewer,
       snapshotSha256: base.snapshotSha256, leaseToken, leadId,
       reviewedLeadFingerprint: leadFingerprint };
-    const handoff = { state: "needs_human", candidateId, runId,
+    const handoff = { state: "needs_human", handoffStatus: "needs-human", candidateId, runId,
       handoffLeaseToken: leaseToken, handoffArtifactId: promptId,
       handoffSha256: "a".repeat(64) };
     const active = fixture({ prompt, dispatch: handoff });
@@ -216,6 +216,7 @@ describe("trusted question prompt ledger", () => {
       { prompt, dispatch: handoff, now: base.expiresAtEpoch },
       { prompt, dispatch: { ...handoff, handoffLeaseToken: promptId } },
       { prompt, dispatch: { ...handoff, state: "launched" } },
+      { prompt, dispatch: { ...handoff, handoffStatus: "changed" } },
       { prompt, dispatch: { ...handoff, reviewedRetryRunId: promptId } },
       { prompt, dispatch: handoff, intent: true },
     ]) {
