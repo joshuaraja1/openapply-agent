@@ -1,8 +1,10 @@
 import { createPrivateKey, sign, type KeyObject } from "node:crypto";
-import type { Frame, Page, Route } from "playwright";
+import { lstat, mkdtemp, rm } from "node:fs/promises";
+import { join, resolve, isAbsolute } from "node:path";
+import type { BrowserContext, Frame, Page, Route } from "playwright";
 import { z } from "zod";
 import { officialSourceForLead } from "./verify-official.js";
-import { assertServiceWorkersBlocked } from "./runtime.js";
+import { assertServiceWorkersBlocked, launchBrowser } from "./runtime.js";
 import { snapshotGreenhouseQuestions } from "./greenhouse-question-snapshot.js";
 import { isExactGreenhouseEmbed } from "./greenhouse-frame.js";
 import { officialJobKey } from "../cloud/durable-journal.js";
@@ -19,10 +21,37 @@ export interface OwnerFetchedResponse {
   status: number; url: string; headers: Record<string, string>; body: Buffer;
 }
 
-async function fetchWithoutRedirect(route: Route): Promise<OwnerFetchedResponse> {
-  const response = await route.fetch({ maxRedirects: 0, timeout: 15_000 });
-  return { status: response.status(), url: response.url(),
-    headers: response.headers(), body: await response.body() };
+/** Fetches without cookies or redirects and stops reading at one megabyte,
+ * including chunked and compressed responses after decompression. */
+export async function fetchOwnerHtmlBounded(url: string, method: "GET" | "HEAD",
+  fetcher: typeof fetch = fetch): Promise<OwnerFetchedResponse> {
+  const response = await fetcher(url, { method, redirect: "manual",
+    credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(15_000),
+    headers: { accept: "text/html" } });
+  const headers = Object.fromEntries(response.headers.entries());
+  const declared = Number(headers["content-length"]);
+  if (response.status < 200 || response.status >= 300
+    || (Number.isFinite(declared) && declared > 1_000_000)) {
+    await response.body?.cancel();
+    throw new Error("Greenhouse owner response is redirected or oversized");
+  }
+  const reader = response.body?.getReader();
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    if (reader) for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      size += part.value.byteLength;
+      if (size > 1_000_000) throw new Error("Greenhouse owner response is oversized");
+      chunks.push(Buffer.from(part.value));
+    }
+    return { status: response.status, url: response.url, headers,
+      body: Buffer.concat(chunks, size) };
+  } catch (error) {
+    await reader?.cancel().catch(() => {});
+    throw error;
+  } finally { reader?.releaseLock(); }
 }
 
 function exactEmbedUrl(raw: string, run: FactBackedRun): boolean {
@@ -149,20 +178,20 @@ async function captureLoadedTrustedGreenhouseOwner(input: {
     signatureBase64: sign(null, canonicalProviderCapture(payload), key).toString("base64") };
 }
 
-/** Creates the read boundary before the first request and closes the page
- * after capture. Only the exact posting and exact matching embed can load;
- * writes, third-party resources, redirects, and WebSockets fail closed. */
+/** Creates a unique private browser profile for this run, installs context
+ * request gates before navigation, then destroys the entire profile. */
 export async function captureTrustedGreenhouseOwner(input: {
-  page: Page; run: FactBackedRun; postingUrl: string;
+  privateRoot: string; run: FactBackedRun; postingUrl: string;
   attestedBy: string; ownerPrivateKeyPem: string;
   pdfFilename?: string; nowEpoch?: number;
-  /** Controlled fixture seam. Production must use the redirect-limited fetch. */
-  fetchRequest?: (route: Route) => Promise<OwnerFetchedResponse>;
+  /** Test-only fixture seams. Rejected outside NODE_ENV=test. */
+  testOnly?: { fetchRequest?: (route: Route) => Promise<OwnerFetchedResponse>;
+    beforeNavigate?: (context: BrowserContext) => Promise<void>;
+    onBlockedRequest?: (url: string, method: string) => void };
 }): Promise<SignedProviderCapture> {
-  const { page, run } = input;
-  assertServiceWorkersBlocked(page.context());
-  if (page.context().serviceWorkers().length || page.context().backgroundPages().length) {
-    throw new Error("Fresh service-worker-free Greenhouse owner context required");
+  const { run } = input;
+  if (input.testOnly && process.env.NODE_ENV !== "test") {
+    throw new Error("Owner fixture ports are unavailable outside tests");
   }
   const official = officialSourceForLead(input.postingUrl);
   if (run.job.provider !== "greenhouse" || !official
@@ -173,10 +202,15 @@ export async function captureTrustedGreenhouseOwner(input: {
       run.job.requisitionId)) {
     throw new Error("Exact Greenhouse owner posting is unavailable");
   }
-  if (page.url() !== "about:blank" || page.context().pages().length !== 1
-    || !await noBrowserSession(page)) {
-    throw new Error("Fresh private Greenhouse owner page required");
+  if (!isAbsolute(input.privateRoot)) throw new Error("Private owner root is required");
+  const root = resolve(input.privateRoot);
+  const rootStat = await lstat(root);
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()
+    || (process.platform !== "win32" && (rootStat.mode & 0o077) !== 0)) {
+    throw new Error("Private owner root is unsafe");
   }
+  const stage = await mkdtemp(join(root, "greenhouse-owner-"));
+  let runtime: Awaited<ReturnType<typeof launchBrowser>> | undefined;
   let blocked = 0;
   const routeRequest = async (route: Route) => {
     const request = route.request();
@@ -184,10 +218,20 @@ export async function captureTrustedGreenhouseOwner(input: {
     const allowed = raw === input.postingUrl || exactEmbedUrl(raw, run);
     if (!allowed || !["GET", "HEAD"].includes(request.method().toUpperCase())) {
       blocked++;
+      input.testOnly?.onBlockedRequest?.(raw, request.method().toUpperCase());
       await route.abort("blockedbyclient");
       return;
     }
-    const fetched = await (input.fetchRequest ?? fetchWithoutRedirect)(route);
+    let fetched: OwnerFetchedResponse;
+    try {
+      fetched = input.testOnly?.fetchRequest
+        ? await input.testOnly.fetchRequest(route)
+        : await fetchOwnerHtmlBounded(raw, request.method().toUpperCase() as "GET" | "HEAD");
+    } catch {
+      blocked++;
+      await route.abort("blockedbyclient");
+      return;
+    }
     if (fetched.url !== raw || fetched.status < 200 || fetched.status >= 300
       || fetched.body.byteLength > 1_000_000
       || !/^text\/html(?:;|$)/i.test(fetched.headers["content-type"] ?? "")) {
@@ -201,20 +245,42 @@ export async function captureTrustedGreenhouseOwner(input: {
     delete headers["transfer-encoding"];
     await route.fulfill({ status: fetched.status, headers, body: fetched.body });
   };
-  await page.route("**/*", routeRequest);
-  await page.routeWebSocket("**/*", socket => {
-    blocked++;
-    socket.close({ code: 1008, reason: "Owner capture network gate" });
-  });
   try {
+    runtime = await launchBrowser({ profileDirectory: join(stage, "profile"),
+      headless: true, serviceWorkers: "block" });
+    const context = runtime.context;
+    assertServiceWorkersBlocked(context);
+    if (context.pages().length || context.backgroundPages().length
+      || context.serviceWorkers().length) {
+      throw new Error("Fresh Greenhouse owner context required");
+    }
+    await context.route("**/*", routeRequest);
+    await context.routeWebSocket("**/*", socket => {
+      blocked++;
+      socket.close({ code: 1008, reason: "Owner capture network gate" });
+    });
+    if (input.testOnly?.beforeNavigate) await input.testOnly.beforeNavigate(context);
+    const page = await context.newPage();
+    context.on("page", opened => {
+      if (opened !== page) {
+        blocked++;
+        void opened.close().catch(() => {});
+      }
+    });
+    if (!await noBrowserSession(page)) {
+      throw new Error("Fresh private Greenhouse owner page required");
+    }
     await page.goto(input.postingUrl, { waitUntil: "domcontentloaded", timeout: 15_000 });
     const embed = page.frames().find(frame => exactEmbed(frame, run));
     if (embed) await embed.waitForLoadState("domcontentloaded", { timeout: 15_000 });
     if (blocked) throw new Error("Greenhouse owner page attempted unapproved network access");
-    const signed = await captureLoadedTrustedGreenhouseOwner(input);
-    if (blocked) throw new Error("Greenhouse owner page attempted unapproved network access");
+    const signed = await captureLoadedTrustedGreenhouseOwner({ ...input, page });
+    if (blocked || context.pages().length !== 1) {
+      throw new Error("Greenhouse owner page attempted unapproved network access");
+    }
     return signed;
   } finally {
-    await page.close().catch(() => {});
+    await runtime?.close().catch(() => {});
+    await rm(stage, { recursive: true, force: true });
   }
 }

@@ -1,10 +1,12 @@
 # Disabled trusted Greenhouse owner capture
 
 `captureTrustedGreenhouseOwner` is an unwired private browser-owner component.
-It opens one exact official Greenhouse posting in an empty Playwright page
-from `launchBrowser({ serviceWorkers: "block" })`,
-permits only GET/HEAD for that posting and its exact job embed, closes new
-WebSockets, and closes the page after capture. It will not submit an application.
+It creates and destroys a unique private Chromium profile for each capture
+with `launchBrowser({ serviceWorkers: "block" })`. Before navigation, it gates
+the **whole browser context** to GET/HEAD for one exact posting and its exact
+job embed, closes new WebSockets, and rejects popup pages. Responses stream
+through a redirect-disabled, one-megabyte cap before reaching Chromium.
+It will not submit an application.
 No Fargate task, Lambda, public endpoint, or real-submission switch invokes it.
 
 The owner reads the complete form snapshot and its hidden fields twice, then
