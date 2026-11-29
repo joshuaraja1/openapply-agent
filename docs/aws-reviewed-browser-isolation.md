@@ -16,6 +16,13 @@ broker. Its security group has no employer internet route. The launcher now
 requires distinct subnet and security group IDs for a permitted real run; it
 cannot silently reuse the preview NAT inputs.
 
+The S3 gateway endpoint policy permits only `GetObject` on AWS's regional ECR
+layer bucket. This prevents that endpoint from becoming a generic presigned
+S3 upload path; a broad S3 endpoint policy would permit data exfiltration even
+without the task's own S3 IAM grant. AWS service endpoints and the future
+trusted gateway still need separate data-flow review; this is not a complete
+exfiltration boundary.
+
 **This is an isolation drill, not a usable employer browser network.** The
 task cannot load a Greenhouse page in this subnet. Before a real run, deploy a
 separately trusted browser owner or HTTP gateway that is the only allowed web

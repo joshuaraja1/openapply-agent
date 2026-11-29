@@ -24,6 +24,10 @@ const fixture = () => ({
       PrefixListIds: [{ PrefixListId: 'pl-a0123456' }] }] },
   prefixList: { PrefixListId: 'pl-a0123456', OwnerId: 'AWS',
     PrefixListName: 'com.amazonaws.us-east-1.s3' },
+  s3EndpointDetails: { VpcEndpointId: 'vpce-a0123456', State: 'available',
+    VpcEndpointType: 'Gateway', PolicyDocument: JSON.stringify({ Statement: [{
+      Effect: 'Allow', Principal: '*', Action: 's3:GetObject',
+      Resource: 'arn:aws:s3:::prod-us-east-1-starport-layer-bucket/*' }] }) },
 });
 
 test('accepts only the exact deployed NAT-free isolation topology', () => {
@@ -43,4 +47,8 @@ test('rejects a NAT route, broad egress and reused preview resources', () => {
   const reused = fixture();
   reused.preview.egress.Outputs[0].OutputValue = 'subnet-b0123456';
   assert.throws(() => assertReviewedIsolation(reused), /reuses preview NAT/);
+  const upload = fixture();
+  upload.s3EndpointDetails.PolicyDocument = JSON.stringify({ Statement: [{
+    Effect: 'Allow', Principal: '*', Action: 's3:PutObject', Resource: '*' }] });
+  assert.throws(() => assertReviewedIsolation(upload), /S3 endpoint policy/);
 });

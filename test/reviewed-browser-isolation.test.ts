@@ -16,6 +16,10 @@ describe("reviewed browser isolation", () => {
     expect(template).toContain("SecurityGroupEgress:");
     expect(template).toContain("DestinationSecurityGroupId:");
     expect(template).toContain("DestinationPrefixListId:");
+    expect(template).toContain("EcrLayerPullOnly");
+    expect(template).toContain("s3:GetObject");
+    expect(template).toContain("prod-${AWS::Region}-starport-layer-bucket/*");
+    expect(template).not.toContain("s3:PutObject");
     expect(template).not.toMatch(/NatGateway|InternetGateway|DestinationCidrBlock:\s*(?:0\.0\.0\.0\/0|::\/0)|CidrIp:\s*0\.0\.0\.0\/0/);
   });
 });

@@ -14,7 +14,7 @@ const output = (stack, key) => {
 /** Inspect actual EC2 objects. This is an operator gate, not a substitute for
  * launch-time enforcement or the trusted browser owner. */
 export function assertReviewedIsolation({ isolated, preview, subnet, routeTables,
-  securityGroup, prefixList }) {
+  securityGroup, prefixList, s3EndpointDetails }) {
   const reviewedSubnet = id(output(isolated, 'IsolatedSubnetId'), /^subnet-[a-f0-9]+$/, 'isolated subnet');
   const reviewedGroup = id(output(isolated, 'ReviewedTaskSecurityGroupId'), /^sg-[a-f0-9]+$/, 'reviewed group');
   const endpointGroup = id(output(isolated, 'EndpointSecurityGroupId'), /^sg-[a-f0-9]+$/, 'endpoint group');
@@ -23,6 +23,20 @@ export function assertReviewedIsolation({ isolated, preview, subnet, routeTables
   if (prefixList.PrefixListId !== s3Prefix || prefixList.OwnerId !== 'AWS'
     || !/^com\.amazonaws\.[a-z0-9-]+\.s3$/.test(prefixList.PrefixListName ?? '')) {
     throw new Error('S3 prefix list is not AWS managed S3');
+  }
+  const policy = JSON.parse(s3EndpointDetails.PolicyDocument ?? '{}');
+  const statements = policy.Statement ?? [];
+  const region = prefixList.PrefixListName.split('.')[2];
+  if (s3EndpointDetails.VpcEndpointId !== s3Endpoint
+    || s3EndpointDetails.State !== 'available'
+    || s3EndpointDetails.VpcEndpointType !== 'Gateway'
+    || statements.length !== 1
+    || statements[0].Effect !== 'Allow'
+    || statements[0].Principal !== '*'
+    || statements[0].Action !== 's3:GetObject'
+    || !new RegExp(`^arn:aws[a-z-]*:s3:::prod-${region}-starport-layer-bucket/\\*$`)
+      .test(statements[0].Resource ?? '')) {
+    throw new Error('S3 endpoint policy permits unreviewed access');
   }
   if (isolated.Parameters?.find(item => item.ParameterKey === 'EnableReviewedIsolation')?.ParameterValue !== 'true') {
     throw new Error('Isolation stack is disabled');
@@ -99,7 +113,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     '--group-ids', securityGroupId).SecurityGroups[0];
   const prefixList = aws(region, 'ec2', 'describe-managed-prefix-lists', '--prefix-list-ids',
     output(isolated, 'S3PrefixListId')).PrefixLists[0];
+  const s3EndpointDetails = aws(region, 'ec2', 'describe-vpc-endpoints', '--vpc-endpoint-ids',
+    output(isolated, 'S3GatewayEndpointId')).VpcEndpoints[0];
   const result = assertReviewedIsolation({ isolated, preview, subnet, routeTables,
-    securityGroup, prefixList });
+    securityGroup, prefixList, s3EndpointDetails });
   process.stdout.write(`Reviewed network preflight passed for ${result.subnetId} ${result.securityGroupId}\n`);
 }
