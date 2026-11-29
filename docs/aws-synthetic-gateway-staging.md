@@ -22,8 +22,11 @@ one-send claim, encrypted receipt capture, and independent response verifier.
 Before enabling the stack, provide:
 
 - The staging ECS cluster ARN and an image URI pinned to a SHA-256 digest in
-  the `openapply-staging-synthetic-gateway` ECR repository. Build with
-  `docker build -f cloud/Dockerfile.synthetic-gateway -t IMAGE .`.
+  the `openapply-staging-synthetic-gateway` ECR repository. Build it in AWS
+  with `deploy/aws/synthetic-gateway-image-build-staging.yaml` from a source
+  archive pinned to the reviewed Git SHA. Its CodeBuild role can read only that
+  archive and push only to this repository. Confirm the ECR digest and use the
+  digest URI, never a mutable tag, in the gateway stack.
 - Two private ALB subnets in different availability zones, the isolated task
   subnet as **`ReviewedTaskSubnetId`**, a separately selected gateway task
   subnet, reviewed browser security group, existing private AWS endpoint
