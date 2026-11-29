@@ -3,7 +3,6 @@ import { pathToFileURL } from 'node:url';
 
 const output = (stack, key) => stack.Outputs?.find(item => item.OutputKey === key)?.OutputValue;
 const parameter = (stack, key) => stack.Parameters?.find(item => item.ParameterKey === key)?.ParameterValue;
-const groupTargets = rule => (rule.UserIdGroupPairs ?? []).map(item => item.GroupId);
 
 export function assertSyntheticGatewayDrillTopology({ isolation, gateway, subnet,
   routeTables, reviewedGroup }) {
@@ -44,19 +43,23 @@ export function assertSyntheticGatewayDrillTopology({ isolation, gateway, subnet
     throw new Error('Reviewed drill subnet has an unexpected route');
   }
   const egress = reviewedGroup.IpPermissionsEgress ?? [];
-  const hasExact = (port, groupId) => egress.some(rule => rule.IpProtocol === 'tcp'
-    && rule.FromPort === port && rule.ToPort === port
-    && groupTargets(rule).length === 1 && groupTargets(rule)[0] === groupId
-    && !(rule.IpRanges?.length || rule.Ipv6Ranges?.length || rule.PrefixListIds?.length));
-  const hasS3 = egress.some(rule => rule.IpProtocol === 'tcp'
-    && rule.FromPort === 443 && rule.ToPort === 443
-    && rule.PrefixListIds?.length === 1
-    && rule.PrefixListIds[0].PrefixListId === s3PrefixListId
-    && !(rule.UserIdGroupPairs?.length || rule.IpRanges?.length || rule.Ipv6Ranges?.length));
-  if (egress.length !== 4 || !hasExact(8080, listenerGroupId)
-    || !hasExact(443, secretGroupId) || !hasExact(443, endpointGroupId) || !hasS3
-    || egress.some(rule => rule.IpProtocol === '-1'
-      || rule.IpRanges?.length || rule.Ipv6Ranges?.length)) {
+  const destinations = [];
+  for (const rule of egress) {
+    if (rule.IpProtocol !== 'tcp' || rule.FromPort !== rule.ToPort
+      || ![443, 8080].includes(rule.FromPort)
+      || rule.IpRanges?.length || rule.Ipv6Ranges?.length) {
+      throw new Error('Reviewed drill group does not have only private gateway edges');
+    }
+    for (const group of rule.UserIdGroupPairs ?? []) {
+      destinations.push(`tcp:${rule.FromPort}:sg:${group.GroupId}`);
+    }
+    for (const prefix of rule.PrefixListIds ?? []) {
+      destinations.push(`tcp:${rule.FromPort}:pl:${prefix.PrefixListId}`);
+    }
+  }
+  const expected = [`tcp:8080:sg:${listenerGroupId}`, `tcp:443:sg:${secretGroupId}`,
+    `tcp:443:sg:${endpointGroupId}`, `tcp:443:pl:${s3PrefixListId}`];
+  if (JSON.stringify(destinations.sort()) !== JSON.stringify(expected.sort())) {
     throw new Error('Reviewed drill group does not have only private gateway edges');
   }
   return { reviewedSubnetId, reviewedGroupId, listenerGroupId };
