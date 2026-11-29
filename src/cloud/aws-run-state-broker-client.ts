@@ -94,8 +94,10 @@ export function createBrokeredRunState(lambda: Pick<LambdaClient, "send">, funct
         await call({ operation: "releaseLease", leaseToken: uuid.parse(token) }); },
       async readSubmission(candidate, target) { exact(candidate);
         const result = submission.parse(await call({ operation: "readSubmission", job: job.parse(target) }));
-        return result.receiptArtifactId === undefined ? { status: result.status }
-          : { status: result.status, receiptArtifactId: result.receiptArtifactId }; },
+        return { status: result.status,
+          ...(result.receiptArtifactId === undefined ? {} : { receiptArtifactId: result.receiptArtifactId }),
+          ...(result.receiptSha256 === undefined ? {} : { receiptSha256: result.receiptSha256 }),
+          ...(result.runId === undefined ? {} : { runId: result.runId }) }; },
       async beginSubmission(candidate, token, run, consentVersion, target) { exact(candidate, run);
         return uuid.nullable().parse(await call({ operation: "beginSubmission",
           leaseToken: uuid.parse(token), consentVersion, job: job.parse(target) })); },

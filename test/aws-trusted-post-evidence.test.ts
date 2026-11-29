@@ -88,14 +88,14 @@ describe("trusted capture receipt evidence adapter", () => {
       receiptSha256: sha256, job,
     });
     expect(entries[4]?.Put?.ConditionExpression).toBe("attribute_not_exists(pk)");
-    await f.adapter.triggerVerifier(candidateId, runId);
+    await f.adapter.triggerVerifier(candidateId, runId, leaseToken);
     const invocation = f.lambda.send.mock.calls[0]?.[0];
     expect(invocation).toBeInstanceOf(InvokeCommand);
     const input = (invocation as InvokeCommand).input;
     expect(input.FunctionName).toBe(verifierArn);
     expect(input.InvocationType).toBe("RequestResponse");
     expect(JSON.parse(Buffer.from(input.Payload as Uint8Array).toString("utf8")))
-      .toEqual({ candidateId, runId });
+      .toEqual({ candidateId, runId, leaseToken });
   });
 
   it("rejects a missing or mismatched durable send claim before S3 write", async () => {
@@ -193,7 +193,7 @@ describe("trusted capture receipt evidence adapter", () => {
   it("does not turn a verifier error into a successful capture", async () => {
     const f = fixture();
     f.lambda.send.mockResolvedValueOnce({ StatusCode: 200, FunctionError: "Unhandled" });
-    await expect(f.adapter.triggerVerifier(candidateId, runId))
+    await expect(f.adapter.triggerVerifier(candidateId, runId, leaseToken))
       .rejects.toThrow("verifier invocation failed");
     expect(f.lambda.send).toHaveBeenCalledOnce();
   });
@@ -206,6 +206,6 @@ describe("trusted capture receipt evidence adapter", () => {
   ])("fails closed on a verifier $name", async ({ payload }) => {
     const f = fixture();
     f.lambda.send.mockResolvedValueOnce({ StatusCode: 200, Payload: payload });
-    await expect(f.adapter.triggerVerifier(candidateId, runId)).rejects.toThrow();
+    await expect(f.adapter.triggerVerifier(candidateId, runId, leaseToken)).rejects.toThrow();
   });
 });

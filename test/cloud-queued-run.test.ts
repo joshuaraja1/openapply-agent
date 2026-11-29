@@ -39,6 +39,7 @@ function harness(targetJob = job) {
   let revokeDuringPrepare = false;
   let consentGranted = true;
   let clickResult: VerifiedReceipt | null = { evidence, job: targetJob };
+  let externalConfirmation: { runId: string; artifactId: string; sha256?: string } | null = null;
   let clickThrows = false;
   let failsBeforeClick = false;
   let prepareThrows = false;
@@ -65,6 +66,9 @@ function harness(targetJob = job) {
       async releaseLease() { events.push("release"); },
       async readSubmission() {
         events.push("status");
+        if (status === "confirmed" && externalConfirmation) return { status,
+          runId: externalConfirmation.runId, receiptArtifactId: externalConfirmation.artifactId,
+          ...(externalConfirmation.sha256 ? { receiptSha256: externalConfirmation.sha256 } : {}) };
         return status === "not_started" ? { status } : { status, receiptArtifactId: reservedReceiptId };
       },
       async beginSubmission() {
@@ -110,6 +114,8 @@ function harness(targetJob = job) {
           if (!await beforeClick()) return null;
           events.push("click");
           if (clickThrows) throw new Error("browser lost after click");
+          if (clickResult?.trustedCapture
+            && externalConfirmation) status = "confirmed";
           return clickResult;
         }, async close() {
           events.push("browser-close");
@@ -142,6 +148,9 @@ function harness(targetJob = job) {
     setFailsBeforeClick(value: boolean) { failsBeforeClick = value; },
     setPrepareThrows(value: boolean) { prepareThrows = value; },
     setClickResult(value: VerifiedReceipt | null) { clickResult = value; },
+    setExternalConfirmation(value: { runId: string; artifactId: string; sha256?: string } | null) {
+      externalConfirmation = value;
+    },
     setAckThrows(value: boolean) { ackThrows = value; },
     setCleanupThrows(value: boolean) { cleanupThrows = value; },
     setBrowserCloseThrows(value: boolean) { browserCloseThrows = value; },
@@ -354,6 +363,63 @@ describe("cloud queued application bridge", () => {
     expect(h.events.indexOf("confirmed")).toBeLessThan(h.events.indexOf("ack"));
     expect(h.events).toContain("cleanup");
     expect(h.getStatus()).toBe("confirmed");
+  });
+
+  it("accepts a trusted sender result only after exact-run independent confirmation", async () => {
+    const h = harness();
+    h.setClickResult({ trustedCapture: true, evidence: new Uint8Array(), job });
+    h.setExternalConfirmation({ runId, artifactId: reservedReceiptId, sha256: "a".repeat(64) });
+    expect(await handleQueuedApplication(message(), h.ports)).toBe("confirmed");
+    expect(h.events.indexOf("intent")).toBeLessThan(h.events.indexOf("click"));
+    expect(h.events.indexOf("click")).toBeLessThan(h.events.lastIndexOf("status"));
+    expect(h.events).not.toContain("receipt-stored");
+    expect(h.events).not.toContain("verify");
+    expect(h.events).not.toContain("uncertain");
+    expect(h.events).toContain("ack");
+  });
+
+  it.each([
+    { name: "wrong run", confirmation: { runId: "eb755d23-44d4-4224-973a-2cde18143273",
+      artifactId: reservedReceiptId, sha256: "a".repeat(64) } },
+    { name: "wrong reserved receipt", confirmation: { runId,
+      artifactId: "eb755d23-44d4-4224-973a-2cde18143273", sha256: "a".repeat(64) } },
+    { name: "missing digest", confirmation: { runId, artifactId: reservedReceiptId } },
+    { name: "malformed digest", confirmation: { runId, artifactId: reservedReceiptId,
+      sha256: "not-a-digest" } },
+  ])("leaves trusted sender $name for reconciliation without acknowledging", async ({ confirmation }) => {
+    const h = harness();
+    h.setClickResult({ trustedCapture: true, evidence: new Uint8Array(), job });
+    h.setExternalConfirmation(confirmation);
+    expect(await handleQueuedApplication(message(), h.ports)).toBe("needs_reconciliation");
+    expect(h.events).not.toContain("receipt-stored");
+    expect(h.events).not.toContain("verify");
+    expect(h.events).not.toContain("ack");
+  });
+
+  it("does not accept an unconfirmed trusted sender result", async () => {
+    const h = harness();
+    h.setClickResult({ trustedCapture: true, evidence: new Uint8Array(), job });
+    expect(await handleQueuedApplication(message(), h.ports)).toBe("needs_reconciliation");
+    expect(h.events).not.toContain("ack");
+    expect(h.events).not.toContain("receipt-stored");
+  });
+
+  it("rejects browser-supplied receipt bytes in the trusted sender path", async () => {
+    const h = harness();
+    h.setClickResult({ trustedCapture: true, evidence, job });
+    h.setExternalConfirmation({ runId, artifactId: reservedReceiptId, sha256: "a".repeat(64) });
+    expect(await handleQueuedApplication(message(), h.ports)).toBe("needs_reconciliation");
+    expect(h.events).not.toContain("ack");
+    expect(h.events).not.toContain("receipt-stored");
+  });
+
+  it("rejects a trusted sender marker for another requisition", async () => {
+    const h = harness();
+    h.setClickResult({ trustedCapture: true, evidence: new Uint8Array(),
+      job: { ...job, requisitionId: "654321" } });
+    h.setExternalConfirmation({ runId, artifactId: reservedReceiptId, sha256: "a".repeat(64) });
+    expect(await handleQueuedApplication(message(), h.ports)).toBe("needs_reconciliation");
+    expect(h.events).not.toContain("ack");
   });
 
   it("acknowledges a duplicate delivery without preparing or clicking again", async () => {

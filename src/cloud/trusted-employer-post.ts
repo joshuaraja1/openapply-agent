@@ -83,7 +83,7 @@ export interface TrustedEmployerPostPorts {
   attestCreateOnly(binding: TrustedPostBinding, receiptSha256: string,
     responseStatus: number): Promise<void>;
   /** Independent verifier invocation; failure is reconciled without another POST. */
-  triggerVerifier(candidateId: string, runId: string): Promise<void>;
+  triggerVerifier(candidateId: string, runId: string, leaseToken: string): Promise<void>;
 }
 
 export type EmployerPostOutcome = "captured" | "needs_reconciliation";
@@ -161,7 +161,7 @@ export async function captureTrustedGreenhousePost(request: InterceptedEmployerP
           const sha256 = createHash("sha256").update(plaintext).digest("hex");
           await ports.writeReceiptCreateOnly(binding, plaintext);
           await ports.attestCreateOnly(binding, sha256, response.status);
-          await ports.triggerVerifier(candidateId, runId);
+          await ports.triggerVerifier(candidateId, runId, leaseToken);
           return "captured";
         } finally {
           plaintext.fill(0);
