@@ -5,7 +5,7 @@ import type { VerifySubject } from "./checkout-http.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const site = z.strictObject({ name: z.string().trim().min(1).max(80), host: z.string() });
-const connection = z.strictObject({ host: z.string(), status: z.enum(["active", "revoking"]),
+const connection = z.strictObject({ host: z.string(), status: z.enum(["active", "expired", "revoking"]),
   expiresAt: z.iso.datetime().optional() });
 const listed = z.strictObject({ supportedSites: z.array(site).max(20),
   connections: z.array(connection).max(20) });
