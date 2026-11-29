@@ -22,6 +22,9 @@ S3 upload path; a broad S3 endpoint policy would permit data exfiltration even
 without the task's own S3 IAM grant. AWS service endpoints and the future
 trusted gateway still need separate data-flow review; this is not a complete
 exfiltration boundary.
+This policy also blocks the browser task from reading or writing candidate
+artifacts directly in S3. A later trusted artifact transfer service must
+provide those bytes without widening this endpoint to arbitrary S3 access.
 
 **This is an isolation drill, not a usable employer browser network.** The
 task cannot load a Greenhouse page in this subnet. Before a real run, deploy a
