@@ -25,6 +25,7 @@ Before enabling the stack, provide:
   the `openapply-staging-synthetic-gateway` ECR repository. Build with
   `docker build -f cloud/Dockerfile.synthetic-gateway -t IMAGE .`.
 - Two private ALB subnets in different availability zones, the isolated task
+  subnet as **`ReviewedTaskSubnetId`**, a separately selected gateway task
   subnet, reviewed browser security group, existing private AWS endpoint
   security group, and regional S3 prefix list ID. The task subnet's route
   table must already have the narrowly scoped ECR layer S3 endpoint route.
@@ -43,7 +44,22 @@ does not switch the launcher to the reviewed task, issue a real permit, or
 allow an employer application. After a disposable drill, return the gateway
 stack to disabled to stop its standing ALB and Fargate cost.
 
-For the disposable drill, wait for `GatewayService` to be healthy, then use
+Before starting the disposable client, run the read-only deployed topology
+preflight. It compares the gateway stack's client subnet and group against the
+reviewed isolation stack outputs, then checks the actual EC2 subnet, exact
+NAT-free route table, and four allowed security-group egress rules:
+
+```text
+AWS_REGION=us-east-1 node scripts/aws-synthetic-gateway-preflight.mjs \
+  <reviewed-isolation-stack-name> <synthetic-gateway-stack-name>
+```
+
+The existing reviewed-launcher preflight intentionally expects the original
+two egress rules and will reject the temporary gateway edges. Do not activate
+the reviewed real-submission launcher during this drill. Remove the temporary
+gateway stack before returning to the regular reviewed-network preflight.
+
+After that proof, wait for `GatewayService` to be healthy, then use
 the stack output `SyntheticDrillClientTaskDefinitionArn` in `aws ecs run-task`
 with the output `DrillClientSubnetId` and `DrillClientSecurityGroupId`:
 
