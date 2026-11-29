@@ -41,7 +41,7 @@ On 2026-11-29 the following ran in the isolated integration worktree:
 | `OPENAPPLY_BROWSER_E2E=1 npx vitest run test/fixture-browser.e2e.test.ts test/local-demo-browser-restart.e2e.test.ts test/local-demo-workflow.test.ts test/demo-browser-session-manager.test.ts test/demo-managed-browser.e2e.test.ts test/verification-service.test.ts` | 20 passed across six files. |
 | `OPENAPPLY_BROWSER_E2E=1 npx vitest run test/demo-interactive-dashboard.e2e.test.ts` | 1 passed. The test rejects unauthenticated access, uses the manual fixture challenge, and resumes A through the dashboard. |
 | `npx vitest run test/demo-fictional-profile.test.ts` | 2 passed. Different fact IDs produce distinct job-bound PDFs; an unsupported or unverified accomplishment is rejected before upload. |
-| `npm run check` | Passed: typecheck, 1,453 standard tests, 36 Node preflight/sandbox tests, and build. The standard test run skipped 348 tests across 226 files; browser-gated tests above were enabled separately. |
+| `npm run check` | Passed after the job-bound fictional résumé change: typecheck, 1,455 standard tests, 36 Node preflight/sandbox tests, and build. The standard test run skipped 348 tests; browser-gated tests above were enabled separately. |
 | `docker compose -f compose.demo.yaml config` | Passed syntax/configuration validation. |
 | `docker compose -f compose.demo.yaml build` and `docker compose -f compose.demo.yaml run --rm fictional-demo` | Passed after starting Docker Desktop. The network-isolated container produced two exact-job fixture receipts and one Submit request per application; output was saved under ignored `demo-output/`. |
 
