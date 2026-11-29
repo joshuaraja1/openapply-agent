@@ -47,7 +47,8 @@ describe("trusted hosted site session save", () => {
     expect(value.events).toEqual(["candidate", "capture", "candidate", "reserve",
       "encrypt", "candidate", "recheck", "activate", "saved"]);
     expect(value.registry.activateFirst).toHaveBeenCalledWith(candidate, host,
-      result.artifactId, Math.floor(now.getTime() / 1000), Math.floor(Date.parse(result.expiresAt) / 1000));
+      result.artifactId, Math.floor(now.getTime() / 1000),
+      Math.floor(Date.parse(result.expiresAt) / 1000), handoff);
     expect(value.getBytes()?.every(byte => byte === 0)).toBe(true);
     expect(value.vault.deleteSiteSession).not.toHaveBeenCalled();
   });

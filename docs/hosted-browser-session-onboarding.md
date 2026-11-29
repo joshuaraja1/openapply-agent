@@ -85,11 +85,20 @@ version before consent can be retried. The handoff UUID alone grants nothing.
 
 This code is not yet deployed or wired into the account Lambda. The live
 `/site-connect/<id>` page and private browser capture/owner-task proof do not
-exist, nor does a concrete ECS stop-and-wait adapter for disconnect. Pending
-save reconciliation also needs an operator or sweeper: a crash after reserving
-an upload or an ambiguous failure after activation can leave an intent marked
-`saving`. Account deletion must coordinate with session activation so a
-simultaneous save cannot reactivate a deleted job seeker. Both the page and
+exist, nor does a concrete ECS stop-and-wait adapter for disconnect. The
+disabled library path now indexes due `saving` and `aborting` intents and
+has a bounded, durable-cursor reconciliation pass. It strongly re-reads an
+exact intent and registry row, verifies a present encrypted object before
+marking a committed session saved, or fences late activation before confirmed
+owner stop and version purge. Ambiguous stop or purge leaves `aborting` for
+retry. Cleanup starts only after handoff expiry plus 16 minutes, beyond AWS
+Lambda's maximum 15-minute writer runtime with a one-minute margin. Activation
+itself checks both the exact saving intent and the permanent
+job seeker deletion marker in one DynamoDB transaction; final save marking
+uses the same marker fence. Neither write runs without the deletion ledger
+table. Recovery still needs a scheduled Lambda,
+task-stop adapter, staging crash drill, and full account-deletion cleanup of
+site-session registry rows. Both the page and
 Cloudflare proxy switches remain off until these gates and provider login
 tests are complete. The panel must never be described as an active browser
 connection while those gates are missing.

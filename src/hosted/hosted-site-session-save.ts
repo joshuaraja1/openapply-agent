@@ -58,9 +58,9 @@ export async function saveHostedSiteSession(candidateId: string, handoffId: stri
     const activationEpoch = Math.floor(clock().getTime() / 1000);
     try {
       if (!prior) await ports.registry.activateFirst(candidateId, siteHost, artifactId,
-        activationEpoch, Math.floor(Date.parse(expiresAt) / 1000));
+        activationEpoch, Math.floor(Date.parse(expiresAt) / 1000), handoffId);
       else await ports.registry.activateAfterPurge(candidateId, siteHost, prior.revision,
-        artifactId, activationEpoch, Math.floor(Date.parse(expiresAt) / 1000));
+        artifactId, activationEpoch, Math.floor(Date.parse(expiresAt) / 1000), handoffId);
       activated = true;
     } catch (activationError) {
       // DynamoDB can commit a conditional write and lose its response. A

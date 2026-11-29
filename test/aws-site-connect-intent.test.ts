@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { GetCommand, PutCommand, UpdateCommand,
+import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand,
   type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { DynamoSiteConnectIntents } from "../src/cloud/aws-site-connect-intent.js";
 
@@ -70,5 +70,65 @@ describe("site connection intent", () => {
     await expect(intents.requireConsented(candidate, handoff, "jobs.example.com", now + 570))
       .rejects.toThrow("unavailable");
     expect(send.mock.calls.every(call => call[0] instanceof GetCommand)).toBe(true);
+  });
+
+  it("indexes a reserved save and fences any late activation before purge", async () => {
+    const send = vi.fn(async (_command: unknown) => ({}));
+    const intents = new DynamoSiteConnectIntents({ send } as never,
+      "openapply-staging-site-sessions");
+    const artifact = "00000000-0000-4000-8000-000000000003";
+    await intents.reserveSave(candidate, handoff, "jobs.example.com", artifact, now);
+    await intents.beginAbortSave(candidate, handoff, artifact);
+    await intents.completeAbortSave(candidate, handoff, artifact);
+    const reserve = send.mock.calls[0]![0] as UpdateCommand;
+    const abort = send.mock.calls[1]![0] as UpdateCommand;
+    const complete = send.mock.calls[2]![0] as UpdateCommand;
+    expect(reserve.input.ExpressionAttributeValues).toMatchObject({
+      ":lifecycle": "SAVING", ":drain": 960 });
+    expect(reserve.input.UpdateExpression).toContain("lifecycleDueEpoch=expiresAtEpoch+:drain");
+    expect(abort.input.ConditionExpression).toContain("#state=:saving AND artifactId=:artifact");
+    expect(complete.input.ConditionExpression).toContain("#state=:aborting AND artifactId=:artifact");
+    expect(complete.input.UpdateExpression).toContain("REMOVE lifecycleState, lifecycleDueEpoch");
+  });
+
+  it("uses a bounded due index and durable cursor for interrupted saves", async () => {
+    const pointer = { pk: `CANDIDATE#${candidate}`, sk: `CONNECT#${handoff}`,
+      lifecycleState: "SAVING" as const, lifecycleDueEpoch: now };
+    const send = vi.fn(async (command: unknown) => command instanceof GetCommand
+      ? { Item: { pk: "SWEEP#SITE_SAVE", sk: "STATE#SAVING", version: 2,
+        cursor: pointer } } : command instanceof QueryCommand
+        ? { Items: [], LastEvaluatedKey: pointer } : {});
+    const intents = new DynamoSiteConnectIntents({ send } as never,
+      "openapply-staging-site-sessions");
+    expect(await intents.readSweepCursor()).toEqual({ version: 2, cursor: pointer });
+    expect(await intents.listDueSaves(now, 25, pointer)).toEqual({ rows: [], cursor: pointer });
+    await intents.advanceSweepCursor(2, pointer, now);
+    const query = send.mock.calls[1]![0] as QueryCommand;
+    const update = send.mock.calls[2]![0] as UpdateCommand;
+    expect(query.input).toMatchObject({ IndexName: "LifecycleDueIndex", Limit: 25,
+      ExclusiveStartKey: pointer });
+    expect(update.input.ConditionExpression).toBe("#version=:prior");
+    expect(update.input.ExpressionAttributeValues).toMatchObject({ ":prior": 2,
+      ":next": 3, ":cursor": pointer });
+  });
+
+  it("marks saved only while the permanent deletion marker is absent", async () => {
+    const send = vi.fn(async (_command: unknown) => ({}));
+    const artifact = "00000000-0000-4000-8000-000000000003";
+    const withoutFence = new DynamoSiteConnectIntents({ send } as never,
+      "openapply-staging-site-sessions");
+    await expect(withoutFence.markSaved(candidate, handoff, artifact, now))
+      .rejects.toThrow("deletion fence table");
+    expect(send).not.toHaveBeenCalled();
+    const intents = new DynamoSiteConnectIntents({ send } as never,
+      "openapply-staging-site-sessions", "openapply-staging-run-ledger");
+    await intents.markSaved(candidate, handoff, artifact, now);
+    const command = send.mock.calls[0]![0] as TransactWriteCommand;
+    expect(command).toBeInstanceOf(TransactWriteCommand);
+    expect(command.input.TransactItems?.[0]?.ConditionCheck).toMatchObject({
+      TableName: "openapply-staging-run-ledger",
+      Key: { pk: `CANDIDATE#${candidate}`, sk: "DELETED" } });
+    expect(command.input.TransactItems?.[1]?.Update?.ConditionExpression)
+      .toContain("#state=:saving AND artifactId=:artifact");
   });
 });
