@@ -42,7 +42,8 @@ export async function runAwsHostedGreenhouseApplication(config: AwsGreenhouseCon
       }
       const reviewedRetry = await state.reviewedRetry.loadPointer(context.leaseToken);
       if (reviewedRetry) {
-        await handoffs.verifyReviewedRetry(context.leaseToken, reviewedRetry);
+        await handoffs.verifyReviewedRetry(context.leaseToken, reviewedRetry, {
+          job, employerHost: new URL(binding.lead.canonicalUrl).hostname });
       }
       return prepareHostedGreenhouseApplication({ candidateId, runJob: job,
         lead: binding.lead, profilePath, privateWorkDirectory: root,

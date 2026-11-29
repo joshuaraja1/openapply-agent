@@ -71,17 +71,21 @@ export function createAwsHostedHandoffStore(lambda: Pick<LambdaClient, "send">,
       } finally { bytes.fill(0); }
     },
     /** Reviewed retries start a fresh employer form with the newly approved
-     * profile. Verify the old checkpoint's durable digest without replaying
+     * profile. Verify the old checkpoint's exact job and age without replaying
      * stale cookies, DOM edits, or a résumé from the blocked run. */
     async verifyReviewedRetry(leaseToken: string, pointer: { sourceRunId: string;
-      artifactId: string; sha256: string }): Promise<void> {
+      artifactId: string; sha256: string }, expected: {
+        job: OfficialJobIdentity; employerHost: string }): Promise<void> {
       const credentials = await grant(leaseToken, pointer);
       const vault = new CandidateVault(new KmsDataKeys(new KMSClient({ region: config.region,
         credentials }), config.kmsKeyArn), new S3ArtifactStore(new S3Client({
         region: config.region, credentials }), config.bucket));
       const bytes = await vault.readHandoffVerified(scope.candidateId, pointer.sourceRunId,
         pointer.artifactId, pointer.sha256);
-      bytes.fill(0);
+      try {
+        decodeHostedHandoff(bytes, { candidateId: scope.candidateId,
+          runId: pointer.sourceRunId, ...expected });
+      } finally { bytes.fill(0); }
     },
   };
 }
