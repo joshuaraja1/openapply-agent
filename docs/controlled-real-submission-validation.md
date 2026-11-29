@@ -8,6 +8,15 @@ account, a fake applicant, or a synthetic job to send a real employer form.
 
 ## Deployment gate
 
+**Current block:** The previously documented `greenhouse` cloud task used a
+browser-derived final POST and receipt. That route is now rejected at the
+Fargate launcher, task CLI, and direct legacy runtime entry point. Do not set
+`EnableReviewedGreenhouseRuns=true` or issue a permit expecting it to submit.
+The switch may be reconsidered only after the separate trusted owner capture,
+one-send sender, first-party employer receipt attestation, and network/time
+confinement are wired and independently validated on an exact run. A permit by
+itself is not that proof.
+
 Staging preparation on 2026-11-29: CloudFormation stack
 `openapply-staging-reviewed-greenhouse` registered task definition
 `openapply-staging-reviewed-greenhouse:2` from source commit `00c572a` and
@@ -31,9 +40,10 @@ selected with a one-task ceiling. This registration starts no application.
    the same explicit AWS reviewer principal ARN. Keep the launcher capacity at
    one. The launcher switch remains `false` until the synthetic backlog and
    crash drill passes and the job seeker has given exact-job consent.
-4. When ready for the single validation run, set
-   `EnableReviewedGreenhouseRuns=true`. Every run without a matching permit
-   still launches only the submissions-disabled preview task.
+4. Keep `EnableReviewedGreenhouseRuns=false` until a reviewed replacement
+   launcher and task path uses the trusted sender and first-party receipt
+   attestation. Then perform the single consented validation under its own
+   explicit activation procedure.
 
 ## Permit and observation
 

@@ -13,9 +13,11 @@ export interface AwsGreenhouseConfiguration extends AwsQueuedRunConfiguration {
   region: string; tectonicBinary: string; tectonicCache: string; privateRoot: string;
 }
 
-/** Explicitly staged only. The deployed Fargate task definition remains preview-only. */
+/** Retained only for migration tests. This legacy runtime lets Chromium send
+ * the final POST and cannot produce independent employer attestation. */
 export async function runAwsHostedGreenhouseApplication(config: AwsGreenhouseConfiguration,
   scope: { candidateId: string; runId: string; capability: string }): Promise<string> {
+  throw new Error("Legacy Greenhouse browser submission runtime is disabled");
   if (!config.region || !config.privateRoot.startsWith("/") || !config.tectonicBinary
     || !config.tectonicCache || !config.artifactBucket || !config.artifactBrokerArn
     || !config.artifactKmsKeyArn.includes(`:${config.region}:`)) {

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCloudBrowserTask } from "../src/cloud/cloud-browser-task-cli.js";
+import { runAwsHostedGreenhouseApplication } from "../src/cloud/aws-hosted-greenhouse-runtime.js";
 import { encodeCloudRunEnvelope } from "../src/cloud/run-envelope.js";
 import { handleQueuedApplication, type CloudRunPorts, type VerifiedReceipt }
   from "../src/cloud/queued-run.js";
@@ -36,9 +37,23 @@ describe("synthetic-only cloud browser adapter", () => {
   it("does not offer a real-site task mode or silently start an AWS poll", async () => {
     vi.stubEnv("OPENAPPLY_CLOUD_TASK_MODE", "real");
     await expect(runCloudBrowserTask()).rejects.toThrow("disabled");
+    vi.stubEnv("OPENAPPLY_CLOUD_TASK_MODE", "greenhouse");
+    vi.stubEnv("OPENAPPLY_CLOUD_GREENHOUSE_ENABLED", "1");
+    vi.stubEnv("OPENAPPLY_SUBMISSION_MODE", "enabled");
+    vi.stubEnv("OPENAPPLY_RUN_ID", runId);
+    vi.stubEnv("OPENAPPLY_CLOUD_SUBMISSION_RUN_ID", runId);
+    await expect(runCloudBrowserTask()).rejects.toThrow("Legacy Greenhouse browser submission mode is disabled");
     vi.stubEnv("OPENAPPLY_CLOUD_TASK_MODE", "synthetic");
     vi.stubEnv("OPENAPPLY_ENABLE_CLOUD_QUEUE_TASK", "0");
     await expect(runCloudBrowserTask()).rejects.toThrow("disabled");
+  });
+
+  it("does not allow direct invocation of the legacy Greenhouse runtime", async () => {
+    await expect(runAwsHostedGreenhouseApplication({ region: "us-east-1",
+      artifactBucket: "unused", artifactKmsKeyArn: "unused", artifactBrokerArn: "unused",
+      tectonicBinary: "unused", tectonicCache: "unused", privateRoot: "/tmp" },
+    { candidateId, runId, capability: "unused" }))
+      .rejects.toThrow("Legacy Greenhouse browser submission runtime is disabled");
   });
 
   it("rejects foreign profiles and any real employer before launching Chromium", async () => {
