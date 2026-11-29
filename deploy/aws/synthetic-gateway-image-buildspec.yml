@@ -1,0 +1,12 @@
+version: 0.2
+phases:
+  pre_build:
+    commands:
+      - aws ecr get-login-password | docker login --username AWS --password-stdin "${REPOSITORY_URI%%/*}"
+  build:
+    commands:
+      - docker build --pull --platform linux/amd64 -f cloud/Dockerfile.synthetic-gateway -t "$REPOSITORY_URI:$SOURCE_REV" .
+  post_build:
+    commands:
+      - docker push "$REPOSITORY_URI:$SOURCE_REV"
+      - aws ecr describe-images --repository-name "$REPOSITORY_NAME" --image-ids imageTag="$SOURCE_REV" --query 'imageDetails[0].imageDigest' --output text
