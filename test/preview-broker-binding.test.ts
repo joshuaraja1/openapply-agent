@@ -25,10 +25,15 @@ const posting: NormalizedJob = { id: "greenhouse:acme:123456", provider: "greenh
   compensation: null, sourcePublishedAt: null, sourceUpdatedAt: null };
 const lead = verifiedOfficialLead({ provider: "greenhouse", boardToken: "acme",
   company: "Acme" }, posting, at);
+const embeddedPosting = { ...posting,
+  applicationUrl: "https://careers.acme.com/jobs/123456" };
+const embeddedLead = verifiedOfficialLead({ provider: "greenhouse", boardToken: "acme",
+  company: "Acme" }, embeddedPosting, at);
 const config = { ledgerTable: "openapply-staging-run-ledger", entitlementTable: "entitlements" };
 
 function fixture(options: { deleted?: boolean; profileMissing?: boolean; leadClosed?: boolean;
-  leadStale?: boolean; leadMutates?: boolean;
+  leadStale?: boolean; leadMutates?: boolean; embedded?: boolean;
+  embeddedUrlMutates?: boolean;
   leaseMissing?: boolean } = {}) {
   const seen: unknown[] = [];
   let leadReads = 0;
@@ -42,11 +47,14 @@ function fixture(options: { deleted?: boolean; profileMissing?: boolean; leadClo
     const key = command.input.Key as { pk: string; sk: string };
     if (key.pk === `LEAD#${lead.leadId}` && key.sk === "VERIFIED") {
       leadReads++;
-      return { Item: options.leadClosed ? { ...lead, status: "closed" }
-        : options.leadStale ? { ...lead, expiresAt: epoch - 1 }
-          : options.leadMutates && leadReads > 1 ? { ...lead,
-            provenance: { ...lead.provenance, descriptionText: "Changed after provider recheck" } }
-            : lead };
+      const selected = options.embedded ? embeddedLead : lead;
+      return { Item: options.leadClosed ? { ...selected, status: "closed" }
+        : options.leadStale ? { ...selected, expiresAt: epoch - 1 }
+          : options.leadMutates && leadReads > 1 ? { ...selected,
+            provenance: { ...selected.provenance, descriptionText: "Changed after provider recheck" } }
+            : options.embeddedUrlMutates && leadReads > 1 ? { ...selected,
+              embeddedApplicationUrl: "https://careers.acme.com/jobs/another" }
+              : selected };
     }
     if (key.pk !== `CANDIDATE#${candidateId}`) throw new Error("Cross-candidate read");
     if (key.sk === `TASK#${runId}`) return { Item: { pk: key.pk, sk: key.sk,
@@ -114,10 +122,24 @@ describe("capability-scoped preview binding", () => {
       .rejects.toThrow("changed");
   });
 
+  it("rejects a queued run whose lead changed to an embedded employer destination", async () => {
+    const store = fixture({ embedded: true });
+    const fetchPostings = vi.fn(async () => [embeddedPosting]);
+    await expect(load(store, fetchPostings))
+      .rejects.toThrow("Embedded employer posting is unavailable for preview");
+    expect(fetchPostings).not.toHaveBeenCalled();
+  });
+
   it("rejects a lead description changed between the two consistent reads", async () => {
     const store = fixture({ leadMutates: true });
     const fetchPostings = vi.fn(async () => [posting]);
     await expect(load(store, fetchPostings)).rejects.toThrow("changed during official revalidation");
     expect(fetchPostings).toHaveBeenCalledOnce();
+  });
+
+  it("rejects an employer destination added between consistent reads", async () => {
+    const store = fixture({ embeddedUrlMutates: true });
+    await expect(load(store, vi.fn(async () => [posting])))
+      .rejects.toThrow("Embedded employer posting is unavailable for preview");
   });
 });

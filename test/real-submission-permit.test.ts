@@ -28,12 +28,12 @@ const row = { pk: `CANDIDATE#${candidateId}`, sk: `REAL_SUBMISSION_PERMIT#${runI
 
 function store(item: unknown = row, deleted = false, currentPostingUrl = reviewedPostingUrl,
   currentVerifiedAtEpoch = reviewedVerifiedAtEpoch,
-  currentTitle = lead.provenance.title) {
+  currentTitle = lead.provenance.title, embeddedApplicationUrl?: string) {
   const db = { send: vi.fn(async (command: GetCommand) => {
     const key = command.input.Key as { sk: string };
     return { Item: key.sk === "DELETED" ? (deleted ? { pk: row.pk, sk: "DELETED" } : undefined)
       : key.sk === "VERIFIED" ? { ...lead, canonicalUrl: currentPostingUrl,
-        verifiedAtEpoch: currentVerifiedAtEpoch,
+        embeddedApplicationUrl, verifiedAtEpoch: currentVerifiedAtEpoch,
         provenance: { ...lead.provenance, title: currentTitle } } : item };
   }) } as unknown as Pick<DynamoDBDocumentClient, "send">;
   return new DynamoRealSubmissionPermit(db, "openapply-staging-run-ledger",
@@ -64,6 +64,9 @@ describe("one-run real submission permit", () => {
     expect(await store(row, false, reviewedPostingUrl, reviewedVerifiedAtEpoch + 1)
       .allows(candidateId, runId, job, 1, taskArn, now)).toBe(true);
     expect(await store(row, false, reviewedPostingUrl, reviewedVerifiedAtEpoch + 1, "New title")
+      .allows(candidateId, runId, job, 1, taskArn, now)).toBe(false);
+    expect(await store(row, false, reviewedPostingUrl, reviewedVerifiedAtEpoch,
+      lead.provenance.title, "https://careers.acme.com/jobs/109")
       .allows(candidateId, runId, job, 1, taskArn, now)).toBe(false);
   });
 
@@ -101,6 +104,8 @@ describe("one-run real submission permit", () => {
     expect(items[2]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: `CONSENT#${runId}` });
     expect(items[3]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: `DISPATCH#${runId}` });
     expect(items[4]?.ConditionCheck?.Key).toEqual({ pk: `LEAD#${leadId}`, sk: "VERIFIED" });
+    expect(items[4]?.ConditionCheck?.ConditionExpression)
+      .toContain("attribute_not_exists(embeddedApplicationUrl)");
     expect(items[4]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
       ":url": reviewedPostingUrl, ":verified": reviewedVerifiedAtEpoch,
     });

@@ -104,7 +104,7 @@ export class DynamoRealSubmissionPermit {
           ":queued": "queued" } } },
       { ConditionCheck: { TableName: this.table,
         Key: { pk: `LEAD#${leadId}`, sk: "VERIFIED" },
-        ConditionExpression: "#status=:open AND jobKey=:job AND canonicalUrl=:url AND expiresAt>:now AND verifiedAtEpoch=:verified",
+        ConditionExpression: "#status=:open AND jobKey=:job AND canonicalUrl=:url AND attribute_not_exists(embeddedApplicationUrl) AND expiresAt>:now AND verifiedAtEpoch=:verified",
         ExpressionAttributeNames: { "#status": "status" },
         ExpressionAttributeValues: { ":open": "open", ":job": jobKey,
           ":url": input.reviewedPostingUrl, ":now": input.nowEpoch,
@@ -168,6 +168,7 @@ export class DynamoRealSubmissionPermit {
     try { currentFingerprint = officialLeadReviewFingerprint(lead); }
     catch { return false; }
     return lead?.status === "open" && lead.jobKey === jobKey
+      && lead.embeddedApplicationUrl === undefined
       && lead.canonicalUrl === reviewedPostingUrl
       && currentFingerprint === reviewedLeadFingerprint
       && Number.isSafeInteger(lead.expiresAt) && lead.expiresAt > nowEpoch;

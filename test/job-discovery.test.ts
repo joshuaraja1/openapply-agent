@@ -41,6 +41,12 @@ describe("job seeker discovery", () => {
     expect(result.jobs[0]?.officialUrl).toBe(exactApply.canonicalUrl);
   });
 
+  it("does not offer an embedded employer destination before its adapter is reviewed", () => {
+    const embedded = lead(107, { applicationUrl: "https://careers.acme.com/jobs/107" });
+    expect(embedded.embeddedApplicationUrl).toBeDefined();
+    expect(matchedOfficialJobs([embedded], profile(), candidateId, now).jobs).toEqual([]);
+  });
+
   it("bounds pages to ten and refuses a profile for another tenant", () => {
     const leads = Array.from({ length: 12 }, (_, i) => lead(i + 100));
     expect(matchedOfficialJobs(leads, profile(), candidateId, now, 0)).toMatchObject({

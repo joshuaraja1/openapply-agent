@@ -50,6 +50,20 @@ describe("verified official hosted leads", () => {
     expect(() => verifiedOfficialLead(lever, posting("lever", "lever:acme:abc-123", "https://jobs.lever.co/acme/abc-123"), now)).toThrow();
   });
 
+  it("keeps a Greenhouse API employer URL separate from the exact board identity", () => {
+    const embedded = verifiedOfficialLead(greenhouse, { ...gh(),
+      applicationUrl: "https://careers.acme.com/openings/engineering?source=greenhouse" }, now);
+    expect(embedded.canonicalUrl).toBe("https://job-boards.greenhouse.io/acme/jobs/1234");
+    expect(embedded.embeddedApplicationUrl).toBe(
+      "https://careers.acme.com/openings/engineering?source=greenhouse");
+    expect(() => verifiedOfficialLead(greenhouse, { ...gh(),
+      applicationUrl: "https://127.0.0.1/jobs/1234" }, now)).toThrow("public hostname");
+    expect(() => verifiedOfficialLead(greenhouse, { ...gh(),
+      applicationUrl: "https://jobs.acme.internal/jobs/1234" }, now)).toThrow("public hostname");
+    expect(() => verifiedOfficialLead(greenhouse, { ...gh(),
+      applicationUrl: `https://careers.acme.com/${"a".repeat(2100)}` }, now)).toThrow("safe limit");
+  });
+
   it("uses stable job identity and separates cross-provider collisions", () => {
     const first = verifiedOfficialLead(greenhouse, gh(), now);
     const same = verifiedOfficialLead({ ...greenhouse, company: "Different public name" },
@@ -171,21 +185,22 @@ describe("official lead reconciliation", () => {
   it("isolates external embedded Greenhouse destinations without losing other jobs", async () => {
     const saved = store();
     const embedded = { ...gh(), id: "greenhouse:acme:5678",
-      applicationUrl: "https://careers.acme.example/jobs/5678" };
+      applicationUrl: "https://careers.acme.com/jobs/5678" };
     const result = await syncOfficialLeads(config, saved.api, { now,
       fetchJobs: async () => [gh(), embedded] });
-    expect(result).toEqual([{ provider: "greenhouse", accepted: 1, closed: 0,
+    expect(result).toEqual([{ provider: "greenhouse", accepted: 2, closed: 0,
       unsupported: 1, failed: false }]);
-    expect(saved.rows.size).toBe(1);
+    expect(saved.rows.size).toBe(2);
     expect(saved.rows.has(verifiedOfficialLead(greenhouse, gh(), now).leadId)).toBe(true);
+    expect(saved.rows.has(verifiedOfficialLead(greenhouse, embedded, now).leadId)).toBe(true);
     const duplicate = await syncOfficialLeads(config, saved.api, { now,
       fetchJobs: async () => [embedded, embedded] });
     expect(duplicate[0]?.failed).toBe(true);
-    expect(saved.rows.size).toBe(1);
+    expect(saved.rows.size).toBe(2);
     const malformed = await syncOfficialLeads(config, saved.api, { now,
       fetchJobs: async () => [gh(), { ...embedded, id: "greenhouse:acme:bad id" }] });
     expect(malformed[0]?.failed).toBe(true);
-    expect(saved.rows.size).toBe(1);
+    expect(saved.rows.size).toBe(2);
   });
   it("writes identity fences in a transactional DynamoDB upsert", async () => {
     const commands: unknown[] = [];

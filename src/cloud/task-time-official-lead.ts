@@ -61,6 +61,7 @@ export async function verifyTaskTimeOfficialLead(row: OfficialLeadRow,
   const refreshed = verifiedOfficialLead(source, matches[0]!, now);
   if (refreshed.leadId !== row.leadId || refreshed.jobKey !== row.jobKey
     || refreshed.sourceKey !== row.sourceKey || refreshed.canonicalUrl !== row.canonicalUrl
+    || refreshed.embeddedApplicationUrl !== row.embeddedApplicationUrl
     || refreshed.provenance.title !== row.provenance.title
     || refreshed.provenance.company !== row.provenance.company
     || refreshed.provenance.descriptionText !== row.provenance.descriptionText) {

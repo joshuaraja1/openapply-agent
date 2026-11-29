@@ -122,6 +122,7 @@ export async function issueReviewedStagingPermit(args: string[]): Promise<"dry-r
     || official.source.company.toLowerCase() !== run.job.employerId.toLowerCase()
     || official.postingId.toLowerCase() !== run.job.requisitionId.toLowerCase()
     || lead?.jobKey !== officialJobKey(run.job) || lead?.status !== "open"
+    || lead.embeddedApplicationUrl !== undefined
     || !Number.isSafeInteger(lead?.expiresAt) || lead.expiresAt <= now
     || !Number.isSafeInteger(lead?.verifiedAtEpoch)
     || lead.canonicalUrl !== input.reviewedPostingUrl) {

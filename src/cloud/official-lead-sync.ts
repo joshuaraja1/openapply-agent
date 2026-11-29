@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isIP } from "node:net";
 import { GetCommand, QueryCommand, TransactWriteCommand,
   type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
@@ -32,6 +33,9 @@ export type LeadMember = z.infer<typeof memberSchema>;
 export interface OfficialLeadRow {
   pk: string; sk: "VERIFIED"; status: "open"; leadId: string;
   job: OfficialJobIdentity; jobKey: string; canonicalUrl: string;
+  /** API-provided employer destination for a Greenhouse embedded board. This
+   * cannot be navigated or submitted until a reviewed adapter is enabled. */
+  embeddedApplicationUrl?: string | undefined;
   expiresAt: number; sourceKey: string; verifiedAt: string;
   verifiedAtEpoch: number;
   provenance: {
@@ -120,11 +124,18 @@ export function officialSourceRequest(source: OfficialLeadSource,
 }
 
 function postingUrl(raw: string): URL {
+  if (raw.length > 2048) throw new Error("Employer application URL exceeds the safe limit");
   const url = new URL(raw);
   if (url.protocol !== "https:" || url.username || url.password || url.port || url.hash) {
     throw new Error("Employer application URL is not an exact HTTPS posting");
   }
   return url;
+}
+
+function publicEmployerHost(hostname: string): boolean {
+  return hostname.includes(".") && !hostname.endsWith(".") && !isIP(hostname)
+    && hostname.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+    && !/(?:^|\.)(?:localhost|local|internal|invalid|test|example)$/.test(hostname);
 }
 
 /** Reconcile a provider API row against the source identifier and its public
@@ -143,11 +154,19 @@ export function verifiedOfficialLead(source: OfficialLeadSource, posting: Normal
     throw new Error("Official posting lacks a stable requisition or description");
   }
   const url = postingUrl(posting.applicationUrl);
-  const parts = url.pathname.split("/").filter(Boolean);
+  const embedded = source.provider === "greenhouse"
+    && !["boards.greenhouse.io", "job-boards.greenhouse.io"].includes(url.hostname.toLowerCase());
+  if (embedded && !publicEmployerHost(url.hostname.toLowerCase())) {
+    throw new Error("Embedded employer destination is not a public hostname");
+  }
+  const canonical = embedded
+    ? new URL(`https://job-boards.greenhouse.io/${employerId.toLowerCase()}/jobs/${requisitionId.toLowerCase()}`)
+    : url;
+  const parts = canonical.pathname.split("/").filter(Boolean);
   if (["apply", "application"].includes(parts.at(-1)?.toLowerCase() ?? "")) {
     parts.pop();
   }
-  const base = new URL(url.href);
+  const base = new URL(canonical.href);
   base.pathname = `/${parts.join("/")}`;
   const official = officialSourceForLead(base.href);
   if (!official || official.source.provider !== source.provider
@@ -169,9 +188,11 @@ export function verifiedOfficialLead(source: OfficialLeadSource, posting: Normal
   const leadId = uuidFromJobKey(jobKey);
   const epoch = Math.floor(at.getTime() / 1000);
   if (!Number.isSafeInteger(epoch) || epoch < 0) throw new Error("Invalid verification time");
-  url.search = "";
+  canonical.search = "";
   return { pk: `LEAD#${leadId}`, sk: "VERIFIED", status: "open", leadId,
-    job, jobKey, canonicalUrl: url.href, expiresAt: epoch + LEAD_TTL_SECONDS,
+    job, jobKey, canonicalUrl: canonical.href,
+    ...(embedded ? { embeddedApplicationUrl: url.href } : {}),
+    expiresAt: epoch + LEAD_TTL_SECONDS,
     sourceKey: sourceKey(source), verifiedAt: at.toISOString(), verifiedAtEpoch: at.getTime(),
     provenance: { kind: "official-ats-api", provider: source.provider,
       sourceUrl: sourceUrl({ ...source, enabled: true, allowedApplicationHosts: [] } as JobSource),
@@ -205,28 +226,17 @@ export async function syncOfficialLeads(configValue: unknown, store: OfficialLea
       const postings = await (dependencies.fetchJobs ?? fetchSource)(jobSource, now,
         config.maxJobsPerSource, officialSourceRequest(source, dependencies.network));
       if (postings.length > config.maxJobsPerSource) throw new Error("Official source was truncated");
-      // Greenhouse's official API can return an absolute_url on an employer
-      // domain for an embedded board. The hosted browser does not yet support
-      // that destination. Omit only that posting so one unsupported form does
-      // not prevent other verified jobs on the board from being discovered.
-      // Keep duplicate IDs and every malformed same-provider URL fail-closed.
+      // Greenhouse can publish an employer-hosted embedded application URL.
+      // Store it as separate provenance, but downstream run creation keeps
+      // these leads ineligible until the embedded adapter is reviewed.
       const postingIds = new Set<string>();
       const rows: OfficialLeadRow[] = [];
       for (const posting of postings) {
         if (postingIds.has(posting.id)) throw new Error("Official source repeated a requisition");
         postingIds.add(posting.id);
-        if (source.provider === "greenhouse" && posting.provider === "greenhouse"
-          && posting.id.startsWith(`greenhouse:${source.boardToken}:`)
-          && /^[a-z0-9_-]{1,128}$/i.test(posting.id.slice(`greenhouse:${source.boardToken}:`.length))
-          && posting.descriptionText.trim() && posting.descriptionText.length <= 100_000
-          && posting.title.length <= 300 && posting.company.length <= 300) {
-          const url = postingUrl(posting.applicationUrl);
-          if (!["boards.greenhouse.io", "job-boards.greenhouse.io"].includes(url.hostname.toLowerCase())) {
-            unsupported++;
-            continue;
-          }
-        }
-        rows.push(verifiedOfficialLead(source, posting, now));
+        const row = verifiedOfficialLead(source, posting, now);
+        if (row.embeddedApplicationUrl) unsupported++;
+        rows.push(row);
       }
       const current = new Set<string>();
       for (const row of rows) {

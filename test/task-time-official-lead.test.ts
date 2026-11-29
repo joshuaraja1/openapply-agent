@@ -37,6 +37,19 @@ describe("task-time official posting revalidation", () => {
       .rejects.toThrow("changed");
   });
 
+  it("rejects a changed employer destination even when the Greenhouse job ID is unchanged", async () => {
+    const original = { ...posting, applicationUrl: "https://careers.acme.com/jobs/123456" };
+    const cached = verifiedOfficialLead(source, original, first);
+    const current = await verifyTaskTimeOfficialLead(cached, cached.job, taskTime,
+      async () => [original]);
+    expect(current.embeddedApplicationUrl).toBe(original.applicationUrl);
+    await expect(verifyTaskTimeOfficialLead(cached, cached.job, taskTime,
+      async () => [{ ...original, applicationUrl: "https://careers.acme.com/jobs/other" }]))
+      .rejects.toThrow("changed");
+    await expect(verifyTaskTimeOfficialLead(cached, cached.job, taskTime,
+      async () => [posting])).rejects.toThrow("changed");
+  });
+
   it("rejects stale or cross-job cached metadata before a provider fetch", async () => {
     const cached = lead();
     const fetcher = vi.fn(async () => [posting]);

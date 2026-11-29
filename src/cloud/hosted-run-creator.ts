@@ -17,6 +17,7 @@ export interface VerifiedOfficialLead {
   leadId: string;
   job: OfficialJobIdentity;
   canonicalUrl: string;
+  embeddedApplicationUrl?: string | undefined;
   expiresAt: number;
   jobKey: string;
 }
@@ -80,6 +81,7 @@ export async function createTrustedApplicationRun(
   ]);
   const nowEpoch = Math.floor(now.getTime() / 1000);
   if (!Number.isSafeInteger(nowEpoch) || !lead || !profile || !objectExists
+    || lead.embeddedApplicationUrl !== undefined
     || lead.leadId !== input.leadId || lead.expiresAt <= nowEpoch
     || lead.jobKey !== officialJobKey(lead.job)
     || profile.candidateId !== candidateId
