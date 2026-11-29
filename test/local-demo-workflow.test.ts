@@ -254,4 +254,30 @@ describe("local durable fixture workflow", () => {
     expect(workflow.list().map(item => item.id)).toEqual(["first", "other-user"]);
     workflow.close();
   });
+
+  it("checks revocation again at the final click after asynchronous browser preparation", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-durable-demo-")); roots.push(root);
+    const workflow = new LocalDemoWorkflow(join(root, "workflow.sqlite"));
+    workflow.enqueue("fictional-user", { id: "revoked-before-click", jobId: "fixture-b",
+      applicant: { name: "Avery Example", email: "avery@example.invalid" },
+      resumePath: "/fixture/avery.pdf" });
+    const claim = workflow.claimNext("worker")!;
+    let continueBrowser!: () => void;
+    let clicks = 0;
+    const driver: FixtureDriver = { async prepare() { return { kind: "ready", checkpoint: {} }; },
+      async submit(_application, _attemptId, beforeFinalClick) {
+        await new Promise<void>(resolve => { continueBrowser = resolve; });
+        beforeFinalClick();
+        clicks++;
+        throw new Error("No fixture submit expected");
+      }, async findReceipt() { return null; } };
+    const ready = await workflow.prepareClaimed(claim.id, "worker", claim.leaseEpoch, driver);
+    const pending = workflow.submitReady(ready.id, "worker", ready.leaseEpoch, driver);
+    expect(workflow.get(ready.id)?.stage).toBe("SUBMITTING");
+    workflow.revokeUser("fictional-user");
+    continueBrowser();
+    expect((await pending).stage).toBe("SUBMISSION_UNKNOWN");
+    expect(clicks).toBe(0);
+    workflow.close();
+  });
 });

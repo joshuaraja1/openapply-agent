@@ -25,7 +25,8 @@ export interface FixtureDriver {
   >;
   requestVerification?(application: FixtureApplication, requestId: string): Promise<void>;
   completeVerification?(application: FixtureApplication, code: string): Promise<void>;
-  submit(application: FixtureApplication, attemptId: string): Promise<FixtureReceipt>;
+  submit(application: FixtureApplication, attemptId: string,
+    beforeFinalClick: () => void): Promise<FixtureReceipt>;
   findReceipt(application: FixtureApplication): Promise<FixtureReceipt | null>;
 }
 
@@ -341,7 +342,13 @@ export class LocalDemoWorkflow {
       this.db.exec("COMMIT");
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
     try {
-      const receipt = await driver.submit(asDriverInput(record), attemptId);
+      const receipt = await driver.submit(asDriverInput(record), attemptId, () => {
+        if (this.control(record.userId)?.dispatch_enabled === 0)
+          throw new Error("User dispatch paused or revoked before final click");
+        const current = this.get(id);
+        if (current?.stage !== "SUBMITTING" || current.attemptId !== attemptId)
+          throw new Error("Submit intent changed before final click");
+      });
       return this.confirm(id, receipt);
     } catch {
       this.db.prepare(`UPDATE demo_applications SET stage='SUBMISSION_UNKNOWN',
