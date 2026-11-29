@@ -6,7 +6,9 @@ const port = Number(process.env.PORT ?? "8080");
 const token = process.env.OPENAPPLY_SYNTHETIC_GATEWAY_TOKEN;
 
 export function makeSyntheticGateway(expectedToken) {
-  if (!expectedToken || expectedToken.length < 32) throw new Error("Gateway token unavailable");
+  if (typeof expectedToken !== "string" || !/^[\x21-\x7e]{32,}$/.test(expectedToken)) {
+    throw new Error("Gateway token unavailable");
+  }
   return createServer((request, response) => {
     response.setHeader("cache-control", "no-store");
     response.setHeader("x-content-type-options", "nosniff");
@@ -36,7 +38,8 @@ export function makeSyntheticGateway(expectedToken) {
 }
 
 if (process.env.OPENAPPLY_SYNTHETIC_GATEWAY_MAIN === "1") {
-  if (!token || token.length < 32 || !Number.isInteger(port) || port < 1 || port > 65535) {
+  if (typeof token !== "string" || !/^[\x21-\x7e]{32,}$/.test(token)
+    || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error("Synthetic gateway configuration unavailable");
   }
   const server = makeSyntheticGateway(token);

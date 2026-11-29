@@ -183,7 +183,7 @@ describe("trusted manifest ledger", () => {
   });
 
   it("transactionally checks retry links, prompt, approval, permit, and entitlement revision", async () => {
-    const { ledger, send } = fixture();
+    const { ledger, send, vault } = fixture();
     vi.spyOn(ledger, "loadCurrentRun").mockResolvedValue({ ...retryRun,
       leaseToken, postUrl, receiptArtifactId });
     vi.spyOn(ledger, "loadExactAnswer").mockResolvedValue({ promptId,
@@ -241,6 +241,29 @@ describe("trusted manifest ledger", () => {
     expect(keys).toContain(`APPROVED_FORM_MANIFEST#${retryRunId}`);
     expect(entries.some(entry => entry.ConditionCheck?.Key?.sk === "ACCESS_STATE"
       && entry.ConditionCheck.TableName === "openapply-staging-entitlements")).toBe(true);
+    const providerTokens = [{ name: "authenticity_token", value: "observed-token" }];
+    const files = [{ name: "resume", filename: "resume.pdf",
+      contentType: "application/pdf", sha256: "e".repeat(64) }];
+    const providerRecord: ManifestVersionRecord = { ...record,
+      providerMaterials: { attestationId: "00000000-0000-4000-8000-000000000014",
+        sha256: createHash("sha256").update(JSON.stringify({ providerTokens, files }))
+          .digest("hex"), fileArtifactId: "00000000-0000-4000-8000-000000000015",
+        capturedAtEpoch: now - 10, expiresAtEpoch: now + 100 } };
+    vault.readApprovedFormVerified.mockResolvedValueOnce(Buffer.from(JSON.stringify({
+      candidateId, runId: retryRunId, leaseToken, jobKey, leadId,
+      consentVersion: 1, postUrl, answers: [{ name: "email", value: "a@example.com" }],
+      providerTokens, files })));
+    await ledger.commitManifestVersion(providerRecord);
+    const providerTransaction = send.mock.calls.map(([command]) => command)
+      .filter(command => command instanceof TransactWriteCommand).at(-1) as TransactWriteCommand;
+    const providerCheck = providerTransaction.input.TransactItems?.find(entry =>
+      entry.ConditionCheck?.Key?.sk
+        === `PROVIDER_INPUTS#${retryRunId}#${providerRecord.providerMaterials!.attestationId}`)
+      ?.ConditionCheck;
+    expect(providerCheck?.ConditionExpression).toContain("materialsSha256=:digest");
+    expect(providerCheck?.ConditionExpression).toContain("fileArtifactId=:file");
+    expect(providerCheck?.ExpressionAttributeValues?.[":file"])
+      .toBe(providerRecord.providerMaterials!.fileArtifactId);
     committed = true;
     const originalSend = send.getMockImplementation()!;
     send.mockImplementation(async command => {

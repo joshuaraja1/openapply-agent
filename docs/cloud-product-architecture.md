@@ -3,9 +3,10 @@
 Status: staging architecture, not a public autonomous release. The Cloudflare
 front door, AWS queue and ledger, private artifact bucket, and on-demand
 Fargate launcher are deployed. The launcher currently permits one preview
-browser task and forces real employer submission off. Draft submission and
-handoff code has controlled tests but is not deployed as a live application
-runner.
+browser task and forces real employer submission off. Synthetic two-job-seeker
+backlog and submit-boundary crash drills passed on November 29; they did not
+reach employers or establish production capacity. Draft submission and handoff
+code has controlled tests but is not deployed as a live application runner.
 
 ## Decision
 
@@ -114,9 +115,12 @@ verified history, preferences, account sessions, provider allowlist, and
 durable submit journal are present and the exact provider receipt is proven on
 a consented live application. Current controlled Greenhouse HTML-form tests do
 not establish coverage for iframe, custom-control, or cross-host forms. The
-two-job-seeker scaling and crash drill, 14-day monitored beta, and independent
-human security assessment remain release gates. A cloud deployment by itself
-does not prove the 99% autonomous-completion goal.
+synthetic two-job-seeker scaling and crash gate passed in staging, as recorded
+in [the backlog evidence](aws-two-seeker-drill-evidence-2026-11-29.md) and
+[crash evidence](aws-synthetic-crash-evidence-2026-11-29.md). A consented
+real-provider restart, measured production capacity, the 14-day monitored beta,
+and independent human security assessment remain release gates. A cloud
+deployment by itself does not prove the 99% autonomous-completion goal.
 
 ## Staging infrastructure check, 2026-11-28
 
@@ -127,6 +131,6 @@ The queue has SQS-managed encryption, explicit deduplication IDs, and a
 three-receive dead-letter policy. The artifact bucket reports all four S3
 public-access blocks enabled. The Fargate launcher is deployed with a one-task
 ceiling and preview-only task definition; a read-only preflight found zero
-running tasks and both staging slots clear. A two-job-seeker synthetic backlog
-and crash drill is prepared but not yet run. No live employer submission is
-enabled.
+running tasks and both staging slots clear. This was the November 28 snapshot;
+the synthetic two-job-seeker backlog and crash drills were completed the next
+day. No live employer submission is enabled.

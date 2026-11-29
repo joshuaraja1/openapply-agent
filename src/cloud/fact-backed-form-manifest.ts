@@ -11,6 +11,19 @@ import type { ApprovedEmployerFormManifest } from "./approved-employer-form.js";
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const digest = /^[a-f0-9]{64}$/;
 const fieldName = /^[A-Za-z][A-Za-z0-9_\[\].-]{0,127}$/;
+const safeFilename = /^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/;
+
+/** Create-only trusted owner record, independent of the browser task. Its
+ * writer must verify the exact job PDF bytes before attesting a file. */
+export interface VerifiedProviderMaterials {
+  attestationId: string; candidateId: string; runId: string; jobKey: string;
+  leadId: string; leaseToken: string; consentVersion: number;
+  postUrl: string; formFingerprint: string;
+  capturedAtEpoch: number; expiresAtEpoch: number;
+  hiddenValues: { name: string; value: string }[];
+  files: { name: string; artifactId: string; filename: string;
+    contentType: "application/pdf"; sha256: string; sizeBytes: number }[];
+}
 
 export interface FactBackedRun {
   candidateId: string; runId: string; subjectId: string;
@@ -56,6 +69,10 @@ export interface FactBackedManifestPorts {
    * consent and lease; never rewrite the approved answer or source metadata. */
   loadExactAnswer(candidateId: string, runId: string,
     questionFingerprint: string): Promise<ExactQuestionAnswer | null>;
+  /** Strongly read an independent, create-only attestation. The adapter must
+   * never accept a browser-authored hidden value or PDF verification claim. */
+  loadVerifiedProviderMaterials?(candidateId: string, runId: string,
+    formFingerprint: string): Promise<VerifiedProviderMaterials | null>;
   /** KMS-encrypted, create-only object under approved-forms/. */
   putEncryptedManifest(candidateId: string, runId: string,
     artifactId: string, bytes: Uint8Array): Promise<void>;
@@ -79,6 +96,8 @@ export interface ManifestVersionRecord {
     sourceLeaseToken: string; sourceConsentVersion: number;
     questionFingerprint: string; answerSha256: string;
     reviewedLeadFingerprint: string }[];
+  providerMaterials?: { attestationId: string; sha256: string;
+    fileArtifactId?: string; capturedAtEpoch: number; expiresAtEpoch: number };
 }
 
 /** Only raise this when the ledger confirms that its create transaction did
@@ -135,8 +154,8 @@ function validateApprovedAnswer(answer: ExactQuestionAnswer, run: FactBackedRun,
   return question.kind === "text" || question.kind === "textarea";
 }
 
-/** Trusted owner only. It cannot authorize hidden provider tokens, cookies, or
- * uploads: those require separate, independently captured provenance. */
+/** Trusted owner only. Hidden values and PDF metadata require a separate
+ * create-only owner attestation. Cookies remain unsupported. */
 export async function issueFactBackedFormManifest(candidateId: string, runId: string,
   ports: FactBackedManifestPorts): Promise<ManifestVersionRecord> {
   uuid.parse(candidateId); uuid.parse(runId);
@@ -181,12 +200,49 @@ export async function issueFactBackedFormManifest(candidateId: string, runId: st
       requisitionId: run.job.requisitionId })
     || snapshot.formFingerprint !== greenhouseFormFingerprint(snapshot)
     || snapshot.questions.length < 1 || snapshot.questions.length > 80
-    || snapshot.hiddenNames.length > 0
+    || snapshot.hiddenNames.length > 20
+    || new Set(snapshot.hiddenNames).size !== snapshot.hiddenNames.length
+    || snapshot.hiddenNames.some(name => !fieldName.test(name)
+      || snapshot.questions.some(question => question.name === name))
     || new Set(snapshot.questions.map(question => question.name)).size !== snapshot.questions.length) {
     throw new Error("Complete attested employer form unavailable");
   }
   const answers: { name: string; value: string }[] = [];
   const approvedQuestions: ManifestVersionRecord["approvedQuestions"] = [];
+  const fileQuestions = snapshot.questions.filter(question => question.kind === "file");
+  if (fileQuestions.length > 1 || fileQuestions.some(question => question.multiple)) {
+    throw new Error("Employer upload needs separate review");
+  }
+  let materials: VerifiedProviderMaterials | null = null;
+  if (snapshot.hiddenNames.length || fileQuestions.length) {
+    materials = await ports.loadVerifiedProviderMaterials?.(candidateId, runId,
+      snapshot.formFingerprint) ?? null;
+    const now = Math.floor(Date.now() / 1000);
+    if (!materials || !uuid.safeParse(materials.attestationId).success
+      || materials.candidateId !== candidateId || materials.runId !== runId
+      || materials.jobKey !== jobKey || materials.leadId !== run.leadId
+      || materials.leaseToken !== run.leaseToken
+      || materials.consentVersion !== run.consentVersion
+      || materials.postUrl !== run.postUrl
+      || materials.formFingerprint !== snapshot.formFingerprint
+      || !Number.isSafeInteger(materials.capturedAtEpoch)
+      || !Number.isSafeInteger(materials.expiresAtEpoch)
+      || materials.capturedAtEpoch > now || materials.expiresAtEpoch <= now
+      || materials.expiresAtEpoch - materials.capturedAtEpoch > 600
+      || materials.hiddenValues.length !== snapshot.hiddenNames.length
+      || materials.hiddenValues.some((item, index) =>
+        item.name !== snapshot.hiddenNames[index]
+        || item.value.length < 1 || item.value.length > 4096
+        || /[\u0000-\u001f\u007f]/.test(item.value))
+      || materials.files.length > 1
+      || materials.files.some(item => !uuid.safeParse(item.artifactId).success
+        || !fieldName.test(item.name) || !safeFilename.test(item.filename)
+        || item.contentType !== "application/pdf" || !digest.test(item.sha256)
+        || !Number.isSafeInteger(item.sizeBytes) || item.sizeBytes < 1
+        || item.sizeBytes > 2 * 1024 * 1024)) {
+      throw new Error("Verified provider materials unavailable");
+    }
+  }
   for (const question of snapshot.questions) {
     if (!fieldName.test(question.name) || !digest.test(question.fingerprint)) {
       throw new Error("Employer form field changed");
@@ -196,6 +252,18 @@ export async function issueFactBackedFormManifest(candidateId: string, runId: st
       formFingerprint: snapshot.formFingerprint, question: rawQuestion })).digest("hex");
     if (question.fingerprint !== expectedQuestionFingerprint) {
       throw new Error("Employer question fingerprint changed");
+    }
+    if (question.kind === "file") {
+      if (question.inputType !== "file" || question.choices.length > 0) {
+        throw new Error("Employer upload control changed");
+      }
+      const file = materials?.files.find(item => item.name === question.name);
+      if (file && question.accept && !question.accept.split(",").map(value => value.trim())
+        .some(value => value === "application/pdf" || value === ".pdf")) {
+        throw new Error("Employer upload type changed");
+      }
+      if (question.required && !file) throw new Error("Verified job PDF unavailable");
+      continue;
     }
     const value = knownValue(question, identity.email, identity.phone);
     if (value !== null) { answers.push({ name: question.name, value }); continue; }
@@ -215,13 +283,24 @@ export async function issueFactBackedFormManifest(candidateId: string, runId: st
     }
   }
   if (answers.length < 1 || answers.length > 100
+    || answers.length + (materials?.hiddenValues.length ?? 0)
+      + (materials?.files.length ?? 0) > 100
+    || materials?.files.some(file => !fileQuestions.some(question => question.name === file.name))
     || new Set(approvedQuestions.map(item => item.promptId)).size !== approvedQuestions.length) {
     throw new Error("Employer form answers unavailable");
   }
   const manifest: ApprovedEmployerFormManifest = { candidateId, runId,
     leaseToken: run.leaseToken, jobKey, leadId: run.leadId,
     consentVersion: run.consentVersion, postUrl: run.postUrl,
-    answers, providerTokens: [], files: [] };
+    answers, providerTokens: materials?.hiddenValues ?? [],
+    files: materials?.files.map(({ name, filename, contentType, sha256 }) =>
+      ({ name, filename, contentType, sha256 })) ?? [] };
+  const providerMaterials = materials ? { attestationId: materials.attestationId,
+    sha256: createHash("sha256").update(JSON.stringify({
+      providerTokens: manifest.providerTokens, files: manifest.files })).digest("hex"),
+    ...(materials.files[0] ? { fileArtifactId: materials.files[0].artifactId } : {}),
+    capturedAtEpoch: materials.capturedAtEpoch,
+    expiresAtEpoch: materials.expiresAtEpoch } : undefined;
   const bytes = Buffer.from(JSON.stringify(manifest));
   const artifactId = (() => {
     const digest = createHash("sha256").update(JSON.stringify({ candidateId, runId,
@@ -238,7 +317,8 @@ export async function issueFactBackedFormManifest(candidateId: string, runId: st
     receiptArtifactId: run.receiptArtifactId,
     profileArtifactId: run.profileArtifactId, profileSha256,
     formFingerprint: snapshot.formFingerprint, postUrl: run.postUrl,
-    leaseToken: run.leaseToken, consentVersion: run.consentVersion, approvedQuestions };
+    leaseToken: run.leaseToken, consentVersion: run.consentVersion, approvedQuestions,
+    ...(providerMaterials ? { providerMaterials } : {}) };
   try {
     const attempt = await ports.reserveManifestAttempt(record);
     if (attempt === "created") {

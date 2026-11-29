@@ -16,6 +16,13 @@ Parameters:
     Type: String
   ArtifactKmsKeyArn:
     Type: String
+  EnableTrustedCaptureRole:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+
+Conditions:
+  CaptureRoleEnabled: !Equals [!Ref EnableTrustedCaptureRole, 'true']
 
 Resources:
   # No writer is granted here. A separately reviewed first-party capture
@@ -91,8 +98,54 @@ Resources:
           ARTIFACT_BUCKET: !Ref ArtifactBucketName
           ARTIFACT_KMS_KEY_ARN: !Ref ArtifactKmsKeyArn
 
+  # Dormant until a separately reviewed sender and consented exact-job
+  # response parser exist. Browser task roles must never assume this role.
+  CaptureEvidenceRole:
+    Type: AWS::IAM::Role
+    Condition: CaptureRoleEnabled
+    Properties:
+      RoleName: !Sub 'openapply-${Environment}-trusted-capture-evidence-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: CaptureExactReceiptEvidence
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerTableName}'
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt EmployerAttestationTable.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucketName}/candidates/*/runs/*/receipts/*'
+              - Effect: Allow
+                Action: [kms:GenerateDataKey, kms:Decrypt]
+                Resource: !Ref ArtifactKmsKeyArn
+                Condition:
+                  StringEquals:
+                    kms:EncryptionContext:application: openapply
+                    kms:EncryptionContext:version: '1'
+                  'Null':
+                    kms:EncryptionContext:candidateId: 'false'
+                    kms:EncryptionContext:artifactId: 'false'
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt VerifierFunction.Arn
+
 Outputs:
   TrustedVerifierFunctionArn:
     Value: !GetAtt VerifierFunction.Arn
   EmployerAttestationTableName:
     Value: !Ref EmployerAttestationTable
+  CaptureEvidenceRoleArn:
+    Condition: CaptureRoleEnabled
+    Value: !GetAtt CaptureEvidenceRole.Arn
