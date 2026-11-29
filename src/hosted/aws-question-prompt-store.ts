@@ -33,6 +33,7 @@ const snapshotSchema = z.strictObject({
 });
 const payloadSchema = z.strictObject({
   candidateId: uuid, runId: uuid, subjectId: z.string().min(1).max(200),
+  leadId: uuid, reviewedLeadFingerprint: digest,
   promptId: uuid, leaseToken: uuid, consentVersion: z.number().int().positive(),
   jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/),
   embedUrl: z.url().max(4096), postUrl: z.url().max(4096),
@@ -75,7 +76,8 @@ const rowSchema = z.object({ pk: z.string(), sk: z.string(),
   capturedAtEpoch: z.number().int(), expiresAtEpoch: z.number().int(),
   consentVersion: z.number().int().positive(), state: z.literal("needs_human"),
   attestedBy: reviewer, snapshotSha256: digest, leaseToken: uuid,
-  leadId: uuid, reviewedLeadFingerprint: digest });
+  leadId: uuid, reviewedLeadFingerprint: digest,
+  signedPayload: payloadSchema, signatureBase64: z.base64().max(256) });
 const MAX_PROMPT_SECONDS = 7 * 24 * 60 * 60;
 
 function sha256(value: unknown): string {
@@ -108,8 +110,10 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
 
   async createSignedPrompt(value: unknown): Promise<void> {
     const { payload, signatureBase64 } = signedSchema.parse(value);
+    const signingBytes = canonicalQuestionPromptPayload(payload);
+    if (signingBytes.byteLength > 100_000) throw new Error("Question capture is too large");
     const publicKey = this.keys.get(payload.attestedBy);
-    if (!publicKey || !verify(null, canonicalQuestionPromptPayload(payload), publicKey,
+    if (!publicKey || !verify(null, signingBytes, publicKey,
       Buffer.from(signatureBase64, "base64"))) throw new Error("Independent question attestation unavailable");
     const now = this.nowEpoch();
     const capturedQuestion = payload.snapshot.questions.find(item =>
@@ -149,6 +153,7 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
     const run = runSchema.parse(await read(`RUN#${payload.runId}`));
     if (run.candidateId !== payload.candidateId || run.runId !== payload.runId
       || run.subjectId !== payload.subjectId || run.consentVersion !== payload.consentVersion
+      || run.leadId !== payload.leadId
       || run.jobKey !== payload.jobKey || officialJobKey(run.job) !== payload.jobKey
       || !isExactGreenhouseEmbed(payload.embedUrl, {
         boardToken: run.job.employerId, requisitionId: run.job.requisitionId })
@@ -167,7 +172,8 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
     let leadFingerprint: string;
     try { leadFingerprint = officialLeadReviewFingerprint(lead); }
     catch { throw new Error("Verified employer lead unavailable"); }
-    if (intent || dispatch?.candidateId !== payload.candidateId
+    if (intent || leadFingerprint !== payload.reviewedLeadFingerprint
+      || dispatch?.candidateId !== payload.candidateId
       || dispatch.runId !== payload.runId || dispatch.state !== "launched"
       || task?.candidateId !== payload.candidateId || task.runId !== payload.runId
       || task.state !== "started" || task.realSubmission !== true
@@ -261,7 +267,8 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
         questionText: payload.question.question, capturedAtEpoch: payload.capturedAtEpoch,
         expiresAtEpoch: payload.expiresAtEpoch, consentVersion: payload.consentVersion,
         state: "needs_human", attestedBy: payload.attestedBy,
-        snapshotSha256: payload.snapshotSha256, leaseToken: payload.leaseToken },
+        snapshotSha256: payload.snapshotSha256, leaseToken: payload.leaseToken,
+        signedPayload: payload, signatureBase64 },
         ConditionExpression: "attribute_not_exists(pk)" } },
     ] }));
   }
@@ -275,10 +282,29 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
     if (!parsed.success) return undefined;
     const value = parsed.data;
     const now = this.nowEpoch();
+    const signed = value.signedPayload;
+    const signedBytes = canonicalQuestionPromptPayload(signed);
+    const publicKey = this.keys.get(signed.attestedBy);
     if (value.pk !== itemKey.pk || value.sk !== itemKey.sk
       || value.candidateId !== candidateId || value.runId !== runId
       || value.promptId !== promptId || value.jobKey !== officialJobKey(value.job)
-      || !this.keys.has(value.attestedBy) || !Number.isSafeInteger(now)
+      || value.attestedBy !== signed.attestedBy || !publicKey
+      || value.candidateId !== signed.candidateId || value.runId !== signed.runId
+      || value.subjectId !== signed.subjectId || value.promptId !== signed.promptId
+      || value.leadId !== signed.leadId
+      || value.reviewedLeadFingerprint !== signed.reviewedLeadFingerprint
+      || value.jobKey !== signed.jobKey || value.formFingerprint !== signed.formFingerprint
+      || value.questionFingerprint !== signed.questionFingerprint
+      || value.questionText !== signed.question.question
+      || value.capturedAtEpoch !== signed.capturedAtEpoch
+      || value.expiresAtEpoch !== signed.expiresAtEpoch
+      || value.consentVersion !== signed.consentVersion
+      || value.leaseToken !== signed.leaseToken
+      || value.snapshotSha256 !== signed.snapshotSha256
+      || signedBytes.byteLength > 100_000
+      || !verify(null, signedBytes, publicKey,
+        Buffer.from(value.signatureBase64, "base64"))
+      || !Number.isSafeInteger(now)
       || now < value.capturedAtEpoch || now >= value.expiresAtEpoch
       || value.expiresAtEpoch - value.capturedAtEpoch > MAX_PROMPT_SECONDS) return undefined;
     // The owner has finished the browser task. Its lease and short permit may

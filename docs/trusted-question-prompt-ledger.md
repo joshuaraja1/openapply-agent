@@ -12,7 +12,10 @@ digest. The signature binds the job seeker and subject, exact run and job,
 original owner lease token, consent version, embed and POST URLs, full form
 snapshot, selected question, capture time, seven-day maximum expiry, and
 reviewer identity. Hidden field names are signed; hidden values are never
-captured. The writer recomputes the #334 form and question fingerprints and
+captured. The bounded canonical signed payload and signature are saved with the
+prompt row. Every read verifies the signature and all projected row fields;
+`attestedBy` alone is never accepted as proof because other staging roles can
+write generic ledger items. The writer recomputes the #334 form and question fingerprints and
 rejects changed or duplicate fields.
 
 Prompt creation happens **before submit intent**, while the cloud task owns a
