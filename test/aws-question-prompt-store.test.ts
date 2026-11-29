@@ -32,8 +32,18 @@ const snapshot = { jobKey,
   embedUrl: "https://job-boards.greenhouse.io/embed/job_app?for=example&token=12345",
   postUrl: "https://boards.greenhouse.io/example/jobs/12345/apply",
   formFingerprint, hiddenNames, questions: [{ ...question, fingerprint: questionFingerprint }] };
+const lead = { status: "open", leadId, jobKey,
+  canonicalUrl: "https://boards.greenhouse.io/example/jobs/12345",
+  sourceKey: `SOURCE#${"f".repeat(64)}`, embeddedApplicationUrl: undefined,
+  expiresAt: 1_800_000_900, verifiedAtEpoch: 1_800_000_000,
+  provenance: { kind: "official-ats-api", provider: "greenhouse",
+    sourceUrl: "https://boards-api.greenhouse.io/v1/boards/example/jobs/12345",
+    title: "Engineer", company: "Example", location: null,
+    descriptionText: "Build things", sourcePublishedAt: null } };
+const leadFingerprint = officialLeadReviewFingerprint(lead);
 const base = {
-  candidateId, runId, subjectId: "user-1", promptId, leaseToken,
+  candidateId, runId, subjectId: "user-1", leadId,
+  reviewedLeadFingerprint: leadFingerprint, promptId, leaseToken,
   consentVersion: 1, jobKey,
   embedUrl: "https://job-boards.greenhouse.io/embed/job_app?for=example&token=12345",
   postUrl: "https://boards.greenhouse.io/example/jobs/12345/apply",
@@ -46,15 +56,6 @@ function signed(payload: typeof base = base) {
   return { payload, signatureBase64: sign(null, canonicalQuestionPromptPayload(payload),
     privateKey).toString("base64") };
 }
-const lead = { status: "open", leadId, jobKey,
-  canonicalUrl: "https://boards.greenhouse.io/example/jobs/12345",
-  sourceKey: `SOURCE#${"f".repeat(64)}`, embeddedApplicationUrl: undefined,
-  expiresAt: 1_800_000_900, verifiedAtEpoch: 1_800_000_000,
-  provenance: { kind: "official-ats-api", provider: "greenhouse",
-    sourceUrl: "https://boards-api.greenhouse.io/v1/boards/example/jobs/12345",
-    title: "Engineer", company: "Example", location: null,
-    descriptionText: "Build things", sourcePublishedAt: null } };
-const leadFingerprint = officialLeadReviewFingerprint(lead);
 function fixture(overrides: { deleted?: boolean; dispatch?: Record<string, unknown>;
   consent?: Record<string, unknown>; prompt?: Record<string, unknown>;
   lease?: Record<string, unknown>; permit?: Record<string, unknown>;
@@ -124,7 +125,8 @@ describe("trusted question prompt ledger", () => {
     expect(tx.input.TransactItems?.[11]?.Put?.Item).toMatchObject({
       candidateId, runId, subjectId: base.subjectId, promptId, jobKey,
       questionText: question.question, attestedBy: reviewer,
-      state: "needs_human" });
+      state: "needs_human", signedPayload: base,
+      signatureBase64: signed().signatureBase64 });
   });
 
   it("rejects unsigned, modified, expired, and mismatched captures before writing", async () => {
@@ -197,15 +199,18 @@ describe("trusted question prompt ledger", () => {
       capturedAtEpoch: base.capturedAtEpoch, expiresAtEpoch: base.expiresAtEpoch,
       consentVersion: 1, state: "needs_human", attestedBy: reviewer,
       snapshotSha256: base.snapshotSha256, leaseToken, leadId,
-      reviewedLeadFingerprint: leadFingerprint };
+      reviewedLeadFingerprint: leadFingerprint, signedPayload: base, signatureBase64: signed().signatureBase64 };
     const handoff = { state: "needs_human", handoffStatus: "needs-human", candidateId, runId,
       handoffLeaseToken: leaseToken, handoffArtifactId: promptId,
       handoffSha256: "a".repeat(64) };
     const active = fixture({ prompt, dispatch: handoff });
     expect(await active.store.loadTrustedPrompt(candidateId, runId, promptId))
       .toMatchObject({ candidateId, runId, promptId, questionText: question.question });
+    const delayedPayload = { ...base, expiresAtEpoch: base.capturedAtEpoch + 86400 };
     const delayed = fixture({ prompt: { ...prompt,
-      expiresAtEpoch: base.capturedAtEpoch + 86400 }, dispatch: handoff,
+      expiresAtEpoch: delayedPayload.expiresAtEpoch,
+      signedPayload: delayedPayload,
+      signatureBase64: signed(delayedPayload).signatureBase64 }, dispatch: handoff,
       now: base.capturedAtEpoch + 3600 });
     expect(await delayed.store.loadTrustedPrompt(candidateId, runId, promptId))
       .toMatchObject({ promptId });
@@ -213,6 +218,13 @@ describe("trusted question prompt ledger", () => {
       { prompt, dispatch: handoff, deleted: true },
       { prompt, dispatch: handoff, consent: { runId, version: 1, state: "revoked", scope: "apply-one-job" } },
       { prompt: { ...prompt, questionText: "" }, dispatch: handoff },
+      { prompt: { ...prompt, questionText: "Forged question" }, dispatch: handoff },
+      { prompt: { ...prompt, reviewedLeadFingerprint: "a".repeat(64) },
+        dispatch: handoff },
+      { prompt: { ...prompt, signatureBase64: Buffer.alloc(64).toString("base64") },
+        dispatch: handoff },
+      { prompt: { ...prompt, signedPayload: { ...base, promptId: leaseToken } },
+        dispatch: handoff },
       { prompt, dispatch: handoff, now: base.expiresAtEpoch },
       { prompt, dispatch: { ...handoff, handoffLeaseToken: promptId } },
       { prompt, dispatch: { ...handoff, state: "launched" } },
@@ -223,6 +235,24 @@ describe("trusted question prompt ledger", () => {
       const { store } = fixture(options);
       expect(await store.loadTrustedPrompt(candidateId, runId, promptId)).toBeUndefined();
     }
+  });
+
+
+  it("rejects a forged row naming an allowed reviewer without signed evidence", async () => {
+    const forged = { pk: `CANDIDATE#${candidateId}`,
+      sk: `QUESTION_PROMPT#${runId}#${promptId}`,
+      candidateId, runId, subjectId: base.subjectId, promptId, job, jobKey,
+      formFingerprint: base.formFingerprint,
+      questionFingerprint: base.questionFingerprint, questionText: question.question,
+      capturedAtEpoch: base.capturedAtEpoch, expiresAtEpoch: base.expiresAtEpoch,
+      consentVersion: 1, state: "needs_human", attestedBy: reviewer,
+      snapshotSha256: base.snapshotSha256, leaseToken, leadId,
+      reviewedLeadFingerprint: leadFingerprint };
+    const handoff = { state: "needs_human", handoffStatus: "needs-human", candidateId,
+      runId, handoffLeaseToken: leaseToken, handoffArtifactId: promptId,
+      handoffSha256: "a".repeat(64) };
+    const { store } = fixture({ prompt: forged, dispatch: handoff });
+    expect(await store.loadTrustedPrompt(candidateId, runId, promptId)).toBeUndefined();
   });
 
   it("does not retry a changed or duplicate prompt after a conditional collision", async () => {
