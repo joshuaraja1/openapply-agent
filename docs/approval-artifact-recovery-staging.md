@@ -35,8 +35,22 @@ and delete versions only under `candidates/*/question-approvals/*`; it cannot
 read answers, issue approvals, or submit applications.
 
 First invoke a scheduled event with the rule disabled against disposable
-synthetic attempts, then turn on the rule. Watch only aggregate `due`,
-`claimed`, `skipped`, `preserved`, `purged`, `pending`, and `failed` counts.
-If `failed` grows, disable the rule and inspect infrastructure errors without
-logging answer text, job seeker IDs, or object keys. The worker is separate
-from the browser task and cannot enable real employer submission.
+synthetic attempts, then turn on the rule. Each tick emits CloudWatch embedded
+metrics in the `OpenApply/Staging` namespace: `ApprovalRecoveryDue`,
+`ApprovalRecoveryHasMoreDue`, `ApprovalRecoveryOldestOverdueSeconds`, and
+`ApprovalRecoveryFailed`. `HasMoreDue` is 1 when the bounded first page has a
+continuation key; it is a saturation signal, not a total backlog count.
+`OldestOverdueSeconds` comes from the first item in the due index. Neither
+metric requires a second query or a table scan. GSI propagation can delay
+visibility briefly, so treat these as operational signals, not proof of zero
+pending artifacts.
+
+Before enabling the schedule, create alarms for `HasMoreDue=1` on three
+consecutive five-minute periods, `OldestOverdueSeconds>900` on three periods,
+any sustained nonzero `Failed`, and any Lambda `Errors` (for query or setup
+failures that occur before metric emission). A saturated page means a five-minute
+schedule can process at most 300 attempts per hour; stop increasing approval
+traffic until the backlog clears or a separately reviewed capacity change is
+made. If `Failed` grows, disable the rule and inspect infrastructure errors
+without logging answer text, job seeker IDs, or object keys. The worker is
+separate from the browser task and cannot enable real employer submission.
