@@ -220,12 +220,17 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
       Key: key, ConsistentRead: true }));
     let preserve = false;
     if (approval.Item) {
-      const row = rowSchema.parse(approval.Item);
-      if (row.pk !== key.pk || row.sk !== key.sk || row.candidateId !== candidateId
-        || row.runId !== runId || row.promptId !== promptId) {
+      const activeRow = rowSchema.safeParse(approval.Item);
+      const revokedRow = tombstoneSchema.safeParse(approval.Item);
+      const row = activeRow.success ? activeRow.data
+        : revokedRow.success ? revokedRow.data : undefined;
+      if (!row || row.pk !== key.pk || row.sk !== key.sk
+        || row.candidateId !== candidateId || row.runId !== runId
+        || row.promptId !== promptId) {
         throw new Error("Question approval row identity mismatch");
       }
-      preserve = row.state === "active" && row.answerArtifactId === attempt.artifactId;
+      preserve = activeRow.success && activeRow.data.state === "active"
+        && activeRow.data.answerArtifactId === attempt.artifactId;
     }
     if (!preserve) await this.vault.deleteArtifact(candidateId, attempt.artifactId);
     return preserve ? "preserved" : "purged";

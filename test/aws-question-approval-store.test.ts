@@ -118,6 +118,23 @@ describe("Dynamo question approval store", () => {
     expect(deleteArtifact).not.toHaveBeenCalled();
   });
 
+  it("purges an orphan after a revoke-first tombstone wins the race", async () => {
+    const artifactId = "00000000-0000-4000-8000-000000000010";
+    const pending = { pk, sk: `QUESTION_APPROVAL_ATTEMPT#${runId}#${promptId}`,
+      candidateId, runId, promptId, artifactId, state: "reconciling",
+      expiresAtEpoch: record.createdAtEpoch + 900 };
+    const tombstone = { pk, sk, candidateId, runId, promptId,
+      state: "revoked", version: 1 };
+    const { store, deleteArtifact } = fixture(async command => {
+      if (command instanceof GetCommand) {
+        return { Item: command.input.Key?.sk === pending.sk ? pending : tombstone };
+      }
+      return {};
+    }, () => pending.expiresAtEpoch + 1);
+    expect(await store.reconcileApprovalArtifact(candidateId, runId, promptId)).toBe("purged");
+    expect(deleteArtifact).toHaveBeenCalledWith(candidateId, artifactId);
+  });
+
   it("fails closed on a mismatched attempt identity without purging an object", async () => {
     const pending = { pk, sk: `QUESTION_APPROVAL_ATTEMPT#${runId}#${promptId}`,
       candidateId: "00000000-0000-4000-8000-000000000099", runId, promptId,
