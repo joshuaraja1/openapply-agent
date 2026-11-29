@@ -364,6 +364,13 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
     return { candidateId, runId, subjectId: value.subjectId, promptId,
       job: value.job, formFingerprint: value.formFingerprint,
       questionFingerprint: value.questionFingerprint, questionText: value.questionText,
+      control: { name: signed.question.name, id: signed.question.id,
+        kind: signed.question.kind, inputType: signed.question.inputType,
+        multiple: signed.question.multiple, accept: signed.question.accept,
+        group: signed.question.group, label: signed.question.label,
+        required: signed.question.required,
+        choices: signed.question.choices.map(choice => ({ id: choice.id,
+          label: choice.label, value: choice.value })) },
       capturedAtEpoch: value.capturedAtEpoch, expiresAtEpoch: value.expiresAtEpoch,
       consentVersion: value.consentVersion, leaseToken: value.leaseToken,
       state: "needs_human" };

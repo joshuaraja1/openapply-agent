@@ -105,7 +105,8 @@ export async function handleQuestionApprovalHttp(request: Request, deps: {
       return response(200, { runId: value.runId, promptId: value.promptId,
         job: value.job, formFingerprint: value.formFingerprint,
         questionFingerprint: value.questionFingerprint,
-        questionText: value.questionText, expiresAtEpoch: value.expiresAtEpoch });
+        questionText: value.questionText, control: value.control,
+        expiresAtEpoch: value.expiresAtEpoch });
     } catch { return response(503, { error: "Question review temporarily unavailable" }); }
   }
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") ?? "")) {

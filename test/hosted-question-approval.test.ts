@@ -17,6 +17,9 @@ const prompt: TrustedQuestionPrompt = { candidateId, runId, subjectId: subject,
   promptId, job: { provider: "greenhouse", employerId: "acme", requisitionId: "123" },
   formFingerprint: fingerprint, questionFingerprint,
   questionText: "How many years of paid Python experience do you have?",
+  control: { name: "experience", id: "experience", kind: "text", inputType: "text",
+    multiple: false, accept: null, group: null, label: "Python experience",
+    required: true, choices: [] },
   capturedAtEpoch: 100, expiresAtEpoch: 200, consentVersion: 1, leaseToken,
   state: "needs_human" };
 const approval = { runId, promptId, formFingerprint: fingerprint, questionFingerprint,
@@ -143,12 +146,32 @@ describe("hosted exact-question approval", () => {
     expect(detail.status).toBe(200);
     expect(await detail.json()).toMatchObject({ runId, promptId,
       questionText: prompt.questionText, job: prompt.job,
+      control: prompt.control,
       formFingerprint: fingerprint, questionFingerprint });
     expect((await handleQuestionApprovalHttp(get(`runId=${runId}&promptId=${promptId}`,
       "https://evil.example"), deps)).status).toBe(403);
     expect((await handleQuestionApprovalHttp(get(`runId=${runId}&runId=${runId}`), deps)).status).toBe(400);
     expect((await handleQuestionApprovalHttp(get(`runId=${runId}&promptId=${promptId}&extra=1`), deps)).status).toBe(400);
   });
+
+  it.each(["select", "radio", "checkbox"] as const)(
+    "returns the signed %s controls and choices without hidden form values", async kind => {
+      const choices = [{ id: "yes", label: "Yes", value: "yes" },
+        { id: "no", label: "No", value: "no" }];
+      const control = { ...prompt.control, kind, multiple: kind === "checkbox", choices };
+      const request = new Request(`https://app.openapplyagent.xyz/api/applications/question-approvals?runId=${runId}&promptId=${promptId}`, {
+        headers: { origin: "https://app.openapplyagent.xyz", authorization: "Bearer aaa.bbb.ccc" },
+      });
+      const result = await handleQuestionApprovalHttp(request, {
+        appOrigin: "https://app.openapplyagent.xyz", issuer,
+        verifySubject: async () => subject, ports: ports({ prompt: { ...prompt, control } }).value,
+        ...reviewPorts,
+      });
+      expect(result.status).toBe(200);
+      const body = await result.json() as Record<string, unknown>;
+      expect(body.control).toMatchObject({ kind, required: true, choices });
+      expect(JSON.stringify(body)).not.toContain("hiddenNames");
+    });
 
   it("does not reveal a prompt for another subject, revoked consent, or unpaid access", async () => {
     const get = new Request(`https://app.openapplyagent.xyz/api/applications/question-approvals?runId=${runId}&promptId=${promptId}`, {

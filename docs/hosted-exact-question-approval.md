@@ -3,7 +3,9 @@
 The signed-in `/api/applications/question-approvals` handler has a separate,
 disabled-by-default staging Lambda and a disabled-by-default Cloudflare route.
 It cannot enable employer submission. GET with `runId` lists opaque prompt IDs;
-GET with `runId` and `promptId` returns one signed, current question. POST
+GET with `runId` and `promptId` returns one signed, current question and its
+bounded control metadata (field name, kind, label, required flag, and choices).
+It does not return hidden form values or the full form snapshot. POST
 accepts one answer for one run and question, with `this-run-only` scope. The
 response does not include the answer. DELETE is supported by the handler and
 store but is not exposed by the staging front door in this phase.

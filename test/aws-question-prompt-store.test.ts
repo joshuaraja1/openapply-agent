@@ -220,7 +220,9 @@ describe("trusted question prompt ledger", () => {
       handoffSha256: "a".repeat(64) };
     const active = fixture({ prompt, dispatch: handoff });
     expect(await active.store.loadTrustedPrompt(candidateId, runId, promptId))
-      .toMatchObject({ candidateId, runId, promptId, questionText: question.question });
+      .toMatchObject({ candidateId, runId, promptId, questionText: question.question,
+        control: { name: question.name, kind: "text", required: true,
+          label: question.label, choices: [] } });
     const delayedPayload = { ...base, expiresAtEpoch: base.capturedAtEpoch + 86400 };
     const delayed = fixture({ prompt: { ...prompt,
       expiresAtEpoch: delayedPayload.expiresAtEpoch,
