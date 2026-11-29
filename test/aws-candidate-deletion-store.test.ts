@@ -220,9 +220,23 @@ describe("candidate deletion Dynamo boundary", () => {
     expect(await store.hasUnstoppedTasks(candidateId)).toBe(true);
     taskState = "stopped";
     expect(await store.hasUnstoppedTasks(candidateId)).toBe(false);
-    const query = send.mock.calls[0]![0] as QueryCommand;
+    const query = send.mock.calls.map(call => call[0]).find(
+      command => command instanceof QueryCommand) as QueryCommand;
     expect(query.input.ConsistentRead).toBe(true);
     expect(query.input.ExpressionAttributeValues?.[":prefix"]).toBe("TASK#");
+  });
+
+  it("blocks candidate deletion while the dedicated owner read slot is occupied", async () => {
+    const send = vi.fn(async (command: unknown) => command instanceof GetCommand
+      ? { Item: { pk: "LAUNCHER#staging", sk: "OWNER_READ_SLOT#0", candidateId } }
+      : { Items: [] });
+    const store = new DynamoCandidateDeletionStore({ send } as unknown as
+      Pick<DynamoDBDocumentClient, "send">, "ledger");
+    expect(await store.hasUnstoppedTasks(candidateId)).toBe(true);
+    expect(send.mock.calls).toHaveLength(1);
+    const read = send.mock.calls[0]![0] as GetCommand;
+    expect(read.input.Key).toEqual({ pk: "LAUNCHER#staging", sk: "OWNER_READ_SLOT#0" });
+    expect(read.input.ConsistentRead).toBe(true);
   });
 
   it("serializes purge attempts with a bounded owner lease", async () => {

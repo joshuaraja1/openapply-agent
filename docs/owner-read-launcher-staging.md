@@ -48,9 +48,12 @@ ambiguous, the slot remains fenced. Disabling new launches does not disable
 stop/reconciliation. The scheduled sweep checks current admission and task
 expiry, requests stop on revocation/expiry, and retries until the slot can be
 released. The operator-only `stop-candidate` action is the explicit deletion
-barrier; a `pending` result must block deletion and be retried. The existing
-deletion service is not wired to this new action yet, so this template must
-remain unprovisioned until that integration is reviewed. No job seeker data
+barrier; a `pending` result must block deletion and be retried. The onboarding
+deletion Lambda has a disabled owner-stop bridge. Provisioning requires a
+reviewed change set with `EnableDeletionOwnerReadStop=true` and the exact
+`OwnerReadLauncherArn`, plus a stopped-task and retry drill. The owner launcher
+must remain unprovisioned until that integration is reviewed and deployed.
+No job seeker data
 may be erased while an owner task is running or its launch outcome remains
 ambiguous.
 
@@ -69,7 +72,7 @@ ambiguous.
    Capture Lambda and ECS evidence without logging HTML, cookies, tokens,
    profile files, or candidate artifacts. Leave employer POST disabled.
 
-The next implementation is the trusted caller/wiring that invokes this
-operator-only Lambda and ties deletion to its stop-candidate path. The owner
+The next implementation is the trusted caller that invokes this
+operator-only Lambda for a reviewed application run. The owner
 task currently hashes and discards HTML; an approved bounded form/embed read
 and in-memory browser route are still required for actual application work.
