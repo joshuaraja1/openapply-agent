@@ -10,7 +10,8 @@ account, a fake applicant, or a synthetic job to send a real employer form.
 
 Staging preparation on 2026-11-29: CloudFormation stack
 `openapply-staging-reviewed-greenhouse` registered task definition
-`openapply-staging-reviewed-greenhouse:1` from an immutable ECR digest. Its
+`openapply-staging-reviewed-greenhouse:2` from source commit `00c572a` and
+immutable ECR digest `sha256:8c51cce14ad2c30db3e62d8e4c660ec2fb2c7e823c436f6209ff3f39f91b14fd`. Its
 container default is `OPENAPPLY_SUBMISSION_MODE=disabled`. The task role has
 one inline policy allowing `lambda:InvokeFunction` on the staging artifact
 broker and no attached policies; the ECS cluster has zero running tasks. The
