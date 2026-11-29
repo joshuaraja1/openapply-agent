@@ -104,6 +104,7 @@ describe("fact-backed form manifest issuer", () => {
     ports.loadCurrentRun = vi.fn(async () => ({ ...run, reviewedFromRunId: oldRunId }));
     const source = { candidateId, sourceRunId: oldRunId, reviewedRetryRunId: runId,
       subjectId: run.subjectId, leadId: run.leadId, jobKey, consentVersion: 1,
+      sourceProfileArtifactId: "00000000-0000-4000-8000-000000000010",
       state: "needs_human" as const };
     ports.loadReviewedApprovalSource = vi.fn(async () => source);
     ports.loadExactAnswer = vi.fn(async (_candidateId, sourceRunId, fingerprint) =>
