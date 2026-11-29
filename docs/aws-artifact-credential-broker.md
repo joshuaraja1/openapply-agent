@@ -30,10 +30,15 @@ the private task directory; it is not a second stored input artifact. KMS
 Decrypt is bound to that profile artifact ID and the candidate's OpenApply
 encryption context. KMS GenerateDataKey remains candidate-scoped so the worker
 can encrypt a new receipt or browser handoff. Only the broker can write either
-envelope to S3. To resume a handoff, the worker requests a separate grant with
-the exact artifact ID and digest. The broker compares both with the strongly
-consistent `needs_human` dispatch pointer, checks the live lease and billing
-state, and permits Get and Decrypt for only that run's handoff object.
+envelope to S3. A terminal `needs_human` run releases its lease. A signed-in
+seeker can create a reviewed retry with a newly approved profile. The trusted
+new run stores its source run ID, and the old terminal dispatch atomically
+stores the new retry run ID. The new task obtains a fresh lease and requests
+a separate grant for the exact old handoff artifact ID and digest. The broker
+checks both link directions, same subject/lead/job, the strongly consistent
+old `needs_human` pointer, and the new lease and billing state before granting
+Get and Decrypt for that one old handoff object. The task verifies its digest
+then starts a fresh employer form; it does not replay old DOM edits or cookies.
 The data role and its session policy intersect. The worker's STS grant has **no
 S3 PutObject permission**. For a receipt, the worker encrypts evidence with
 the scoped KMS grant, then directly invokes the broker with a bounded encrypted

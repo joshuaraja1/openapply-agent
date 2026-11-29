@@ -9,6 +9,7 @@ import { artifactObjectKey, handoffObjectKey, questionApprovalObjectKey, receipt
 const candidateId = "00000000-0000-4000-8000-000000000001";
 const otherCandidateId = "00000000-0000-4000-8000-000000000002";
 const runId = "00000000-0000-4000-8000-000000000003";
+const sourceRunId = "00000000-0000-4000-8000-000000000008";
 const leaseToken = "00000000-0000-4000-8000-000000000005";
 const subjectId = "subject-1";
 const nowEpoch = 1795737600;
@@ -34,12 +35,13 @@ function fixture() {
     hasHandoffUploadEligibility: vi.fn(async (_candidateId: string, _runId: string,
       _leaseToken: string, _checkedEpoch: number) => true),
     loadIdentity: vi.fn(async () => ({ subjectId, job, consentVersion: 1 })),
-    loadProfileArtifactId: vi.fn(async () => profileArtifactId) };
+    loadProfileArtifactId: vi.fn(async () => profileArtifactId),
+    loadReviewedHandoffSource: vi.fn(async () => sourceRunId) };
   const billing = { loadEntitlements: vi.fn(async () => [{ kind: "free-grant", subjectId,
     grantId: "beta", approvedBy: "admin", startsAt: "2026-11-25T00:00:00.000Z",
     endsAt: "2026-12-01T00:00:00.000Z", revokedAt: null }]) };
   const grantFence = { reserve: vi.fn(async () => {}) };
-  const handoffs = { readNeedsHumanPointer: vi.fn(async () => ({
+  const handoffs = { readReviewedRetryPointer: vi.fn(async () => ({
     artifactId: receiptId, sha256: digest })) };
   const send = vi.fn(async (command: AssumeRoleCommand) => {
     expect(command).toBeInstanceOf(AssumeRoleCommand);
@@ -143,27 +145,34 @@ describe("candidate-scoped artifact credentials", () => {
     const ports = fixture();
     const token = mintArtifactRunCapability(candidateId, runId, secret, nowEpoch);
     await issueCandidateArtifactCredentials(token, leaseToken, secret, nowEpoch,
-      config, ports, { artifactId: receiptId, sha256: digest });
-    expect(ports.handoffs.readNeedsHumanPointer).toHaveBeenCalledWith(candidateId, runId);
+      config, ports, { sourceRunId, artifactId: receiptId, sha256: digest });
+    expect(ports.handoffs.readReviewedRetryPointer).toHaveBeenCalledWith(candidateId,
+      sourceRunId, runId);
     const command = ports.send.mock.calls[0]?.[0] as AssumeRoleCommand;
     const policy = JSON.parse(command.input.Policy!);
     expect(policy.Statement[0].Resource).toEqual([
       `arn:aws:s3:::openapply-private-test/${artifactObjectKey(candidateId, profileArtifactId)}`,
-      `arn:aws:s3:::openapply-private-test/${handoffObjectKey(candidateId, runId, receiptId)}`,
+      `arn:aws:s3:::openapply-private-test/${handoffObjectKey(candidateId, sourceRunId, receiptId)}`,
     ]);
     expect(policy.Statement[1].Condition.StringEquals["kms:EncryptionContext:artifactId"])
       .toEqual([profileArtifactId, receiptId]);
     expect(JSON.stringify(policy)).not.toContain("handoffs/*");
     const wrong = fixture();
     await expect(issueCandidateArtifactCredentials(token, leaseToken, secret,
-      nowEpoch, config, wrong, { artifactId: profileArtifactId, sha256: digest }))
+      nowEpoch, config, wrong, { sourceRunId, artifactId: profileArtifactId, sha256: digest }))
       .rejects.toThrow("Handoff pointer unavailable");
     expect(wrong.send).not.toHaveBeenCalled();
+    const unlinked = fixture();
+    unlinked.admission.loadReviewedHandoffSource.mockResolvedValueOnce(undefined as never);
+    await expect(issueCandidateArtifactCredentials(token, leaseToken, secret,
+      nowEpoch, config, unlinked, { sourceRunId, artifactId: receiptId, sha256: digest }))
+      .rejects.toThrow("Handoff run binding unavailable");
+    expect(unlinked.send).not.toHaveBeenCalled();
     const changed = fixture();
-    changed.handoffs.readNeedsHumanPointer.mockResolvedValueOnce({ artifactId: receiptId,
+    changed.handoffs.readReviewedRetryPointer.mockResolvedValueOnce({ artifactId: receiptId,
       sha256: digest }).mockResolvedValueOnce(undefined as never);
     await expect(issueCandidateArtifactCredentials(token, leaseToken, secret,
-      nowEpoch, config, changed, { artifactId: receiptId, sha256: digest }))
+      nowEpoch, config, changed, { sourceRunId, artifactId: receiptId, sha256: digest }))
       .rejects.toThrow("Handoff pointer unavailable");
     expect(changed.send).not.toHaveBeenCalled();
   });
@@ -203,14 +212,14 @@ describe("candidate-scoped artifact credentials", () => {
     const send = vi.fn(async (command: InvokeCommand) => {
       const payload = JSON.parse(new TextDecoder().decode(command.input.Payload as Uint8Array));
       expect(payload).toEqual({ kind: "credentials", capability: "capability", leaseToken,
-        handoffPointer: { artifactId: receiptId, sha256: digest } });
+        handoffPointer: { sourceRunId, artifactId: receiptId, sha256: digest } });
       return { StatusCode: 200, Payload: Buffer.from(JSON.stringify(grant)) };
     });
     const lambda = { send } as unknown as Pick<LambdaClient, "send">;
     const arn = "arn:aws:lambda:us-east-1:123456789012:function:openapply-staging-artifact-broker";
     await requestScopedArtifactCredentials(lambda, arn, "capability",
       { candidateId, runId, leaseToken }, new Date(nowEpoch * 1000),
-      { artifactId: receiptId, sha256: digest });
+      { sourceRunId, artifactId: receiptId, sha256: digest });
     expect(send).toHaveBeenCalledOnce();
   });
 

@@ -20,10 +20,11 @@ function validateBrokerArn(functionArn: string, capability: string): void {
 export async function requestScopedArtifactCredentials(
   lambda: Pick<LambdaClient, "send">, functionArn: string, capability: string,
   expected: { candidateId: string; runId: string; leaseToken: string }, now = new Date(),
-  handoffPointer?: { artifactId: string; sha256: string },
+  handoffPointer?: { sourceRunId: string; artifactId: string; sha256: string },
 ): Promise<ScopedArtifactCredentials> {
   validateBrokerArn(functionArn, capability);
-  if (handoffPointer && (!z.uuid().safeParse(handoffPointer.artifactId).success
+  if (handoffPointer && (!z.uuid().safeParse(handoffPointer.sourceRunId).success
+    || !z.uuid().safeParse(handoffPointer.artifactId).success
     || !/^[a-f0-9]{64}$/.test(handoffPointer.sha256))) {
     throw new Error("Handoff pointer unavailable");
   }
