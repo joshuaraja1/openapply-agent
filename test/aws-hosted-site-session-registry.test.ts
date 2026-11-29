@@ -27,6 +27,21 @@ describe("durable site session registry", () => {
       .rejects.toThrow("revoked or expired");
   });
 
+  it("refuses a stored site session once account deletion is tombstoned", async () => {
+    const row = { pk: `CANDIDATE#${candidateId}`, sk: `SITE#${siteHost}`,
+      candidateId, siteHost, artifactId, revision: 1, state: "active",
+      createdAtEpoch: 100, expiresAtEpoch: 200,
+      lifecycleState: "ACTIVE", lifecycleDueEpoch: 200 };
+    const send = vi.fn(async (command: unknown) => command instanceof GetCommand
+      ? { Item: command.input.TableName === table ? row : { pk: row.pk, sk: "DELETED" } } : {});
+    const registry = new DynamoHostedSiteSessionRegistry({ send } as never, table, deletionTable);
+    await expect(registry.requireActive(candidateId, siteHost, artifactId, 1, 150))
+      .rejects.toThrow("revoked or expired");
+    const markerRead = send.mock.calls[1]![0] as GetCommand;
+    expect(markerRead.input).toMatchObject({ TableName: deletionTable, ConsistentRead: true,
+      Key: { pk: row.pk, sk: "DELETED" } });
+  });
+
   it("creates only when absent and refuses expiry beyond 30 days", async () => {
     const send = vi.fn(async (_command: unknown) => ({}));
     const registry = new DynamoHostedSiteSessionRegistry({ send } as never, table, deletionTable);

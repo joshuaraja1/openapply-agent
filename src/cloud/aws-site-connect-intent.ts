@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand,
+import { GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand,
   type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { canonicalSiteHost } from "./hosted-site-session.js";
@@ -45,17 +45,26 @@ export class DynamoSiteConnectIntents {
     }
   }
 
+  private deletionFence(candidateId: string) {
+    if (!this.deletionTable) throw new Error("Site handoff requires a deletion fence table");
+    return { ConditionCheck: { TableName: this.deletionTable,
+      Key: { pk: `CANDIDATE#${uuid.parse(candidateId)}`, sk: "DELETED" },
+      ConditionExpression: "attribute_not_exists(pk)" } };
+  }
+
   async begin(candidateId: string, siteHost: string,
     nowEpoch = Math.floor(Date.now() / 1000)): Promise<string> {
     const host = canonicalSiteHost(siteHost);
     if (!Number.isSafeInteger(nowEpoch) || nowEpoch < 1) throw new Error("Invalid handoff clock");
     const handoffId = randomUUID();
     const lookup = key(candidateId, handoffId);
-    await this.db.send(new PutCommand({ TableName: this.table,
+    const put = { TableName: this.table,
       Item: { ...lookup, candidateId, handoffId, siteHost: host, state: "pending",
         createdAtEpoch: nowEpoch, expiresAtEpoch: nowEpoch + 600,
         ttlEpoch: nowEpoch + 86400 },
-      ConditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" }));
+      ConditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" };
+    await this.db.send(new TransactWriteCommand({ TransactItems: [
+      this.deletionFence(candidateId), { Put: put }] }));
     return handoffId;
   }
 
@@ -107,7 +116,7 @@ export class DynamoSiteConnectIntents {
     taskArn.parse(ownerTaskArn);
     parseSiteCapturePublicKey(capturePublicKey);
     parseSiteCaptureNonce(captureNonce);
-    await this.db.send(new UpdateCommand({ TableName: this.table, Key: lookup,
+    const update = { TableName: this.table, Key: lookup,
       UpdateExpression: "SET ownerTaskArn=:task, capturePublicKey=:key, captureNonce=:nonce",
       ConditionExpression: "candidateId=:candidate AND handoffId=:handoff "
         + "AND #state=:pending AND attribute_not_exists(ownerTaskArn) "
@@ -116,7 +125,9 @@ export class DynamoSiteConnectIntents {
       ExpressionAttributeNames: { "#state": "state" },
       ExpressionAttributeValues: { ":candidate": candidateId, ":handoff": handoffId,
         ":pending": "pending", ":task": ownerTaskArn, ":key": capturePublicKey,
-        ":nonce": captureNonce, ":now": nowEpoch } }));
+        ":nonce": captureNonce, ":now": nowEpoch } };
+    await this.db.send(new TransactWriteCommand({ TransactItems: [
+      this.deletionFence(candidateId), { Update: update }] }));
   }
 
   /** Called only after the signed-in job seeker explicitly clicks Save on the
@@ -127,7 +138,7 @@ export class DynamoSiteConnectIntents {
     const lookup = key(candidateId, handoffId);
     const host = canonicalSiteHost(siteHost);
     if (!Number.isSafeInteger(nowEpoch) || nowEpoch < 1) throw new Error("Invalid handoff clock");
-    await this.db.send(new UpdateCommand({ TableName: this.table, Key: lookup,
+    const update = { TableName: this.table, Key: lookup,
       UpdateExpression: "SET #state=:consented, consentedAtEpoch=:now",
       ConditionExpression: "candidateId=:candidate AND handoffId=:handoff AND siteHost=:host "
         + "AND #state=:pending AND attribute_exists(ownerTaskArn) "
@@ -135,7 +146,9 @@ export class DynamoSiteConnectIntents {
         + "AND createdAtEpoch<=:now AND expiresAtEpoch>:now",
       ExpressionAttributeNames: { "#state": "state" },
       ExpressionAttributeValues: { ":candidate": candidateId, ":handoff": handoffId,
-        ":host": host, ":pending": "pending", ":consented": "consented", ":now": nowEpoch } }));
+        ":host": host, ":pending": "pending", ":consented": "consented", ":now": nowEpoch } };
+    await this.db.send(new TransactWriteCommand({ TransactItems: [
+      this.deletionFence(candidateId), { Update: update }] }));
   }
 
   async requireConsented(candidateId: string, handoffId: string, siteHost: string,
@@ -155,7 +168,7 @@ export class DynamoSiteConnectIntents {
     artifactId: string, nowEpoch = Math.floor(Date.now() / 1000)): Promise<void> {
     const lookup = key(candidateId, handoffId);
     uuid.parse(artifactId);
-    await this.db.send(new UpdateCommand({ TableName: this.table, Key: lookup,
+    const update = { TableName: this.table, Key: lookup,
       UpdateExpression: "SET #state=:saving, artifactId=:artifact, "
         + "lifecycleState=:lifecycle, lifecycleDueEpoch=expiresAtEpoch+:drain",
       ConditionExpression: "candidateId=:candidate AND handoffId=:handoff AND siteHost=:host "
@@ -167,7 +180,9 @@ export class DynamoSiteConnectIntents {
         ":host": canonicalSiteHost(siteHost), ":consented": "consented",
         ":saving": "saving", ":lifecycle": "SAVING",
         ":drain": SAVE_DRAIN_SECONDS,
-        ":artifact": artifactId, ":now": nowEpoch } }));
+        ":artifact": artifactId, ":now": nowEpoch } };
+    await this.db.send(new TransactWriteCommand({ TransactItems: [
+      this.deletionFence(candidateId), { Update: update }] }));
   }
 
   async requireSaving(candidateId: string, handoffId: string, siteHost: string,
