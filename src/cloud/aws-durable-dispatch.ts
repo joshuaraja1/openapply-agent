@@ -69,6 +69,39 @@ export class DynamoApplicationDispatchStore {
       sha256: pointer.data.handoffSha256 };
   }
 
+  /** Read only bounded public review metadata for one authenticated seeker.
+   * The encrypted browser checkpoint never leaves the artifact vault. */
+  async listNeedsHuman(candidateId: string, max = 10): Promise<Array<{
+    runId: string; blockerCodes: string[]; createdAt: string;
+  }>> {
+    const id = uuid.parse(candidateId);
+    if (!Number.isInteger(max) || max < 1 || max > 10) throw new Error("Invalid review limit");
+    const found: Array<{ runId: string; blockerCodes: string[]; createdAt: string }> = [];
+    let cursor: QueryCommandInput["ExclusiveStartKey"];
+    for (let page = 0; page < 4 && found.length < max; page++) {
+      const result = await this.db.send(new QueryCommand({ TableName: this.table,
+        KeyConditionExpression: "pk=:pk AND begins_with(sk,:prefix)",
+        ExpressionAttributeValues: { ":pk": `CANDIDATE#${id}`, ":prefix": "DISPATCH#" },
+        ConsistentRead: true, Limit: 100,
+        ...(cursor ? { ExclusiveStartKey: cursor } : {}) }));
+      for (const item of result.Items ?? []) {
+        const row = parseDispatchRow(item);
+        if (row.candidateId !== id || row.state !== "needs_human") continue;
+        const codes = z.array(z.string().regex(/^[a-z][a-z0-9-]{0,79}$/))
+          .min(1).max(25).parse(item.handoffBlockerCodes);
+        if (!uuid.safeParse(item.handoffArtifactId).success
+          || !z.string().regex(/^[a-f0-9]{64}$/).safeParse(item.handoffSha256).success) {
+          throw new Error("Handoff review metadata is incomplete");
+        }
+        found.push({ runId: row.runId, blockerCodes: codes, createdAt: row.createdAt });
+        if (found.length >= max) break;
+      }
+      cursor = result.LastEvaluatedKey;
+      if (!cursor) break;
+    }
+    return found;
+  }
+
   async ensurePending(candidateId: string, runId: string,
     envelope: ReturnType<typeof encodeCloudRunEnvelope>): Promise<DurableDispatchRecord> {
     const id = key(candidateId, runId);
@@ -190,10 +223,13 @@ export class DynamoApplicationDispatchStore {
   /** Terminal pre-submit stop. The same transaction checks the exact saved
    * checkpoint, live owner lease, no submit intent, and no deletion marker. */
   async markNeedsHuman(candidateId: string, runId: string, leaseToken: string,
-    job: OfficialJobIdentity, consentVersion: number, nowEpoch: number): Promise<void> {
+    job: OfficialJobIdentity, consentVersion: number, nowEpoch: number,
+    blockerCodes: readonly string[]): Promise<void> {
     const id = key(candidateId, runId);
     const token = uuid.parse(leaseToken);
-    if (!Number.isSafeInteger(nowEpoch) || nowEpoch < 0
+    if (!Array.isArray(blockerCodes) || blockerCodes.length < 1 || blockerCodes.length > 25
+      || blockerCodes.some(code => !/^[a-z][a-z0-9-]{0,79}$/.test(code))
+      || !Number.isSafeInteger(nowEpoch) || nowEpoch < 0
       || !Number.isSafeInteger(consentVersion) || consentVersion < 1) {
       throw new Error("Invalid handoff stop");
     }
@@ -211,10 +247,11 @@ export class DynamoApplicationDispatchStore {
       { ConditionCheck: { TableName: this.table, Key: { pk: id.pk, sk: officialJobKey(job) },
         ConditionExpression: "attribute_not_exists(pk)" } },
       { Update: { TableName: this.table, Key: id,
-        UpdateExpression: "SET #state=:human, handoffStatus=:status REMOVE gsi1pk, gsi1sk",
+        UpdateExpression: "SET #state=:human, handoffStatus=:status, handoffBlockerCodes=:codes REMOVE gsi1pk, gsi1sk",
         ConditionExpression: "#state=:launched AND handoffLeaseToken=:token AND attribute_exists(handoffArtifactId) AND attribute_exists(handoffSha256)",
         ExpressionAttributeNames: { "#state": "state" },
         ExpressionAttributeValues: { ":human": "needs_human", ":status": "needs-human",
+          ":codes": [...new Set(blockerCodes)],
           ":launched": "launched", ":token": token } } },
     ] }));
   }

@@ -67,7 +67,8 @@ const request = z.discriminatedUnion("operation", [
   z.strictObject({ operation: z.literal("readSyntheticClickAttempts"), job: syntheticJob }),
   z.strictObject({ operation: z.literal("readDispatch") }),
   z.strictObject({ operation: z.literal("readDispatchStatus") }),
-  z.strictObject({ operation: z.literal("markDispatchNeedsHuman"), leaseToken: uuid, job }),
+  z.strictObject({ operation: z.literal("markDispatchNeedsHuman"), leaseToken: uuid, job,
+    blockerCodes: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,79}$/)).min(1).max(25) }),
   z.strictObject({ operation: z.literal("markDispatchCompleted") }),
 ]);
 export type RunStateRequest = z.infer<typeof request>;
@@ -223,7 +224,7 @@ export async function executeRunStateRequest(input: unknown, capability: string,
       if (!await admission.hasHandoffUploadEligibility(scope.candidateId, scope.runId,
         command.leaseToken, finalEpoch)) throw new Error("Handoff stop unavailable");
       await dispatch.markNeedsHuman(scope.candidateId, scope.runId,
-        command.leaseToken, run.job, run.consentVersion, finalEpoch);
+        command.leaseToken, run.job, run.consentVersion, finalEpoch, command.blockerCodes);
       return null;
     }
     case "markDispatchCompleted": {

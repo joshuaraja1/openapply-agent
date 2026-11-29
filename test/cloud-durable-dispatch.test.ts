@@ -109,7 +109,7 @@ describe("durable application outbox dispatch", () => {
       "openapply-staging-run-ledger");
     await store.markNeedsHuman(candidateId, runId, runId,
       { provider: "greenhouse", employerId: "example", requisitionId: "123" },
-      1, 1795838400);
+      1, 1795838400, ["unknown-required-field"]);
   });
 
   it("retries entitlement read failures without blocking a queued run", async () => {
