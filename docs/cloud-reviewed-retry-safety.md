@@ -1,0 +1,24 @@
+# Cloud reviewed retry boundary
+
+A paused browser form is not a durable form draft. The encrypted handoff stores
+Playwright `storageState` (cookies and origin storage), which excludes unsent
+input values, file selections, and changes to the live DOM. The staging preview
+closes Chromium after each run. A job seeker editing the old browser page must
+save the answer through the authenticated exact-question approval flow, or save
+revised profile facts, before starting a reviewed retry. The old page's edits
+must never be inferred from the handoff.
+
+The retry creates a new run and a fresh browser context. It rechecks the exact
+official job and re-snapshots the current form. Source-run answers can be reused
+only when the new form, question, lead, consent, and retry pointers still match.
+A changed required question stops manifest issuance and returns to the job
+seeker. The durable submit intent keeps a crash or redelivery from making an
+automatic second final click. These checks are exercised by the controlled
+Greenhouse snapshot, manifest, handoff, and queue crash tests; they do not
+demonstrate a real employer submission.
+
+The browser-submit runtime remains disabled. Production pause/edit/resume still
+needs a hosted, authenticated editing surface that writes approved facts and
+question answers, followed by an end-to-end retry using the active trusted
+owner submission path. Do not turn on autonomous submission based on this
+synthetic regression alone.

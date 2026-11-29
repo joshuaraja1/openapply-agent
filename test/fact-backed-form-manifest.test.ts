@@ -201,6 +201,36 @@ describe("fact-backed form manifest issuer", () => {
       .rejects.toThrow("Reviewed retry link unavailable");
   });
 
+  it("re-snapshots a reviewed retry and rejects a changed required question before writing", async () => {
+    const oldRunId = "00000000-0000-4000-8000-000000000007";
+    const oldLeaseToken = "00000000-0000-4000-8000-000000000008";
+    const oldForm = snapshot([question("email", "Email"),
+      question("question_1", "Which location can you work in?")]);
+    const changedForm = snapshot([question("email", "Email"),
+      question("question_1", "Which locations can you work in without sponsorship?")]);
+    const { ports, put, commit } = fixture(changedForm);
+    ports.loadCurrentRun = vi.fn(async () => ({ ...run, reviewedFromRunId: oldRunId }));
+    ports.loadReviewedApprovalSource = vi.fn(async () => ({ candidateId,
+      sourceRunId: oldRunId, reviewedRetryRunId: runId, subjectId: run.subjectId,
+      leadId: run.leadId, jobKey, consentVersion: 1,
+      sourceProfileArtifactId: "00000000-0000-4000-8000-000000000010",
+      state: "needs_human" as const }));
+    ports.loadExactAnswer = vi.fn(async (_candidate, sourceRun, fingerprint) =>
+      sourceRun === oldRunId && fingerprint === oldForm.questions[1]!.fingerprint
+        ? { promptId, candidateId, runId: oldRunId, jobKey, leadId: run.leadId,
+          reviewedLeadFingerprint, leaseToken: oldLeaseToken, consentVersion: 1,
+          state: "active" as const, useScope: "this-run-only" as const,
+          formFingerprint: oldForm.formFingerprint,
+          questionFingerprint: oldForm.questions[1]!.fingerprint,
+          answer: "Dallas", answerSha256: createHash("sha256").update("Dallas").digest("hex") }
+        : null);
+    expect(changedForm.formFingerprint).not.toBe(oldForm.formFingerprint);
+    await expect(issueFactBackedFormManifest(candidateId, runId, ports))
+      .rejects.toThrow("Required employer question needs exact job seeker approval");
+    expect(put).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+  });
+
   it("rejects a cross-job approval, hidden fields, changed fingerprint, and stale commit", async () => {
     const form = snapshot([question("question_1", "Are you authorized to work?")]);
     const bad = fixture(form);

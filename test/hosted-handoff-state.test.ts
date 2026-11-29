@@ -32,6 +32,17 @@ describe("hosted handoff checkpoint", () => {
       cookies: [{ name: "x", value: "y", domain: "evil.example" }] } })).toThrow();
     bytes.fill(0);
   });
+  it("does not mistake a paused DOM edit for saved browser state", () => {
+    const manuallyEditedAnswer = "Human reviewed answer that is not yet approved";
+    const bytes = encodeHostedHandoff(state);
+    const restored = decodeHostedHandoff(bytes, expected,
+      new Date("2026-11-28T04:01:00Z"));
+    // Playwright storageState contains cookies and localStorage, not form DOM.
+    // A retry must use a new approved answer and inspect a fresh form.
+    expect(JSON.stringify(restored)).not.toContain(manuallyEditedAnswer);
+    expect(restored.blockerCodes).toContain("unknown-required-field");
+    bytes.fill(0);
+  });
   it("logs only a generic blocked error, with bounded codes", () => {
     const error = new HostedSubmissionBlocked({ blockerCodes: ["unknown-required-field"],
       formUrl: state.formUrl, browserState: Buffer.from("{}"),
