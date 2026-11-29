@@ -1,0 +1,84 @@
+import { describe, expect, it, vi } from "vitest";
+import { RunTaskCommand } from "@aws-sdk/client-ecs";
+import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoSiteLoginLaunchStore, launchSiteLoginTask,
+  type SiteLoginLaunchConfig, type SiteLoginLaunchScope }
+  from "../src/cloud/site-login-task-launcher.js";
+
+const scope: SiteLoginLaunchScope = {
+  candidateId: "00000000-0000-4000-8000-000000000001",
+  handoffId: "00000000-0000-4000-8000-000000000002",
+  siteHost: "jobs.example.com",
+};
+const config: SiteLoginLaunchConfig = { enabled: true,
+  clusterArn: "arn:aws:ecs:us-east-1:123456789012:cluster/reviewed",
+  taskDefinitionArn: "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-staging-site-login:7",
+  subnetId: "subnet-abc123", securityGroupId: "sg-abc123",
+  ledgerTable: "openapply-staging-run-ledger",
+  siteTable: "openapply-staging-site-sessions" };
+const taskArn = `arn:aws:ecs:us-east-1:123456789012:task/reviewed/${"a".repeat(32)}`;
+const now = 1_800_000_000;
+
+describe("disabled site login ECS launcher", () => {
+  it("reserves one exact staging slot with deletion and pending-intent checks", async () => {
+    const send = vi.fn(async (command: unknown) => command instanceof GetCommand
+      ? {} : {});
+    const store = new DynamoSiteLoginLaunchStore({ send } as never);
+    expect(await store.reserve(scope, config, now)).toBe("created");
+    const transaction = send.mock.calls[1]![0] as TransactWriteCommand;
+    expect(transaction).toBeInstanceOf(TransactWriteCommand);
+    const items = transaction.input.TransactItems!;
+    expect(items[0]?.ConditionCheck?.Key).toEqual({
+      pk: `CANDIDATE#${scope.candidateId}`, sk: "DELETED" });
+    expect(items[1]?.ConditionCheck?.ConditionExpression)
+      .toContain("attribute_not_exists(ownerTaskArn)");
+    expect(items[2]?.ConditionCheck?.Key).toEqual({
+      pk: `CANDIDATE#${scope.candidateId}`, sk: "SITE#jobs.example.com" });
+    expect(items[4]?.Put?.Item).toMatchObject({
+      pk: "LAUNCHER#staging", sk: "SITE_LOGIN_SLOT#0",
+      candidateId: scope.candidateId, handoffId: scope.handoffId });
+  });
+
+  it("runs one private Fargate task with exact tags and no signing secret", async () => {
+    const store = { reserve: vi.fn(async () => "created"),
+      markStarted: vi.fn(async () => {}), read: vi.fn() };
+    const ecs = { send: vi.fn(async (_command: unknown) => ({ failures: [], tasks: [
+      { taskArn, clusterArn: config.clusterArn,
+        taskDefinitionArn: config.taskDefinitionArn } ] })) };
+    expect(await launchSiteLoginTask(scope, config, { store, ecs } as never, now))
+      .toEqual({ state: "started", taskArn });
+    const command = ecs.send.mock.calls[0]![0] as RunTaskCommand;
+    expect(command).toBeInstanceOf(RunTaskCommand);
+    expect(command.input).toMatchObject({ count: 1, launchType: "FARGATE",
+      cluster: config.clusterArn, taskDefinition: config.taskDefinitionArn,
+      networkConfiguration: { awsvpcConfiguration: { assignPublicIp: "DISABLED" } } });
+    expect(command.input.tags).toEqual(expect.arrayContaining([
+      { key: "openapply:purpose", value: "site-login" },
+      { key: "openapply:candidate", value: scope.candidateId },
+      { key: "openapply:handoff", value: scope.handoffId },
+      { key: "openapply:site", value: scope.siteHost },
+    ]));
+    expect(JSON.stringify(command.input)).not.toMatch(/PRIVATE KEY|captureNonce|capturePublicKey/i);
+    expect(store.markStarted).toHaveBeenCalledWith(scope, taskArn, expect.any(Number));
+  });
+
+  it("fences a late task start on deletion and an expired pending intent", async () => {
+    const send = vi.fn(async (_command: unknown) => ({}));
+    const store = new DynamoSiteLoginLaunchStore({ send } as never);
+    await store.markStarted(scope, taskArn, now);
+    const items = (send.mock.calls[0]![0] as TransactWriteCommand).input.TransactItems!;
+    expect(items[0]?.ConditionCheck?.Key).toEqual({
+      pk: `CANDIDATE#${scope.candidateId}`, sk: "DELETED" });
+    expect(items[1]?.ConditionCheck?.ConditionExpression).toContain("expiresAtEpoch>:now");
+    expect(items[2]?.Update?.ConditionExpression).toContain("expiresAtEpoch>:now");
+  });
+
+  it("never relaunches a reserved handoff after an ambiguous response", async () => {
+    const store = { reserve: vi.fn(async () => "existing"),
+      read: vi.fn(async () => ({ state: "reserved" })) };
+    const ecs = { send: vi.fn() };
+    expect(await launchSiteLoginTask(scope, config, { store, ecs } as never, now))
+      .toEqual({ state: "pending" });
+    expect(ecs.send).not.toHaveBeenCalled();
+  });
+});
