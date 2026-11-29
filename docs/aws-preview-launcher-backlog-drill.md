@@ -72,12 +72,15 @@ the ECS cluster has no running disposable tasks and both `SLOT#0` and
    `needs_reconciliation` after either uncertain crash. Restore the no-crash
    task revision before cleanup.
 6. Run `node scripts/aws-synthetic-drill-rollback.mjs --account-id
-   205064803661` in a `finally` step whether the drill passes or fails. It
-   reduces the ceiling to one, stops only tasks on the synthetic task revision,
-   waits for ECS `STOPPED` and both slot rows to clear, restores the normal
-   preview task and roles, then requires the preview preflight to pass. If AWS
-   itself prevents rollback, stop the drill and retain the manifest for the
-   next operator retry; do not report the environment restored.
+   205064803661 /absolute/private/fixture-manifest.json` in a `finally` step
+   whether the drill passes or fails. It fences both fixture seekers before
+   stopping only tasks on the synthetic task revision. The launcher keeps its
+   two-slot capacity until ECS reports `STOPPED` and both slot rows clear, so
+   `SLOT#1` remains eligible for scheduled reconciliation. Only then does it
+   restore the normal preview task, roles, and ceiling one and require the
+   preview preflight to pass. If AWS prevents stopping or reconciliation,
+   retain the two-slot configuration and the manifest for operator recovery;
+   do not report the environment restored.
 7. With the preview launcher restored, run
    `npx tsx src/cloud/aws-synthetic-drill-fixture-cli.ts cleanup
    /absolute/private/fixture-manifest.json 205064803661`. It writes deletion
