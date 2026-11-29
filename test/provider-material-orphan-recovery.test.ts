@@ -117,4 +117,14 @@ describe("provider material orphan recovery", () => {
     const second = await early.queue.due(now);
     expect(second.rows).toEqual([]);
   });
+
+  it("queries only one bounded due page per tick", async () => {
+    const f = fixture();
+    const page = await f.queue.due(now);
+    expect(page.rows).toHaveLength(1);
+    const query = f.commands.find(command => command instanceof QueryCommand) as QueryCommand;
+    expect(query.input).toMatchObject({ IndexName: "ApprovalRecoveryDueIndex",
+      Limit: 20, ExpressionAttributeValues: { ":pk": "PROVIDER_DUE", ":now": now } });
+    expect(f.commands.filter(command => command instanceof QueryCommand)).toHaveLength(1);
+  });
 });
