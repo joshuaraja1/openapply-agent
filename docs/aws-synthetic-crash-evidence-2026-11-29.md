@@ -32,13 +32,25 @@ launcher slots remained active.
 The launcher change in this PR checks the live candidate lease before selecting
 a queued run and adds an atomic lease-expiry condition to both fresh and retry
 task reservations. Focused tests cover an unexpired stopped-task lease. This
-change needs a fresh deployed drill before calling the after-click sequence
-fully passed.
+change was deployed as launcher source `baaa7038bb81f0dc497f0e645323e653b310406b`
+while the preview task stayed at one slot. The preview preflight passed.
+
+A fresh two-job-seeker, three-run fixture then retested revision 8 at two slots.
+The first two tasks crashed after one synthetic click each. Their dispatches
+became `needs_reconciliation`. While the first seeker's lease remained live,
+its second run stayed `queued` with no task row; a launcher sweep returned
+`capacity_busy`. After the lease expired, the launcher started that run at
+generation 0. It also crashed after one synthetic click. All three dispatches
+ended `needs_reconciliation`, all three journals remained at `submit_intent`,
+and each recorded exactly one synthetic click attempt. Both slots cleared.
+The fixture was fenced, the preview task and one-slot ceiling were restored,
+and the preview preflight passed.
 
 ## Cleanup and remaining limits
 
-The disposable fixture profiles and records remain fenced until temporary
-artifact credential grants expire; cleanup and read-only deletion verification
+The first after-intent and after-click fixtures were cleaned after temporary
+artifact credential grants expired. The fresh after-click retest fixture remains
+fenced until its grants expire; final cleanup and read-only deletion verification
 must be appended here. Synthetic click records are **not** employer receipts.
 This evidence does not validate a real employer application, provider behavior,
 or the public release.
