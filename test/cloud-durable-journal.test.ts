@@ -52,6 +52,14 @@ class LedgerMemory {
         const item = this.items.get(this.key(Key?.pk, Key?.sk));
         if (ConditionExpression === "attribute_not_exists(pk)") {
           if (item) conflict();
+        } else if (String(Key?.sk).startsWith("RUN#")
+          || String(Key?.sk).startsWith("REAL_SUBMISSION_PERMIT#")) {
+          if (!item || item.candidateId !== values?.[":candidate"]
+            || item.runId !== values?.[":runId"]
+            || item.consentVersion !== values?.[":version"]
+            || item.jobKey !== values?.[":job"]
+            || (String(Key?.sk).startsWith("REAL_SUBMISSION_PERMIT#")
+              && item.state !== values?.[":approved"])) conflict();
         } else if (String(Key?.sk).startsWith("CONSENT#")) {
           if (!item || item.runId !== values?.[":runId"] || item.version !== values?.[":version"]
             || item.state !== values?.[":granted"]) conflict();
@@ -83,7 +91,9 @@ class LedgerMemory {
         } else if (!action.Update.UpdateExpression?.includes(":confirmed")) {
           if (existing.state !== "submit_intent" || existing.ownerToken !== values?.[":token"]) conflict();
         } else if (!(["submit_intent", "uncertain"].includes(String(existing.state)))
-          || existing.receiptSha256 || existing.receiptArtifactId !== values?.[":artifact"]) conflict();
+          || existing.receiptSha256 || existing.receiptArtifactId !== values?.[":artifact"]
+          || (values?.[":runId"] !== undefined && existing.runId !== values?.[":runId"])
+          || (values?.[":version"] !== undefined && existing.consentVersion !== values?.[":version"])) conflict();
       }
     }
     for (const action of actions) {
@@ -223,6 +233,60 @@ describe("durable cloud application journal", () => {
     expect(await journal.confirmAfterVerification(candidateId, next, job,
       { artifactId, sha256: receiptDigest })).toBe(false);
     expect(await journal.beginSubmission(candidateId, next, secondRun, 1, job)).toBeNull();
+  });
+
+  it("trusted confirmation atomically fences consent, original run, lease, and reserved receipt", async () => {
+    const db = new LedgerMemory();
+    const journal = db.journal();
+    const seedTrustRows = (memory: LedgerMemory) => {
+      const pk = `CANDIDATE#${candidateId}`;
+      const common = { pk, candidateId, runId: firstRun, consentVersion: 1,
+        jobKey: officialJobKey(job) };
+      memory.items.set(memory.key(pk, `RUN#${firstRun}`),
+        { ...common, sk: `RUN#${firstRun}` });
+      memory.items.set(memory.key(pk, `REAL_SUBMISSION_PERMIT#${firstRun}`),
+        { ...common, sk: `REAL_SUBMISSION_PERMIT#${firstRun}`, state: "approved",
+          expiresAtEpoch: memory.now - 1 });
+    };
+    seedTrustRows(db);
+    const token = (await journal.acquireLease(candidateId, firstRun))!;
+    await journal.grantConsent(candidateId, firstRun, 1);
+    const artifactId = (await journal.beginSubmission(candidateId, token, firstRun, 1, job))!;
+    expect((await journal.readSubmission(candidateId, job)).runId).toBe(firstRun);
+    expect(await journal.confirmTrustedReceipt(candidateId, token, firstRun, 1, job,
+      { artifactId: secondRun, sha256: receiptDigest })).toBe(false);
+    expect(await journal.confirmTrustedReceipt(candidateId, token, secondRun, 1, job,
+      { artifactId, sha256: receiptDigest })).toBe(false);
+    await journal.revokeConsent(candidateId, firstRun, 1);
+    expect(await journal.confirmTrustedReceipt(candidateId, token, firstRun, 1, job,
+      { artifactId, sha256: receiptDigest })).toBe(false);
+    await journal.grantConsent(candidateId, firstRun, 2);
+    expect(await journal.confirmTrustedReceipt(candidateId, token, firstRun, 2, job,
+      { artifactId, sha256: receiptDigest })).toBe(false);
+
+    const fresh = new LedgerMemory();
+    seedTrustRows(fresh);
+    const trusted = fresh.journal();
+    const freshToken = (await trusted.acquireLease(candidateId, firstRun))!;
+    await trusted.grantConsent(candidateId, firstRun, 1);
+    const reserved = (await trusted.beginSubmission(candidateId, freshToken, firstRun, 1, job))!;
+    const pk = `CANDIDATE#${candidateId}`;
+    const permitKey = fresh.key(pk, `REAL_SUBMISSION_PERMIT#${firstRun}`);
+    const runKey = fresh.key(pk, `RUN#${firstRun}`);
+    const permit = fresh.items.get(permitKey)!;
+    const run = fresh.items.get(runKey)!;
+    fresh.items.delete(permitKey);
+    expect(await trusted.confirmTrustedReceipt(candidateId, freshToken, firstRun, 1, job,
+      { artifactId: reserved, sha256: receiptDigest })).toBe(false);
+    fresh.items.set(permitKey, permit);
+    fresh.items.delete(runKey);
+    expect(await trusted.confirmTrustedReceipt(candidateId, freshToken, firstRun, 1, job,
+      { artifactId: reserved, sha256: receiptDigest })).toBe(false);
+    fresh.items.set(runKey, run);
+    expect(await trusted.confirmTrustedReceipt(candidateId, freshToken, firstRun, 1, job,
+      { artifactId: reserved, sha256: receiptDigest })).toBe(true);
+    expect(await trusted.confirmTrustedReceipt(candidateId, freshToken, firstRun, 1, job,
+      { artifactId: reserved, sha256: receiptDigest })).toBe(false);
   });
 
   it("holds an ambiguous click for reconciliation and blocks old queued runs after deletion", async () => {

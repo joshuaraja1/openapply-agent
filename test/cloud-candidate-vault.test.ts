@@ -72,6 +72,30 @@ describe("cloud candidate vault", () => {
     await expect(vault.readReceiptVerified(alice, bob, profile, "0".repeat(64)))
       .rejects.toThrow("digest mismatch");
   });
+  it("reads only the exact encrypted receipt slot for trusted reconciliation", async () => {
+    const keys = new FakeKeys();
+    const objects = new FakeObjects();
+    const vault = new CandidateVault(keys, objects);
+    await vault.putReceipt(alice, bob, profile, Buffer.from("exact employer receipt"));
+    const actual = await vault.readReceipt(alice, bob, profile);
+    expect(actual.toString()).toBe("exact employer receipt");
+    actual.fill(0);
+    await expect(vault.readReceipt(alice, resume, profile)).rejects.toThrow("No such");
+    await expect(vault.readReceipt(alice, bob, resume)).rejects.toThrow("No such");
+    const key = receiptObjectKey(alice, bob, profile);
+    const envelope = JSON.parse(Buffer.from(await objects.get(key)).toString());
+    envelope.tag = Buffer.alloc(16, 1).toString("base64");
+    objects.injectVersion(key, Buffer.from(JSON.stringify(envelope)));
+    await expect(vault.readReceipt(alice, bob, profile)).rejects.toThrow();
+  });
+  it("rejects an oversized receipt envelope before KMS decrypt", async () => {
+    const keys = new FakeKeys();
+    const objects = new FakeObjects();
+    const vault = new CandidateVault(keys, objects);
+    objects.injectVersion(receiptObjectKey(alice, bob, profile), Buffer.alloc(32 * 1024 + 1));
+    await expect(vault.readReceipt(alice, bob, profile)).rejects.toThrow("size limit");
+    expect(keys.unwrapCalls).toBe(0);
+  });
   it("verifies an encrypted browser checkpoint and purges all versions with the job seeker", async () => {
     const objects = new FakeObjects();
     const vault = new CandidateVault(new FakeKeys(), objects);
@@ -198,6 +222,17 @@ describe("S3 version purge", () => {
     });
     const store = new S3ArtifactStore({ send } as unknown as S3Client, "private-bucket");
     expect(Buffer.from(await store.get(artifactObjectKey(alice, resume))).toString()).toBe("abcd");
+  });
+
+  it("cancels an oversized S3 receipt before streaming its body", async () => {
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array>({ cancel });
+    const send = vi.fn(async () => ({ ContentLength: 32 * 1024 + 1,
+      Body: { transformToWebStream: () => stream } }));
+    const store = new S3ArtifactStore({ send } as unknown as S3Client, "private-bucket");
+    await expect(store.get(receiptObjectKey(alice, bob, profile), 32 * 1024))
+      .rejects.toThrow("oversized");
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
   it("walks all version and delete-marker pages but deletes only the exact key", async () => {

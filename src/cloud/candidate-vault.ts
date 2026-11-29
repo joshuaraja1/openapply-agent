@@ -17,6 +17,7 @@ const envelopeSchema = z.strictObject({
 
 const MAX_PLAINTEXT_BYTES = 64 * 1024 * 1024;
 const MAX_ENVELOPE_BYTES = 90 * 1024 * 1024;
+const MAX_RECEIPT_ENVELOPE_BYTES = 32 * 1024;
 
 export interface DataKeyPort {
   generate(context: Record<string, string>): Promise<{ plaintext: Uint8Array; wrapped: Uint8Array }>;
@@ -26,7 +27,7 @@ export interface DataKeyPort {
 export interface ArtifactStorePort {
   /** Atomic create; reject if this artifact ID already has a current object. */
   putCreateOnly(key: string, body: Uint8Array): Promise<void>;
-  get(key: string): Promise<Uint8Array>;
+  get(key: string, maxBytes?: number): Promise<Uint8Array>;
   /** Permanently remove all versions, including delete markers, under this prefix. */
   purgeVersions(prefix: string, exactKey: boolean): Promise<void>;
 }
@@ -126,6 +127,13 @@ export class CandidateVault {
     return this.readAtKey(candidateIdInput, artifactIdInput, artifactObjectKey);
   }
 
+  /** Trusted verifier only: read the exact reserved receipt before its digest
+   * has been committed. The caller must zero the returned plaintext. */
+  async readReceipt(candidateId: string, runId: string, artifactId: string): Promise<Buffer> {
+    return this.readAtKey(candidateId, artifactId,
+      (id, receiptId) => receiptObjectKey(id, runId, receiptId), MAX_RECEIPT_ENVELOPE_BYTES);
+  }
+
   /** For trusted receipt display/export readers: compare plaintext with the
    * confirmed durable journal digest before exposing it to a candidate. */
   async readReceiptVerified(candidateId: string, runId: string, artifactId: string,
@@ -156,11 +164,12 @@ export class CandidateVault {
   }
 
   private async readAtKey(candidateIdInput: string, artifactIdInput: string,
-    objectKey: (candidateId: string, artifactId: string) => string): Promise<Buffer> {
+    objectKey: (candidateId: string, artifactId: string) => string,
+    maxEnvelopeBytes = MAX_ENVELOPE_BYTES): Promise<Buffer> {
     const candidateId = canonicalId(candidateIdInput);
     const artifactId = canonicalId(artifactIdInput);
-    const bytes = await this.objects.get(objectKey(candidateId, artifactId));
-    if (bytes.byteLength > MAX_ENVELOPE_BYTES) throw new Error("Encrypted artifact exceeds the staging size limit");
+    const bytes = await this.objects.get(objectKey(candidateId, artifactId), maxEnvelopeBytes);
+    if (bytes.byteLength > maxEnvelopeBytes) throw new Error("Encrypted artifact exceeds the staging size limit");
     const envelope = envelopeSchema.parse(JSON.parse(Buffer.from(bytes).toString("utf8")));
     if (envelope.candidateId !== candidateId || envelope.artifactId !== artifactId) {
       throw new Error("Encrypted artifact identity does not match requested candidate and artifact");

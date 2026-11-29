@@ -1,0 +1,98 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Staging-only trusted receipt verifier; no browser-task invoke grant or public endpoint.
+
+Parameters:
+  Environment:
+    Type: String
+    Default: staging
+    AllowedPattern: '^[a-z0-9-]{2,24}$'
+  CodeBucket:
+    Type: String
+  CodeKey:
+    Type: String
+  RunLedgerTableName:
+    Type: String
+  ArtifactBucketName:
+    Type: String
+  ArtifactKmsKeyArn:
+    Type: String
+
+Resources:
+  # No writer is granted here. A separately reviewed first-party capture
+  # service must create immutable, exact-run attestation rows before this
+  # verifier can confirm any real application.
+  EmployerAttestationTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub 'openapply-${Environment}-employer-attestations'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      SSESpecification: { SSEEnabled: true }
+
+  VerifierRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'openapply-${Environment}-trusted-receipt-verifier-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: VerifyReservedReceipt
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: dynamodb:GetItem
+                Resource:
+                  - !GetAtt EmployerAttestationTable.Arn
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerTableName}'
+              - Effect: Allow
+                Action: [dynamodb:ConditionCheckItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerTableName}'
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucketName}/candidates/*/runs/*/receipts/*'
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Ref ArtifactKmsKeyArn
+                Condition:
+                  StringEquals:
+                    kms:EncryptionContext:application: openapply
+                    kms:EncryptionContext:version: '1'
+                  'Null':
+                    kms:EncryptionContext:candidateId: 'false'
+                    kms:EncryptionContext:artifactId: 'false'
+
+  VerifierFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'openapply-${Environment}-trusted-receipt-verifier'
+      Runtime: nodejs22.x
+      Handler: aws-trusted-receipt-verifier-lambda.handler
+      Role: !GetAtt VerifierRole.Arn
+      Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey }
+      MemorySize: 512
+      Timeout: 30
+      Environment:
+        Variables:
+          RUN_LEDGER_TABLE_NAME: !Ref RunLedgerTableName
+          EMPLOYER_ATTESTATION_TABLE_NAME: !Ref EmployerAttestationTable
+          ARTIFACT_BUCKET: !Ref ArtifactBucketName
+          ARTIFACT_KMS_KEY_ARN: !Ref ArtifactKmsKeyArn
+
+Outputs:
+  TrustedVerifierFunctionArn:
+    Value: !GetAtt VerifierFunction.Arn
+  EmployerAttestationTableName:
+    Value: !Ref EmployerAttestationTable

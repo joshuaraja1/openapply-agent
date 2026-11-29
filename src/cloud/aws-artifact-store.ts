@@ -42,9 +42,14 @@ export class S3ArtifactStore implements ArtifactStorePort {
     }));
   }
 
-  async get(key: string): Promise<Uint8Array> {
+  async get(key: string, maxBytes = MAX_OBJECT_BYTES): Promise<Uint8Array> {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_OBJECT_BYTES) {
+      throw new Error("Invalid artifact read limit");
+    }
     const result = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
-    if (!result.Body || (result.ContentLength ?? 0) > MAX_OBJECT_BYTES) {
+    if (!result.Body) throw new Error("Encrypted artifact is missing or oversized");
+    if ((result.ContentLength ?? 0) > maxBytes) {
+      await result.Body.transformToWebStream().getReader().cancel().catch(() => {});
       throw new Error("Encrypted artifact is missing or oversized");
     }
     const reader = result.Body.transformToWebStream().getReader();
@@ -55,7 +60,7 @@ export class S3ArtifactStore implements ArtifactStorePort {
         const { done, value } = await reader.read();
         if (done) break;
         total += value.byteLength;
-        if (total > MAX_OBJECT_BYTES) throw new Error("Encrypted artifact is oversized");
+        if (total > maxBytes) throw new Error("Encrypted artifact is oversized");
         chunks.push(value);
       }
       return Buffer.concat(chunks, total);
