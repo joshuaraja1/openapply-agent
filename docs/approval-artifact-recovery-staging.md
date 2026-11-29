@@ -7,7 +7,10 @@ claims each one with a two-minute lease, and calls `reconcileApprovalArtifact`.
 The first purge is followed by three later passes (after one hour, six hours,
 and 24 hours). A committed exact approval is preserved. A failed pass remains
 due when its lease expires. The Lambda processes one page of at most 25 rows
-per five-minute tick and has reserved concurrency one.
+per five-minute tick. Conditional attempt leases prevent concurrent invocations
+from reconciling the same artifact. Reserved concurrency one is optional when
+the account has enough unreserved capacity; staging currently has a quota of 10
+and cannot reserve one while preserving Lambda's unreserved minimum.
 
 ## Prerequisite: sparse ledger index
 
@@ -51,12 +54,18 @@ recovery rule disabled and inspect the table/index status before trying again.
 
 Build `src/hosted/aws-approval-recovery-lambda.ts` into the reviewed Lambda
 bundle as `aws-approval-recovery-lambda.cjs`. The standalone
-`deploy/aws/approval-artifact-recovery-staging.yaml` stack defaults to both
-`EnableApprovalRecovery=false` and `EnableSchedule=false`. Enabling the Lambda
+`deploy/aws/approval-artifact-recovery-staging.yaml` stack defaults to
+`EnableApprovalRecovery=false`, `EnableSchedule=false`, and
+`EnableReservedConcurrency=false`. Enabling the Lambda
 requires the reviewed code bucket/key and private artifact bucket. The role can
 query only the due index, read/update candidate rows,
 and delete versions only under `candidates/*/question-approvals/*`; it cannot
 read answers, issue approvals, or submit applications.
+
+Check the regional Lambda concurrency quota before setting
+`EnableReservedConcurrency=true`; AWS requires an unreserved pool to remain.
+The staging deployment leaves it false. The EventBridge rule remains disabled
+until the disposable crash/redelivery drill and monitoring alarms pass.
 
 First invoke a scheduled event with the rule disabled against disposable
 synthetic attempts, then turn on the rule. Each tick emits CloudWatch embedded

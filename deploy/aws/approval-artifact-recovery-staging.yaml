@@ -10,6 +10,10 @@ Parameters:
     Type: String
     AllowedValues: ['false', 'true']
     Default: 'false'
+  EnableReservedConcurrency:
+    Type: String
+    AllowedValues: ['false', 'true']
+    Default: 'false'
   CodeBucket:
     Type: String
     Default: ''
@@ -27,6 +31,7 @@ Parameters:
 Conditions:
   RecoveryEnabled: !Equals [!Ref EnableApprovalRecovery, 'true']
   ScheduleEnabled: !Equals [!Ref EnableSchedule, 'true']
+  ReserveConcurrency: !Equals [!Ref EnableReservedConcurrency, 'true']
 
 Rules:
   EnabledConfiguration:
@@ -101,7 +106,7 @@ Resources:
       Role: !GetAtt ApprovalRecoveryRole.Arn
       Timeout: 60
       MemorySize: 256
-      ReservedConcurrentExecutions: 1
+      ReservedConcurrentExecutions: !If [ReserveConcurrency, 1, !Ref 'AWS::NoValue']
       Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey }
       Environment:
         Variables:
