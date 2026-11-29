@@ -20,9 +20,10 @@ export function createAwsHostedHandoffStore(lambda: Pick<LambdaClient, "send">,
   if (!config.kmsKeyArn.includes(`:${config.region}:`) || !config.bucket || !config.brokerArn) {
     throw new Error("Handoff storage configuration is incomplete");
   }
-  async function grant(leaseToken: string) {
+  async function grant(leaseToken: string, pointer?: { artifactId: string; sha256: string }) {
     const issued = await requestScopedArtifactCredentials(lambda, config.brokerArn,
-      scope.capability, { candidateId: scope.candidateId, runId: scope.runId, leaseToken });
+      scope.capability, { candidateId: scope.candidateId, runId: scope.runId, leaseToken },
+      new Date(), pointer);
     return { accessKeyId: issued.accessKeyId, secretAccessKey: issued.secretAccessKey,
       sessionToken: issued.sessionToken };
   }
@@ -56,7 +57,7 @@ export function createAwsHostedHandoffStore(lambda: Pick<LambdaClient, "send">,
     },
     async load(leaseToken: string, pointer: { artifactId: string; sha256: string },
       expected: { job: OfficialJobIdentity; employerHost: string }): Promise<HostedHandoffState> {
-      const credentials = await grant(leaseToken);
+      const credentials = await grant(leaseToken, pointer);
       const vault = new CandidateVault(new KmsDataKeys(new KMSClient({ region: config.region,
         credentials }), config.kmsKeyArn), new S3ArtifactStore(new S3Client({
         region: config.region, credentials }), config.bucket));
