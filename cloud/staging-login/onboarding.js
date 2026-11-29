@@ -9,6 +9,13 @@ export function attachCandidateSetup(auth) {
   const save = document.querySelector('#setup-save');
   const edit = document.querySelector('#setup-edit');
   section.hidden = false;
+  window.addEventListener('openapply:review-handoff', () => {
+    section.hidden = false;
+    form.hidden = false;
+    review.hidden = true;
+    status.textContent = 'Enter and review your complete updated profile. Unsent employer form edits are not restored.';
+    section.scrollIntoView({ behavior: 'smooth' });
+  });
   let pending = null;
   let planActive = false;
   save.disabled = true;
@@ -205,6 +212,9 @@ export function attachCandidateSetup(auth) {
         return;
       }
       if (!response.ok) throw new Error('Save failed');
+      const saved = await response.json();
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(saved.artifactId)
+        || typeof saved.candidateId !== 'string' || !saved.candidateId) throw new Error('Invalid save result');
       pending = null;
       form.reset();
       document.getElementById('experience-list').replaceChildren();
@@ -212,7 +222,9 @@ export function attachCandidateSetup(auth) {
       form.hidden = true;
       review.hidden = true;
       status.textContent = 'Your reviewed profile was saved. Application runs are not enabled in this staging preview.';
-      window.dispatchEvent(new Event('openapply:profile-saved'));
+      window.dispatchEvent(new CustomEvent('openapply:profile-saved', {
+        detail: { artifactId: saved.artifactId, candidateId: saved.candidateId },
+      }));
       void refreshPlan();
     } catch {
       status.textContent = 'Profile could not be saved. Check your files and try again.';

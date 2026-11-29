@@ -9,6 +9,7 @@ import { DurableApplicationJournal, officialJobKey } from "./durable-journal.js"
 import { requireHostedAccess } from "../hosted/entitlement.js";
 import { verifyTaskTimeOfficialLead, type OfficialPostingFetcher }
   from "./task-time-official-lead.js";
+import { DynamoRealSubmissionPermit } from "./real-submission-permit.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const job = z.strictObject({ provider: z.string().trim().min(1).max(200),
@@ -47,6 +48,10 @@ const request = z.discriminatedUnion("operation", [
   z.strictObject({ operation: z.literal("loadIdentity") }),
   z.strictObject({ operation: z.literal("loadProfileArtifactId") }),
   z.strictObject({ operation: z.literal("loadPreviewBinding"), leaseToken: uuid }),
+  z.strictObject({ operation: z.literal("recordPreviewOutcome"), leaseToken: uuid, job,
+    outcome: z.strictObject({ status: z.enum(["ready-for-review", "needs-human"]),
+      blockerCount: z.number().int().min(0).max(100),
+      resumeSha256: z.string().regex(/^[a-f0-9]{64}$/), uploaded: z.boolean() }) }),
   z.strictObject({ operation: z.literal("loadEntitlements"), subjectId: z.string().trim().min(1).max(128) }),
   z.strictObject({ operation: z.literal("acquireLease") }),
   z.strictObject({ operation: z.literal("renewLease"), leaseToken: uuid }),
@@ -61,6 +66,9 @@ const request = z.discriminatedUnion("operation", [
     job: syntheticJob }),
   z.strictObject({ operation: z.literal("readSyntheticClickAttempts"), job: syntheticJob }),
   z.strictObject({ operation: z.literal("readDispatch") }),
+  z.strictObject({ operation: z.literal("readDispatchStatus") }),
+  z.strictObject({ operation: z.literal("markDispatchNeedsHuman"), leaseToken: uuid, job,
+    blockerCodes: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,79}$/)).min(1).max(25) }),
   z.strictObject({ operation: z.literal("markDispatchCompleted") }),
 ]);
 export type RunStateRequest = z.infer<typeof request>;
@@ -70,7 +78,8 @@ export type RunStateRequest = z.infer<typeof request>;
  * launch capability rather than accepting a caller-supplied partition key. */
 export async function executeRunStateRequest(input: unknown, capability: string,
   secret: Uint8Array, nowEpoch: number, db: DynamoDBDocumentClient,
-  config: { ledgerTable: string; entitlementTable: string },
+  config: { ledgerTable: string; entitlementTable: string; reviewedGreenhouseTaskArn?: string;
+    reviewedOperatorIds?: readonly string[] },
   previewDependencies: { fetchPostings?: OfficialPostingFetcher; clock?: () => number } = {}): Promise<unknown> {
   const command = request.parse(input);
   const scope = verifyArtifactRunCapability(capability, secret, nowEpoch);
@@ -91,12 +100,23 @@ export async function executeRunStateRequest(input: unknown, capability: string,
   const dispatch = new DynamoApplicationDispatchStore(db, config.ledgerTable);
   const billing = new DynamoCandidatePlanStatus(db, config.entitlementTable);
   const run = await admission.loadIdentity(scope.candidateId, scope.runId);
+  const realSubmissionAuthorized = async () => {
+    const reviewed = config.reviewedGreenhouseTaskArn;
+    if (!reviewed || !config.reviewedOperatorIds?.length || task.Item?.realSubmission !== true
+      || task.Item?.taskDefinitionArn !== reviewed
+      || run.job.provider.toLowerCase() !== "greenhouse"
+      || !await admission.hasCurrentConsent(scope.candidateId, scope.runId)) return false;
+    requireHostedAccess(run.subjectId, await billing.loadEntitlements(run.subjectId));
+    return new DynamoRealSubmissionPermit(db, config.ledgerTable, config.reviewedOperatorIds)
+      .allows(scope.candidateId, scope.runId, run.job, run.consentVersion, reviewed, nowEpoch);
+  };
   if ("job" in command && officialJobKey(command.job) !== officialJobKey(run.job)) {
     throw new Error("Run job scope mismatch");
   }
   switch (command.operation) {
     case "ownsRun": return true;
-    case "hasCurrentConsent": return admission.hasCurrentConsent(scope.candidateId, scope.runId);
+    case "hasCurrentConsent": return task.Item?.realSubmission === true
+      ? realSubmissionAuthorized() : admission.hasCurrentConsent(scope.candidateId, scope.runId);
     case "loadIdentity": return run;
     case "loadProfileArtifactId": return admission.loadProfileArtifactId(scope.candidateId, scope.runId);
     case "loadPreviewBinding": {
@@ -146,6 +166,16 @@ export async function executeRunStateRequest(input: unknown, capability: string,
         await billing.loadEntitlements(binding.subjectId), new Date(finalEpoch * 1000));
       return { lead: current, profileArtifactId: binding.profileArtifactId };
     }
+    case "recordPreviewOutcome": {
+      if (!await admission.hasArtifactGrantEligibility(scope.candidateId, scope.runId,
+        command.leaseToken, nowEpoch)
+        || (await journal.readSubmission(scope.candidateId, run.job)).status !== "not_started") {
+        throw new Error("Preview outcome lease unavailable");
+      }
+      requireHostedAccess(run.subjectId, await billing.loadEntitlements(run.subjectId));
+      await dispatch.markPreviewComplete(scope.candidateId, scope.runId, command.outcome);
+      return null;
+    }
     case "loadEntitlements":
       if (command.subjectId !== run.subjectId) throw new Error("Billing subject scope mismatch");
       return billing.loadEntitlements(run.subjectId);
@@ -155,6 +185,11 @@ export async function executeRunStateRequest(input: unknown, capability: string,
       await journal.releaseLease(scope.candidateId, command.leaseToken); return null;
     case "readSubmission": return journal.readSubmission(scope.candidateId, command.job);
     case "beginSubmission":
+      if (run.job.provider.toLowerCase() !== "synthetic"
+        && (!await realSubmissionAuthorized()
+          || command.consentVersion !== run.consentVersion)) {
+        throw new Error("Real submission permit unavailable");
+      }
       requireHostedAccess(run.subjectId, await billing.loadEntitlements(run.subjectId));
       return journal.beginSubmission(scope.candidateId, command.leaseToken,
         scope.runId, command.consentVersion, command.job);
@@ -174,6 +209,23 @@ export async function executeRunStateRequest(input: unknown, capability: string,
         throw new Error("Exact dispatch is not ready");
       }
       return { body: row.body, state: row.state };
+    }
+    case "readDispatchStatus": {
+      const row = await dispatch.read(scope.candidateId, scope.runId);
+      if (!row) throw new Error("Exact dispatch is unavailable");
+      return row.state;
+    }
+    case "markDispatchNeedsHuman": {
+      if (!await admission.hasHandoffUploadEligibility(scope.candidateId, scope.runId,
+        command.leaseToken, nowEpoch)) throw new Error("Handoff stop unavailable");
+      requireHostedAccess(run.subjectId, await billing.loadEntitlements(run.subjectId));
+      const finalEpoch = Math.floor((previewDependencies.clock?.() ?? Date.now()) / 1000);
+      verifyArtifactRunCapability(capability, secret, finalEpoch);
+      if (!await admission.hasHandoffUploadEligibility(scope.candidateId, scope.runId,
+        command.leaseToken, finalEpoch)) throw new Error("Handoff stop unavailable");
+      await dispatch.markNeedsHuman(scope.candidateId, scope.runId,
+        command.leaseToken, run.job, run.consentVersion, finalEpoch, command.blockerCodes);
+      return null;
     }
     case "markDispatchCompleted": {
       const submitted = await journal.readSubmission(scope.candidateId, run.job);

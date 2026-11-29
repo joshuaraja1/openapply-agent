@@ -10,6 +10,7 @@ import { DynamoApplicationDispatchStore, dispatchOnePendingApplication } from ".
 import { DurableApplicationJournal } from "./durable-journal.js";
 import { DynamoFargateLaunchStore, launchQueuedFargateRun, sweepFargateSlot,
   type FargateLaunchConfig } from "./fargate-launcher.js";
+import { DynamoRealSubmissionPermit } from "./real-submission-permit.js";
 
 const eventSchema = z.strictObject({ candidateId: z.uuid(), runId: z.uuid() });
 function required(name: string): string {
@@ -20,7 +21,9 @@ function required(name: string): string {
 
 function configFromEnv(): FargateLaunchConfig {
   if (required("FARGATE_LAUNCH_ENABLED") !== "true") throw new Error("Fargate launch disabled");
-  return { enabled: true, environment: "staging", clusterArn: required("ECS_CLUSTER_ARN"),
+  return { enabled: true, environment: "staging",
+    maxConcurrentTasks: Number(required("FARGATE_MAX_CONCURRENT_TASKS")),
+    clusterArn: required("ECS_CLUSTER_ARN"),
     taskDefinitionArn: required("ECS_TASK_DEFINITION_ARN"),
     taskRoleArn: required("ECS_TASK_ROLE_ARN"),
     subnets: required("PRIVATE_SUBNET_IDS").split(","),
@@ -28,6 +31,22 @@ function configFromEnv(): FargateLaunchConfig {
     containerName: required("ECS_CONTAINER_NAME"),
     queueUrl: required("APPLICATION_QUEUE_URL"),
     ledgerTable: required("RUN_LEDGER_TABLE_NAME") };
+}
+
+/** The account-level switch alone never enables a real task. A strongly
+ * consistent one-run permit must also match the reviewed task revision. */
+async function configForRun(config: FargateLaunchConfig, db: DynamoDBDocumentClient,
+  candidateId: string, runId: string): Promise<FargateLaunchConfig> {
+  if (process.env.FARGATE_REAL_SUBMISSION_ENABLED !== "true") return config;
+  const taskDefinitionArn = process.env.ECS_REVIEWED_GREENHOUSE_TASK_DEFINITION_ARN?.trim();
+  if (!taskDefinitionArn) throw new Error("Reviewed Greenhouse task is unavailable");
+  const taskRoleArn = required("ECS_REVIEWED_GREENHOUSE_TASK_ROLE_ARN");
+  const operatorIds = required("FARGATE_REVIEWED_OPERATOR_IDS").split(",");
+  const identity = await new DynamoHostedRunAdmission(db, config.ledgerTable)
+    .loadIdentity(candidateId, runId);
+  const allowed = await new DynamoRealSubmissionPermit(db, config.ledgerTable, operatorIds)
+    .allows(candidateId, runId, identity.job, identity.consentVersion, taskDefinitionArn);
+  return allowed ? { ...config, realSubmission: { taskDefinitionArn, taskRoleArn, runId } } : config;
 }
 
 async function readSigningKey(): Promise<Buffer> {
@@ -85,21 +104,29 @@ export async function handler(event: unknown) {
   const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
   const secret = await readSigningKey();
   try {
-    return { status: await launchQueuedFargateRun(candidateId, runId, config, {
+    const selected = await configForRun(config, db, candidateId, runId);
+    const eligible = queuedAuthorization(db, ledger);
+    const authorize = selected.realSubmission ? async (candidate: string, run: string) => {
+      if (!await eligible(candidate, run)) return false;
+      return (await configForRun(config, db, candidate, run)).realSubmission?.taskDefinitionArn
+        === selected.realSubmission?.taskDefinitionArn;
+    } : eligible;
+    return { status: await launchQueuedFargateRun(candidateId, runId, selected, {
       store: new DynamoFargateLaunchStore(db, ledger), ecs: new ECSClient({}),
       signingKey: secret,
-      authorize: queuedAuthorization(db, ledger),
+      authorize,
     }) };
   } finally { secret.fill(0); }
 }
 
-/** EventBridge retries failures. Missing ECS state leaves the global slot
+/** EventBridge retries failures. Missing ECS state leaves its durable slot
  * fenced; it never clears the reservation on a guess. */
 async function sweepHandler(config: FargateLaunchConfig) {
   const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
   const store = new DynamoFargateLaunchStore(db, config.ledgerTable);
   const ecs = new ECSClient({});
-  const sweep = await sweepFargateSlot(config, { store, ecs,
+  const activeSlots = await store.readActiveSlots(32);
+  const sweep = await Promise.all(activeSlots.map(slot => sweepFargateSlot(config, { store, ecs,
     async onStopped(candidateId, runId, generation) {
       const outcome = await reconcileStoppedDispatch(candidateId, runId, generation, {
         dispatch: new DynamoApplicationDispatchStore(db, config.ledgerTable),
@@ -108,18 +135,31 @@ async function sweepHandler(config: FargateLaunchConfig) {
       });
       return outcome === "retryable";
     },
-  });
-  if (sweep === "waiting" || sweep === "stopping") return { status: sweep };
+  }, undefined, slot.index)));
   const secret = await readSigningKey();
   try {
     const eligible = authorization(db, config.ledgerTable);
     const authorizeLaunch = queuedAuthorization(db, config.ledgerTable, eligible);
-    const dispatch = await dispatchOnePendingApplication({
-      store: new DynamoApplicationDispatchStore(db, config.ledgerTable),
-      authorize: eligible,
-      launch: (candidateId, runId) => launchQueuedFargateRun(candidateId, runId,
-        config, { store, ecs, signingKey: secret, authorize: authorizeLaunch }),
-    });
+    const dispatch: string[] = [];
+    for (let index = 0; index < (config.maxConcurrentTasks ?? 1); index++) {
+      const outcome = await dispatchOnePendingApplication({
+        store: new DynamoApplicationDispatchStore(db, config.ledgerTable),
+        authorize: eligible,
+        hasAnotherActiveTask: (candidateId, runId) => store.hasAnotherActiveTask(candidateId, runId),
+        launch: async (candidateId, runId) => {
+          const selected = await configForRun(config, db, candidateId, runId);
+          const authorize = selected.realSubmission ? async (candidate: string, run: string) => {
+            if (!await authorizeLaunch(candidate, run)) return false;
+            return (await configForRun(config, db, candidate, run)).realSubmission?.taskDefinitionArn
+              === selected.realSubmission?.taskDefinitionArn;
+          } : authorizeLaunch;
+          return launchQueuedFargateRun(candidateId, runId, selected,
+            { store, ecs, signingKey: secret, authorize });
+        },
+      });
+      dispatch.push(outcome);
+      if (outcome === "empty" || outcome === "capacity_busy") break;
+    }
     return { status: sweep, dispatch };
   } finally { secret.fill(0); }
 }
@@ -131,13 +171,15 @@ export async function reconcileStoppedDispatch(candidateId: string, runId: strin
   dispatch: Pick<DynamoApplicationDispatchStore, "read" | "markCompleted" | "markNeedsReconciliation">;
   admission: Pick<DynamoHostedRunAdmission, "loadIdentity">;
   journal: Pick<DurableApplicationJournal, "readSubmission">;
-}): Promise<"absent" | "completed" | "retryable" | "needs_reconciliation"> {
+}): Promise<"absent" | "completed" | "preview_complete" | "needs_human" | "retryable" | "needs_reconciliation"> {
   if (!Number.isSafeInteger(generation) || generation < 0 || generation > 2) {
     throw new Error("Invalid stopped launch generation");
   }
   const row = await ports.dispatch.read(candidateId, runId);
   if (!row) return "absent";
   if (row.state === "completed") return "completed";
+  if (row.state === "preview_complete") return "preview_complete";
+  if (row.state === "needs_human") return "needs_human";
   if (row.state === "needs_reconciliation" || row.state === "blocked") return "needs_reconciliation";
   const record = await ports.admission.loadIdentity(candidateId, runId);
   const submission = await ports.journal.readSubmission(candidateId, record.job);

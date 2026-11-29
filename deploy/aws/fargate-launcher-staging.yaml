@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Disabled-by-default single-slot staging launcher; task definition must be supplied separately after its browser worker is tested.
+Description: Disabled-by-default bounded staging browser launcher; task definition must be supplied separately after its browser worker is tested.
 
 Parameters:
   EnableFargateLauncher:
@@ -33,6 +33,23 @@ Parameters:
   EcsTaskDefinitionArn:
     Type: String
     Default: ''
+  EnableReviewedGreenhouseRuns:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  EcsReviewedGreenhouseTaskDefinitionArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws[a-z-]*:ecs:[a-z0-9-]+:[0-9]{12}:task-definition/[A-Za-z0-9_-]+:[0-9]+$'
+  EcsReviewedGreenhouseTaskRoleArn:
+    Type: String
+    Default: ''
+  EcsReviewedGreenhouseExecutionRoleArn:
+    Type: String
+    Default: ''
+  ReviewedOperatorIds:
+    Type: String
+    Default: ''
   EcsTaskRoleArn:
     Type: String
     Default: ''
@@ -56,13 +73,31 @@ Parameters:
     Type: Number
     Default: 0
     MinValue: 0
-    Description: 0 omits a reservation for accounts with the minimum Lambda concurrency quota; the durable slot still limits browser tasks to one.
+    Description: 0 omits a reservation for accounts with the minimum Lambda concurrency quota; durable slots still limit browser tasks.
+  MaxConcurrentBrowserTasks:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    MaxValue: 32
+    Description: Maximum concurrently reserved browser tasks. Raise only after staging load and cost validation.
 
 Conditions:
   LauncherEnabled: !Equals [!Ref EnableFargateLauncher, 'true']
   LauncherReservationEnabled: !Not [!Equals [!Ref LauncherReservedConcurrentExecutions, 0]]
+  ReviewedGreenhouseEnabled: !Equals [!Ref EnableReviewedGreenhouseRuns, 'true']
 
 Rules:
+  ReviewedGreenhouseConfiguration:
+    RuleCondition: !Equals [!Ref EnableReviewedGreenhouseRuns, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref EcsReviewedGreenhouseTaskDefinitionArn, '']]
+        AssertDescription: An immutable reviewed Greenhouse task revision is required.
+      - Assert: !Not [!Equals [!Ref ReviewedOperatorIds, '']]
+        AssertDescription: An explicit operator allowlist is required.
+      - Assert: !Not [!Equals [!Ref EcsReviewedGreenhouseTaskRoleArn, '']]
+        AssertDescription: The reviewed task role is required.
+      - Assert: !Not [!Equals [!Ref EcsReviewedGreenhouseExecutionRoleArn, '']]
+        AssertDescription: The reviewed execution role is required.
   EnabledConfiguration:
     RuleCondition: !Equals [!Ref EnableFargateLauncher, 'true']
     Assertions:
@@ -99,7 +134,7 @@ Resources:
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
       Policies:
-        - PolicyName: OpenApplyLaunchOneBrowser
+        - PolicyName: OpenApplyLaunchBoundedBrowsers
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
@@ -126,6 +161,15 @@ Resources:
                 Condition:
                   ArnEquals:
                     ecs:cluster: !Ref EcsClusterArn
+              - !If
+                - ReviewedGreenhouseEnabled
+                - Effect: Allow
+                  Action: ecs:RunTask
+                  Resource: !Ref EcsReviewedGreenhouseTaskDefinitionArn
+                  Condition:
+                    ArnEquals:
+                      ecs:cluster: !Ref EcsClusterArn
+                - !Ref 'AWS::NoValue'
               - Effect: Allow
                 Action: [ecs:DescribeTasks, ecs:StopTask]
                 Resource: !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/*'
@@ -150,6 +194,15 @@ Resources:
                 Condition:
                   StringEquals:
                     iam:PassedToService: ecs-tasks.amazonaws.com
+              - !If
+                - ReviewedGreenhouseEnabled
+                - Effect: Allow
+                  Action: iam:PassRole
+                  Resource: [!Ref EcsReviewedGreenhouseTaskRoleArn, !Ref EcsReviewedGreenhouseExecutionRoleArn]
+                  Condition:
+                    StringEquals:
+                      iam:PassedToService: ecs-tasks.amazonaws.com
+                - !Ref 'AWS::NoValue'
 
   FargateLauncherFunction:
     Type: AWS::Lambda::Function
@@ -162,15 +215,20 @@ Resources:
       Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey }
       ReservedConcurrentExecutions: !If [LauncherReservationEnabled, !Ref LauncherReservedConcurrentExecutions, !Ref 'AWS::NoValue']
       MemorySize: 256
-      Timeout: 30
+      Timeout: 120
       Environment:
         Variables:
           FARGATE_LAUNCH_ENABLED: 'true'
+          FARGATE_MAX_CONCURRENT_TASKS: !Ref MaxConcurrentBrowserTasks
           RUN_LEDGER_TABLE_NAME: !Ref RunLedgerTableName
           ENTITLEMENT_TABLE_NAME: !Ref EntitlementTableName
           ARTIFACT_SIGNING_SECRET_ARN: !Ref ArtifactSigningSecretArn
           ECS_CLUSTER_ARN: !Ref EcsClusterArn
           ECS_TASK_DEFINITION_ARN: !Ref EcsTaskDefinitionArn
+          FARGATE_REAL_SUBMISSION_ENABLED: !Ref EnableReviewedGreenhouseRuns
+          ECS_REVIEWED_GREENHOUSE_TASK_DEFINITION_ARN: !Ref EcsReviewedGreenhouseTaskDefinitionArn
+          ECS_REVIEWED_GREENHOUSE_TASK_ROLE_ARN: !Ref EcsReviewedGreenhouseTaskRoleArn
+          FARGATE_REVIEWED_OPERATOR_IDS: !Ref ReviewedOperatorIds
           ECS_TASK_ROLE_ARN: !Ref EcsTaskRoleArn
           PRIVATE_SUBNET_IDS: !Join [',', !Ref PrivateSubnetIds]
           ECS_SECURITY_GROUP_ID: !Ref EcsSecurityGroupId
@@ -181,7 +239,7 @@ Resources:
     Type: AWS::Events::Rule
     Condition: LauncherEnabled
     Properties:
-      ScheduleExpression: rate(5 minutes)
+      ScheduleExpression: rate(1 minute)
       State: ENABLED
       Targets:
         - Id: launcher-sweep

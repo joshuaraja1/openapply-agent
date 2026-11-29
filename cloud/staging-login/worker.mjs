@@ -14,6 +14,8 @@ export default {
       const deletion = url.pathname === '/api/candidates/delete'
         || url.pathname === '/api/candidates/deletion-status';
       const runCreation = url.pathname === '/api/applications/runs';
+      const reviewedRetry = url.pathname === '/api/applications/reviewed-retry';
+      const handoffs = url.pathname === '/api/applications/handoffs';
       const enqueue = url.pathname === '/api/applications/enqueue';
       const jobs = url.pathname === '/api/jobs/matches';
       if (jobs && env.JOB_DISCOVERY_ENABLED !== 'true') {
@@ -23,11 +25,14 @@ export default {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }
       if ((runCreation && env.APPLICATION_RUN_CREATION_ENABLED !== 'true')
+        || (reviewedRetry && env.APPLICATION_REVIEWED_RETRY_ENABLED !== 'true')
+        || (handoffs && env.APPLICATION_HANDOFF_REVIEW_ENABLED !== 'true')
         || (enqueue && env.APPLICATION_ENQUEUE_ENABLED !== 'true')) {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }
-      if ((!onboarding && !plan && !deletion && !runCreation && !enqueue && !jobs
-        && url.pathname !== '/api/billing/checkout') || request.method !== (jobs ? 'GET' : 'POST')) {
+      const readOnly = jobs || handoffs;
+      if ((!onboarding && !plan && !deletion && !runCreation && !reviewedRetry && !handoffs && !enqueue && !jobs
+        && url.pathname !== '/api/billing/checkout') || request.method !== (readOnly ? 'GET' : 'POST')) {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }
       const apiOrigin = onboarding || plan || deletion || jobs ? env.ONBOARDING_API_ORIGIN : env.AWS_API_ORIGIN;
@@ -35,10 +40,10 @@ export default {
         return new Response('API not configured', { status: 503, headers: securityHeaders });
       }
       if (!(request.headers.get('origin') === url.origin
-          || (jobs && !request.headers.has('origin')
+          || (readOnly && !request.headers.has('origin')
             && request.headers.get('sec-fetch-site') === 'same-origin')) ||
           !/^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(request.headers.get('authorization') ?? '') ||
-          (!jobs && !/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') ?? ''))) {
+          (!readOnly && !/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') ?? ''))) {
         return new Response('Invalid request', { status: 403, headers: securityHeaders });
       }
       if (jobs && ([...url.searchParams.keys()].some(key => key !== 'page')
@@ -46,14 +51,15 @@ export default {
         || !/^[0-9]$/.test(url.searchParams.get('page') ?? '0'))) {
         return new Response('Invalid page', { status: 400, headers: securityHeaders });
       }
+      if (handoffs && url.search) return new Response('Invalid request', { status: 400, headers: securityHeaders });
       let upstream;
       try {
         upstream = new URL(apiOrigin);
         if (upstream.protocol !== 'https:' || upstream.username || upstream.password ||
             upstream.search || upstream.hash || upstream.pathname !== '/') throw new Error('Invalid upstream');
       } catch { return new Response('API not configured', { status: 503, headers: securityHeaders }); }
-      const reader = jobs ? undefined : request.body?.getReader();
-      if (!jobs && !reader) return new Response('Invalid request', { status: 400, headers: securityHeaders });
+      const reader = readOnly ? undefined : request.body?.getReader();
+      if (!readOnly && !reader) return new Response('Invalid request', { status: 400, headers: securityHeaders });
       const chunks = [];
       let size = 0;
       try {
@@ -62,7 +68,7 @@ export default {
           const { done, value } = await reader.read();
           if (done) break;
           size += value.byteLength;
-          if (size > (onboarding ? 7_500_000 : runCreation ? 2048 : 1024)) {
+          if (size > (onboarding ? 7_500_000 : runCreation || reviewedRetry ? 2048 : 1024)) {
             await reader.cancel();
             return new Response('Request too large', { status: 413, headers: securityHeaders });
           }
@@ -76,11 +82,11 @@ export default {
       if (jobs) upstream.search = url.search;
       try {
         const response = await fetch(upstream, {
-          method: jobs ? 'GET' : 'POST', ...(jobs ? {} : { body }), redirect: 'manual',
+          method: readOnly ? 'GET' : 'POST', ...(readOnly ? {} : { body }), redirect: 'manual',
           signal: AbortSignal.timeout(onboarding ? 60_000 : deletion ? 65_000 : 10_000),
           headers: {
             'authorization': request.headers.get('authorization'),
-            ...(jobs ? {} : { 'content-type': request.headers.get('content-type') }),
+            ...(readOnly ? {} : { 'content-type': request.headers.get('content-type') }),
             'origin': url.origin,
           },
         });

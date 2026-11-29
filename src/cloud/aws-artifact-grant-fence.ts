@@ -26,7 +26,8 @@ export class DynamoArtifactGrantFence {
         ConditionExpression: "ownerToken = :owner AND runId = :run AND expiresAt > :now",
         ExpressionAttributeValues: { ":owner": owner, ":run": run, ":now": nowEpoch } } },
       { Put: { TableName: this.tableName,
-        Item: { pk, sk: `GRANT#${randomUUID()}`, expiresAt },
+        Item: { pk, sk: `GRANT#${randomUUID()}`, candidateId: uuid.parse(candidateId),
+          runId: run, ownerToken: owner, expiresAt },
         ConditionExpression: "attribute_not_exists(pk)" } },
     ] }));
   }
