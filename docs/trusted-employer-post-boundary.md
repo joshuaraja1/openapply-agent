@@ -27,6 +27,26 @@ It must cap form bytes, cookies, response bytes, and time, and avoid logging
 these values. The current contract caps bytes and header shape but **does not
 yet validate applicant fields or implement a provider response parser**.
 
+`DynamoTrustedEmployerBinding` now defines a fail-closed staging read of the
+capture authorization. It requires a current run, started reviewed task,
+granted consent, owned lease, live permit, unchanged official lead, paid access,
+reserved submit intent and a `REVIEWED_FORM_ACTION#<runId>` ledger row. That
+row contains the exact classic Greenhouse POST URL, run/job/lead IDs, reviewed
+lead fingerprint, owner token, consent version, task revision, reviewer ARN and
+a short expiry. **No application writer creates this row yet.** Only a separately
+trusted browser owner or approved form reviewer may create it after examining
+the actual form action. Browser tasks must not receive ledger write access.
+Existing runs therefore cannot obtain a capture binding. The one-send claim
+must transactionally recheck these fields, including `verifiedAtEpoch`, because
+consistent preflight reads alone cannot prevent a race with revocation or lead
+refresh.
+
+The billing entitlement is still checked only by a consistent preflight query.
+A concurrent reconciler revocation could occur before the one-send claim. Issue
+#317 requires a cross-table transactional condition on the exact selected
+entitlement row. This reader and the current capture contract remain unwired
+and are **not a production authorization boundary**.
+
 The current Fargate task has outbound network access. Moving the approved POST
 to another Lambda alone would not stop a compromised browser task from sending
 an unaudited HTTPS POST directly. Production wiring requires enforced egress
