@@ -32,12 +32,12 @@ async function fixtureServer() {
     } else if (url.pathname === "/submit" && request.method === "POST") {
       let body = "";
       for await (const chunk of request) body += String(chunk);
-      const payload = JSON.parse(body) as { jobId: string; attemptId: string };
+      const payload = JSON.parse(body) as { applicationId: string; jobId: string; attemptId: string };
       clicks.set(payload.jobId, (clicks.get(payload.jobId) ?? 0) + 1);
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("Fixture server has no port");
       const receipt = { receiptId: `receipt-${payload.jobId}`, jobId: payload.jobId,
-        confirmationUrl: `http://127.0.0.1:${address.port}/confirmation/${payload.jobId}` };
+        confirmationUrl: `http://127.0.0.1:${address.port}/apply/${payload.jobId}/confirmation?applicationId=${payload.applicationId}` };
       receipts.set(payload.jobId, receipt);
       if (loseResponseFor === payload.jobId) { response.destroy(); return; }
       response.end(JSON.stringify(receipt));
@@ -114,10 +114,13 @@ describe("local durable fixture workflow", () => {
       .rejects.toThrow("Stale workflow lease");
     const ready = await workflow.prepareClaimed("b", "worker-1", claimed.leaseEpoch, driver);
     expect(ready.stage).toBe("READY_TO_SUBMIT");
-    const unknown = await workflow.submitReady("b", driver);
+    const unknown = await workflow.submitReady("b", ready.leaseOwner!, ready.leaseEpoch, driver);
     expect(unknown.stage).toBe("SUBMISSION_UNKNOWN");
     expect(() => workflow.confirm("b", { receiptId: "wrong", jobId: "fixture-a",
       confirmationUrl: "http://127.0.0.1:3333/receipt" })).toThrow("Receipt does not prove");
+    expect(() => workflow.confirm("b", { receiptId: "wrong-app", jobId: "fixture-b",
+      confirmationUrl: "http://127.0.0.1:3333/apply/fixture-b/confirmation?applicationId=a" }))
+      .toThrow("Receipt does not prove");
     workflow.close();
   });
 
@@ -136,6 +139,53 @@ describe("local durable fixture workflow", () => {
       return { kind: "waiting-human", blocker: "Simulated challenge", checkpoint: {} };
     }, async submit() { throw new Error("No submit"); }, async findReceipt() { return null; } };
     await workflow.prepareClaimed(a.id, "worker-a", a.leaseEpoch, driver);
+    expect(workflow.claimNext("worker-b")?.id).toBe("b");
+    workflow.close();
+  });
+
+  it("recovers READY after a worker exits before submit, then sends once", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-durable-demo-")); roots.push(root);
+    const dbPath = join(root, "workflow.sqlite");
+    const fixture = await fixtureServer();
+    const workflow = new LocalDemoWorkflow(dbPath);
+    workflow.enqueue("fictional-user", { id: "b", jobId: "fixture-b",
+      applicant: { name: "Avery Example", email: "avery@example.invalid" },
+      resumePath: "/fixture/avery.pdf" });
+    workflow.close();
+    expect((await processRun(dbPath, fixture.url, "prepare-only"))[0]?.stage).toBe("READY_TO_SUBMIT");
+    const afterCrash = new LocalDemoWorkflow(dbPath);
+    expect(afterCrash.claimNext("other-worker")).toBeUndefined();
+    // Fault injection: the first process has exited, so expire only its lease.
+    afterCrash.db.prepare("UPDATE demo_applications SET lease_expires_at=? WHERE id='b'")
+      .run(Date.now() - 1);
+    afterCrash.close();
+    expect((await processRun(dbPath, fixture.url, "run-one"))[0]?.stage).toBe("SUBMITTED");
+    expect(fixture.clicks.get("fixture-b")).toBe(1);
+  });
+
+  it("keeps an ATS account locked through an in-flight submit", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-durable-demo-")); roots.push(root);
+    const workflow = new LocalDemoWorkflow(join(root, "workflow.sqlite"));
+    const applicant = { name: "Avery Example", email: "avery@example.invalid" };
+    workflow.enqueue("fictional-user", { id: "a", jobId: "fixture-a", applicant,
+      accountKey: "same-ats-account", resumePath: "/fixture/avery.pdf" });
+    workflow.enqueue("fictional-user", { id: "b", jobId: "fixture-b", applicant,
+      accountKey: "same-ats-account", resumePath: "/fixture/avery.pdf" });
+    const claim = workflow.claimNext("worker-a")!;
+    let finish!: (receipt: FixtureReceipt) => void;
+    const driver: FixtureDriver = {
+      async prepare() { return { kind: "ready", checkpoint: {} }; },
+      submit: () => new Promise<FixtureReceipt>(resolve => { finish = resolve; }),
+      async findReceipt() { return null; },
+    };
+    const ready = await workflow.prepareClaimed("a", "worker-a", claim.leaseEpoch, driver);
+    expect(workflow.claimNext("worker-b")).toBeUndefined();
+    const pending = workflow.submitReady("a", ready.leaseOwner!, ready.leaseEpoch, driver);
+    expect(workflow.get("a")?.stage).toBe("SUBMITTING");
+    expect(workflow.claimNext("worker-b")).toBeUndefined();
+    finish({ receiptId: "fixture-receipt-a", jobId: "fixture-a",
+      confirmationUrl: "http://127.0.0.1:3333/apply/fixture-a/confirmation?applicationId=a" });
+    expect((await pending).stage).toBe("SUBMITTED");
     expect(workflow.claimNext("worker-b")?.id).toBe("b");
     workflow.close();
   });

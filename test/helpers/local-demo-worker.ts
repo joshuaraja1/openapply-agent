@@ -15,7 +15,8 @@ const driver: FixtureDriver = {
   },
   async submit(application: FixtureApplication, attemptId: string): Promise<FixtureReceipt> {
     const response = await fetch(`${fixtureUrl}/submit`, { method: "POST",
-      headers: { "content-type": "application/json" }, body: JSON.stringify({ jobId: application.jobId, attemptId }) });
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ applicationId: application.id,
+        jobId: application.jobId, attemptId }) });
     if (!response.ok) throw new Error(`Fixture submission failed ${response.status}`);
     return await response.json() as FixtureReceipt;
   },
@@ -29,11 +30,15 @@ const driver: FixtureDriver = {
 
 const workflow = new LocalDemoWorkflow(databasePath);
 try {
-  if (command === "run-one") {
+  if (command === "run-one" || command === "prepare-only") {
     const claimed = workflow.claimNext(`worker-${process.pid}`);
     if (claimed) {
-      const prepared = await workflow.prepareClaimed(claimed.id, claimed.leaseOwner!, claimed.leaseEpoch, driver);
-      if (prepared.stage === "READY_TO_SUBMIT") await workflow.submitReady(prepared.id, driver);
+      const prepared = claimed.stage === "PREPARING"
+        ? await workflow.prepareClaimed(claimed.id, claimed.leaseOwner!, claimed.leaseEpoch, driver)
+        : claimed;
+      if (command === "run-one" && prepared.stage === "READY_TO_SUBMIT") {
+        await workflow.submitReady(prepared.id, prepared.leaseOwner!, prepared.leaseEpoch, driver);
+      }
     }
   } else if (command === "resume") {
     if (!applicationId || !interventionId || !eventId) throw new Error("Resume IDs required");

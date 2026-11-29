@@ -9,8 +9,12 @@ try {
   if (command === "run-one") {
     const claimed = workflow.claimNext(`browser-worker-${process.pid}`);
     if (claimed) {
-      const prepared = await workflow.prepareClaimed(claimed.id, claimed.leaseOwner!, claimed.leaseEpoch, adapter);
-      if (prepared.stage === "READY_TO_SUBMIT") await workflow.submitReady(prepared.id, adapter);
+      const prepared = claimed.stage === "PREPARING"
+        ? await workflow.prepareClaimed(claimed.id, claimed.leaseOwner!, claimed.leaseEpoch, adapter)
+        : claimed;
+      if (prepared.stage === "READY_TO_SUBMIT") {
+        await workflow.submitReady(prepared.id, prepared.leaseOwner!, prepared.leaseEpoch, adapter);
+      }
     }
   } else if (command === "resume") {
     if (!applicationId || !interventionId) throw new Error("Resume IDs required");

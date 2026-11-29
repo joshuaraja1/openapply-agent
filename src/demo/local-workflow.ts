@@ -120,16 +120,18 @@ export class LocalDemoWorkflow {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const row = this.db.prepare(`SELECT a.* FROM demo_applications a
-        WHERE (a.stage='QUEUED' OR (a.stage='PREPARING' AND a.lease_expires_at<=?))
+        WHERE (a.stage='QUEUED' OR (a.stage IN ('PREPARING','READY_TO_SUBMIT')
+          AND (a.lease_expires_at IS NULL OR a.lease_expires_at<=?)))
         AND NOT EXISTS (SELECT 1 FROM demo_applications running
           WHERE running.account_key=a.account_key AND running.id<>a.id
-          AND running.stage IN ('PREPARING','READY_TO_SUBMIT','SUBMITTING')
-          AND running.lease_expires_at>?)
+          AND ((running.stage IN ('PREPARING','READY_TO_SUBMIT') AND running.lease_expires_at>?)
+            OR running.stage='SUBMITTING'))
         ORDER BY a.updated_at, a.id LIMIT 1`).get(now, now) as unknown as DbApplicationRow | undefined;
       if (!row) { this.db.exec("COMMIT"); return undefined; }
-      this.db.prepare(`UPDATE demo_applications SET stage='PREPARING', lease_epoch=lease_epoch+1,
+      this.db.prepare(`UPDATE demo_applications SET stage=?, lease_epoch=lease_epoch+1,
         lease_owner=?, lease_expires_at=?, version=version+1,updated_at=? WHERE id=?`)
-        .run(workerId, now + leaseMs, new Date(now).toISOString(), row.id);
+        .run(row.stage === "READY_TO_SUBMIT" ? "READY_TO_SUBMIT" : "PREPARING",
+          workerId, now + leaseMs, new Date(now).toISOString(), row.id);
       this.db.exec("COMMIT");
       return this.get(row.id);
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
@@ -151,10 +153,12 @@ export class LocalDemoWorkflow {
     const stage = outcome.kind === "waiting-human" ? "WAITING_HUMAN" : "READY_TO_SUBMIT";
     const interventionId = outcome.kind === "waiting-human" ? randomUUID() : null;
     this.db.prepare(`UPDATE demo_applications SET stage=?, checkpoint_json=?, blocker=?, intervention_id=?,
-      lease_owner=NULL,lease_expires_at=NULL,version=version+1,updated_at=?
+      lease_owner=CASE WHEN ?='WAITING_HUMAN' THEN NULL ELSE lease_owner END,
+      lease_expires_at=CASE WHEN ?='WAITING_HUMAN' THEN NULL ELSE lease_expires_at END,
+      version=version+1,updated_at=?
       WHERE id=? AND lease_owner=? AND lease_epoch=? AND stage='PREPARING'`)
       .run(stage, JSON.stringify(outcome.checkpoint), outcome.kind === "waiting-human" ? outcome.blocker : null,
-        interventionId, new Date().toISOString(), id, owner, epoch);
+        interventionId, stage, stage, new Date().toISOString(), id, owner, epoch);
     return this.get(id)!;
   }
 
@@ -182,13 +186,13 @@ export class LocalDemoWorkflow {
   }
 
   /** The attempt is committed before any external click; an interrupted call is never retried blindly. */
-  async submitReady(id: string, driver: FixtureDriver): Promise<DemoApplicationRecord> {
+  async submitReady(id: string, owner: string, epoch: number, driver: FixtureDriver): Promise<DemoApplicationRecord> {
     this.db.exec("BEGIN IMMEDIATE");
     let record: DemoApplicationRecord;
     let attemptId: string;
     try {
-      record = this.get(id)!;
-      if (!record || record.stage !== "READY_TO_SUBMIT" || record.attemptId)
+      record = this.assertLease(id, owner, epoch);
+      if (record.stage !== "READY_TO_SUBMIT" || record.attemptId)
         throw new Error("Application is not ready for its first submit attempt");
       attemptId = randomUUID();
       this.db.prepare(`INSERT INTO demo_submission_attempts(id,application_id,stage,started_at)
@@ -216,8 +220,13 @@ export class LocalDemoWorkflow {
     const record = this.get(id);
     if (!record || !record.attemptId || !["SUBMITTING", "SUBMISSION_UNKNOWN"].includes(record.stage))
       throw new Error("No pending submission attempt");
-    if (!receipt.receiptId || receipt.jobId !== record.jobId
-      || !receipt.confirmationUrl.startsWith("http://127.0.0.1:"))
+    let confirmation: URL | undefined;
+    try { confirmation = new URL(receipt.confirmationUrl); } catch { /* invalid receipt */ }
+    if (!receipt.receiptId || receipt.jobId !== record.jobId || !confirmation
+      || confirmation.protocol !== "http:" || confirmation.hostname !== "127.0.0.1"
+      || !confirmation.port || confirmation.username || confirmation.password
+      || confirmation.pathname !== `/apply/${encodeURIComponent(record.jobId)}/confirmation`
+      || confirmation.searchParams.get("applicationId") !== record.id)
       throw new Error("Receipt does not prove this fixture job");
     this.db.exec("BEGIN IMMEDIATE");
     try {
