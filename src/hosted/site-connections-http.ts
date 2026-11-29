@@ -14,6 +14,7 @@ const handoffPath = /^\/site-connect\/([a-f0-9-]+)$/;
 export interface SiteConnectionHttpPorts {
   list(candidateId: string): Promise<unknown>;
   beginConnect(candidateId: string, siteHost: string): Promise<{ handoffPath: string }>;
+  consentToSave(candidateId: string, handoffId: string, siteHost: string): Promise<"consented">;
   disconnect(candidateId: string, siteHost: string): Promise<"revoked" | "pending" | "absent">;
 }
 
@@ -53,6 +54,7 @@ export async function handleSiteConnectionsHttp(request: Request, deps: {
   const url = new URL(request.url);
   const path = url.pathname;
   if (!["/api/candidates/site-connections", "/api/candidates/site-connections/connect",
+    "/api/candidates/site-connections/save",
     "/api/candidates/site-connections/disconnect"].includes(path)) return respond(404, { error: "Not found" });
   const readOnly = path === "/api/candidates/site-connections";
   if (request.method !== (readOnly ? "GET" : "POST")) return respond(405, { error: "Method not allowed" });
@@ -81,7 +83,15 @@ export async function handleSiteConnectionsHttp(request: Request, deps: {
     if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") ?? "")) {
       return respond(415, { error: "JSON required" });
     }
-    const input = z.strictObject({ siteHost: z.string() }).parse(await boundedBody(request));
+    const raw = await boundedBody(request);
+    if (path.endsWith("/save")) {
+      const input = z.strictObject({ siteHost: z.string(), handoffId: uuid,
+        acknowledgement: z.literal("Save this site session") }).parse(raw);
+      const state = z.literal("consented").parse(await deps.ports.consentToSave(
+        candidateId, input.handoffId, canonicalSiteHost(input.siteHost)));
+      return respond(202, { state });
+    }
+    const input = z.strictObject({ siteHost: z.string() }).parse(raw);
     const host = canonicalSiteHost(input.siteHost);
     if (path.endsWith("/disconnect")) {
       const state = z.enum(["revoked", "pending", "absent"])

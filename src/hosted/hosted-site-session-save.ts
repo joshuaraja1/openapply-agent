@@ -1,0 +1,97 @@
+import { randomUUID } from "node:crypto";
+import type { CandidateVault } from "../cloud/candidate-vault.js";
+import type { DynamoHostedSiteSessionRegistry } from "../cloud/aws-hosted-site-session-registry.js";
+import type { DynamoSiteConnectIntents } from "../cloud/aws-site-connect-intent.js";
+import { canonicalSiteHost, encodeHostedSiteSession } from "../cloud/hosted-site-session.js";
+
+export interface TrustedSiteBrowserCapture {
+  taskArn: string;
+  capturedAt: string;
+  browserState: { cookies: unknown[]; origins: unknown[] };
+}
+
+/** Trusted account/owner service only. No public request supplies browser
+ * state, a task ARN, or an artifact ID. The capture port must authenticate the
+ * exact reviewed ECS task and return state from that task's private browser. */
+export async function saveHostedSiteSession(candidateId: string, handoffId: string,
+  siteHostInput: string, ports: {
+    intents: Pick<DynamoSiteConnectIntents,
+      "requireConsented" | "reserveSave" | "requireSaving" | "markSaved" | "abortSave">;
+    registry: Pick<DynamoHostedSiteSessionRegistry,
+      "read" | "activateFirst" | "activateAfterPurge">;
+    vault: Pick<CandidateVault, "putSiteSession" | "deleteSiteSession">;
+    assertCandidateActive(candidateId: string): Promise<void>;
+    capture(candidateId: string, handoffId: string,
+      siteHost: string, expectedTaskArn: string): Promise<TrustedSiteBrowserCapture>;
+  }, clock: () => Date = () => new Date()): Promise<{ artifactId: string; expiresAt: string }> {
+  const siteHost = canonicalSiteHost(siteHostInput);
+  const now = clock();
+  const nowEpoch = Math.floor(now.getTime() / 1000);
+  await ports.assertCandidateActive(candidateId);
+  const intent = await ports.intents.requireConsented(candidateId, handoffId, siteHost, nowEpoch);
+  if (!intent.ownerTaskArn) throw new Error("Site capture task is unavailable");
+  const prior = await ports.registry.read(candidateId, siteHost);
+  if (prior && (prior.state !== "revoked" || !prior.purgeComplete)) {
+    throw new Error("Site session is already active or being purged");
+  }
+  const captured = await ports.capture(candidateId, handoffId, siteHost, intent.ownerTaskArn);
+  if (captured.taskArn !== intent.ownerTaskArn) throw new Error("Site capture task changed");
+  await ports.assertCandidateActive(candidateId);
+  await ports.intents.requireConsented(candidateId, handoffId, siteHost,
+    Math.floor(clock().getTime() / 1000));
+  const artifactId = randomUUID();
+  const capturedEpoch = Date.parse(captured.capturedAt);
+  const expiresAt = new Date(capturedEpoch + 30 * 86400 * 1000).toISOString();
+  const plaintext = encodeHostedSiteSession({ version: 1, candidateId, artifactId,
+    siteHost, capturedAt: captured.capturedAt, expiresAt,
+    browserState: captured.browserState }, { candidateId, artifactId, siteHost }, clock());
+  try {
+    await ports.intents.reserveSave(candidateId, handoffId, siteHost, artifactId, nowEpoch);
+  } catch (error) { plaintext.fill(0); throw error; }
+  let activated = false;
+  let activationUncertain = false;
+  try {
+    await ports.vault.putSiteSession(candidateId, artifactId, plaintext);
+    await ports.assertCandidateActive(candidateId);
+    await ports.intents.requireSaving(candidateId, handoffId, siteHost,
+      artifactId, intent.ownerTaskArn, Math.floor(clock().getTime() / 1000));
+    const activationEpoch = Math.floor(clock().getTime() / 1000);
+    try {
+      if (!prior) await ports.registry.activateFirst(candidateId, siteHost, artifactId,
+        activationEpoch, Math.floor(Date.parse(expiresAt) / 1000));
+      else await ports.registry.activateAfterPurge(candidateId, siteHost, prior.revision,
+        artifactId, activationEpoch, Math.floor(Date.parse(expiresAt) / 1000));
+      activated = true;
+    } catch (activationError) {
+      // DynamoDB can commit a conditional write and lose its response. A
+      // failed strong read must leave the encrypted object and saving intent
+      // intact for reconciliation, rather than destroying an active session.
+      activationUncertain = true;
+      const current = await ports.registry.read(candidateId, siteHost);
+      if (current?.artifactId === artifactId) {
+        if (current.state !== "active" || current.revision !== (prior?.revision ?? 0) + 1) {
+          throw new Error("Site session activation requires reconciliation", { cause: activationError });
+        }
+        activated = true;
+      } else if (activationError instanceof Error
+        && activationError.name === "ConditionalCheckFailedException") {
+        // Only a definite Dynamo condition failure proves this write cannot
+        // commit after the read. A transport timeout may still be in flight.
+        activationUncertain = false;
+        throw activationError;
+      } else {
+        throw new Error("Site session activation requires reconciliation", { cause: activationError });
+      }
+    }
+    await ports.intents.markSaved(candidateId, handoffId, artifactId, activationEpoch);
+    return { artifactId, expiresAt };
+  } catch (error) {
+    if (!activated && !activationUncertain) {
+      // A strong read established that no registry row points to this object,
+      // or activation was never attempted. Keep saving on a failed purge.
+      await ports.vault.deleteSiteSession(candidateId, artifactId);
+      await ports.intents.abortSave(candidateId, handoffId, artifactId);
+    }
+    throw error;
+  } finally { plaintext.fill(0); }
+}

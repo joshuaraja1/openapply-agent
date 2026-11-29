@@ -21,7 +21,8 @@ export default {
       const jobs = url.pathname === '/api/jobs/matches';
       const siteConnections = url.pathname === '/api/candidates/site-connections';
       const siteConnectionAction = url.pathname === '/api/candidates/site-connections/connect'
-        || url.pathname === '/api/candidates/site-connections/disconnect';
+        || url.pathname === '/api/candidates/site-connections/disconnect'
+        || url.pathname === '/api/candidates/site-connections/save';
       if (jobs && env.JOB_DISCOVERY_ENABLED !== 'true') {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }

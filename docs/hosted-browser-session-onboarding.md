@@ -57,11 +57,8 @@ for the first hosted release.
 The site-session vault primitive now has its own `site-sessions/` object prefix,
 KMS encryption purpose, exact-host state validator, 128 KiB plaintext bound,
 and version-purge operation. It is deliberately not exposed to browser-task
-artifact grants. This storage primitive is not a connected-site feature:
-an authenticated, explicit save endpoint; a conditional account/site registry;
-revocation tombstone; active-task stop; and a recheck immediately before site
-use are still required. Deleting an S3 object alone is insufficient if a task
-has already restored its plaintext state.
+artifact grants. Deleting an S3 object alone is insufficient if a task has
+already restored its plaintext state.
 
 The separate staging site-session registry template and Dynamo adapter provide
 conditional create/reconnect, a strongly consistent active read, a durable
@@ -77,10 +74,25 @@ access by itself.
 The staging account page now includes a feature-flagged **Connected job sites**
 panel and an unwired authenticated HTTP contract. It lists only safe metadata,
 starts a connection through a same-origin handoff path, and requires a second
-click to disconnect. Both the page and Cloudflare proxy switches remain off
-until a real login handoff, per-site save, task-stop adapter, and authenticated
-account service are deployed. The panel must never be described as an active
-browser connection while those gates are missing.
+click to disconnect. An account-side adapter now composes the registry, intent
+rows, vault purge, and task-stop port. A short-lived intent is scoped to one
+job seeker, exact site, and one ECS task ARN. The authenticated `/save` request
+records explicit consent only after that task has been bound; it cannot upload
+cookies. A separate trusted save operation checks consent and task ownership,
+validates exact-host browser state, encrypts it in the vault, then conditionally
+activates the registry row. An activation failure purges every orphan object
+version before consent can be retried. The handoff UUID alone grants nothing.
+
+This code is not yet deployed or wired into the account Lambda. The live
+`/site-connect/<id>` page and private browser capture/owner-task proof do not
+exist, nor does a concrete ECS stop-and-wait adapter for disconnect. Pending
+save reconciliation also needs an operator or sweeper: a crash after reserving
+an upload or an ambiguous failure after activation can leave an intent marked
+`saving`. Account deletion must coordinate with session activation so a
+simultaneous save cannot reactivate a deleted job seeker. Both the page and
+Cloudflare proxy switches remain off until these gates and provider login
+tests are complete. The panel must never be described as an active browser
+connection while those gates are missing.
 
 Expired active sessions are discovered through a sparse lifecycle due index.
 The bounded sweeper stores a versioned cursor per lifecycle state, advances it
