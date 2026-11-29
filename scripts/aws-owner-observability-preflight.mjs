@@ -56,12 +56,12 @@ export function assertOwnerObservability(snapshot) {
   const dnsLog = snapshot.dnsLog?.logGroups?.[0];
   const flowLog = snapshot.flowLog?.logGroups?.[0];
   assert(query?.Id === outputs.ResolverQueryLogConfigId && query.OwnerId === snapshot.accountId
-    && query.DestinationArn === outputs.DnsQueryLogGroupArn
+    && `${query.DestinationArn}:*` === outputs.DnsQueryLogGroupArn
     && query.Status === "CREATED", "Resolver query logging config is not ready");
   assert(association?.Id === outputs.ResolverQueryLogAssociationId
     && association.ResolverQueryLogConfigId === query.Id
     && association.ResourceId === outputs.OwnerVpcId
-    && association.Status === "CREATED", "Resolver query logging association is not ready");
+    && association.Status === "ACTIVE", "Resolver query logging association is not ready");
   assert(snapshot.flow?.FlowLogs?.length === 1 && flow.FlowLogId === outputs.FlowLogId
     && flow.ResourceId === outputs.OwnerPrivateSubnetId
     && flow.LogGroupName === outputs.FlowLogGroupName
