@@ -43,15 +43,13 @@ function fixture() {
   let claimed = false;
   let receipt: Buffer | undefined;
   let attested: string | undefined;
-  const fetchOnce = vi.fn(async (url: string, init: RequestInit) => {
-    expect(url).toBe(postUrl);
-    expect(init.method).toBe("POST");
-    expect(init.redirect).toBe("manual");
-    const response = new Response("Application received for requisition 123456", {
-      status: 200, headers: { "content-type": "text/html" } });
-    Object.defineProperty(response, "url", { value: postUrl });
-    return response;
+  const postPinned = vi.fn(async (destination: URL, address: string) => {
+    expect(destination.href).toBe(postUrl);
+    expect(address).toBe("8.8.8.8");
+    return { status: 200, url: postUrl,
+      body: Buffer.from("Application received for requisition 123456") };
   });
+  const transport = { resolve4: vi.fn(async () => ["8.8.8.8"]), postPinned };
   const ports: TrustedEmployerPostPorts = {
     loadAuthorizedBinding: vi.fn(async () => binding),
     loadApprovedFormManifest: value => reader.loadApprovedFormManifest(value),
@@ -61,7 +59,7 @@ function fixture() {
       return true;
     }),
     sendOnce: (url, body, contentType, cookie) => sendGreenhousePostOnce(
-      url, body, contentType, cookie, fetchOnce),
+      url, body, contentType, cookie, transport),
     // Synthetic response only. A real parser requires a consented exact-job fixture.
     parseExactConfirmation: vi.fn(async response =>
       new TextDecoder().decode(response.body).includes("requisition 123456")
@@ -72,7 +70,7 @@ function fixture() {
     attestCreateOnly: vi.fn(async (_binding, digest) => { attested = digest; }),
     triggerVerifier: vi.fn(async () => {}),
   };
-  return { ports, fetchOnce, source, row, vault, receipt: () => receipt,
+  return { ports, postPinned, source, row, vault, receipt: () => receipt,
     attested: () => attested, hideManifest: () => { available = false; } };
 }
 
@@ -81,7 +79,7 @@ describe("synthetic trusted sender composition", () => {
     const f = fixture();
     expect(await captureTrustedGreenhousePost(request(), f.ports)).toBe("captured");
     expect(await captureTrustedGreenhousePost(request(), f.ports)).toBe("needs_reconciliation");
-    expect(f.fetchOnce).toHaveBeenCalledTimes(1);
+    expect(f.postPinned).toHaveBeenCalledTimes(1);
     expect(f.vault.readApprovedFormVerified).toHaveBeenCalledWith(candidateId, runId,
       artifactId, f.row.sha256);
     expect(f.attested()).toBe(createHash("sha256").update(f.receipt()!).digest("hex"));
@@ -93,7 +91,7 @@ describe("synthetic trusted sender composition", () => {
     f.hideManifest();
     await expect(captureTrustedGreenhousePost(request(), f.ports)).rejects.toThrow("approved form");
     expect(f.ports.claimOneSend).not.toHaveBeenCalled();
-    expect(f.fetchOnce).not.toHaveBeenCalled();
+    expect(f.postPinned).not.toHaveBeenCalled();
   });
 
   it("does not retry an ambiguous send after response parsing fails", async () => {
@@ -101,7 +99,7 @@ describe("synthetic trusted sender composition", () => {
     f.ports.parseExactConfirmation = vi.fn(async () => { throw new Error("ambiguous receipt"); });
     expect(await captureTrustedGreenhousePost(request(), f.ports)).toBe("needs_reconciliation");
     expect(await captureTrustedGreenhousePost(request(), f.ports)).toBe("needs_reconciliation");
-    expect(f.fetchOnce).toHaveBeenCalledTimes(1);
+    expect(f.postPinned).toHaveBeenCalledTimes(1);
     expect(f.ports.attestCreateOnly).not.toHaveBeenCalled();
   });
 });
