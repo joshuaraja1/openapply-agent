@@ -322,29 +322,20 @@ describe("bounded Fargate run launch", () => {
     expect(h.row).toBeUndefined();
   });
 
-  it("binds one reviewed run to its immutable Greenhouse task and rejects preview replay", async () => {
+  it("rejects a valid legacy real-submission task before authorization or ECS launch", async () => {
     const h = harness();
     const reviewedArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-staging-greenhouse:7";
     const reviewedRole = "arn:aws:iam::123456789012:role/openapply-staging-reviewed-greenhouse";
     const reviewed = { ...config, realSubmission: { taskDefinitionArn: reviewedArn,
       taskRoleArn: reviewedRole, runId,
       subnets: ["subnet-b0123456"], securityGroupId: "sg-b0123456" } };
-    const ports = { ...h, signingKey: Buffer.alloc(32, 7), authorize: async () => true };
-    expect(await launchQueuedFargateRun(candidateId, runId, reviewed, ports, 1_800_000_000))
-      .toBe("started");
-    const command = h.sends[0] as RunTaskCommand;
-    expect(command.input.taskDefinition).toBe(reviewedArn);
-    expect(command.input.overrides?.taskRoleArn).toBe(reviewedRole);
-    expect(command.input.networkConfiguration?.awsvpcConfiguration?.subnets)
-      .toEqual(["subnet-b0123456"]);
-    expect(command.input.networkConfiguration?.awsvpcConfiguration?.securityGroups)
-      .toEqual(["sg-b0123456"]);
-    expect(command.input.overrides?.containerOverrides?.[0]?.environment)
-      .toContainEqual({ name: "OPENAPPLY_SUBMISSION_MODE", value: "enabled" });
-    expect(h.row).toMatchObject({ taskDefinitionArn: reviewedArn, realSubmission: true });
-    await expect(launchQueuedFargateRun(candidateId, runId, config, ports, 1_800_000_001))
-      .rejects.toThrow("configuration differs");
-    expect(h.sends).toHaveLength(1);
+    const authorize = vi.fn(async () => true);
+    const ports = { ...h, signingKey: Buffer.alloc(32, 7), authorize };
+    await expect(launchQueuedFargateRun(candidateId, runId, reviewed, ports, 1_800_000_000))
+      .rejects.toThrow("Legacy real submission launch is disabled");
+    expect(authorize).not.toHaveBeenCalled();
+    expect(h.row).toBeUndefined();
+    expect(h.sends).toHaveLength(0);
   });
 
   it("refuses reviewed runs wired to the preview NAT network", async () => {

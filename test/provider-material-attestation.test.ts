@@ -139,6 +139,85 @@ describe("trusted provider materials", () => {
     });
     await issueProviderMaterialAttestation(candidateId, runId, trusted, ports, now);
     expect(uploadedDigest).toBe(pdfSha256);
+    expect(mutableSource.every(byte => byte === 0)).toBe(true);
+  });
+
+  it("clears the renderer's plaintext PDF even when its binding is rejected", async () => {
+    const { ports } = fixture();
+    const source = Buffer.from(pdf);
+    ports.renderVerifiedJobPdf = vi.fn(async () => ({ candidateId, runId,
+      jobKey, leadId, profileArtifactId: "00000000-0000-4000-8000-000000000008",
+      filename: "resume.pdf", sha256: pdfSha256, bytes: source }));
+    await expect(issueProviderMaterialAttestation(candidateId, runId,
+      trusted, ports, now)).rejects.toThrow("verification failed");
+    expect(source.every(byte => byte === 0)).toBe(true);
+  });
+
+  it("clears both PDF buffers if capture serialization fails before the upload", async () => {
+    const { ports } = fixture();
+    const source = Buffer.from(pdf);
+    const capture = ports.captureSignedProviderInputs;
+    let signed: Awaited<ReturnType<typeof capture>> | undefined;
+    ports.captureSignedProviderInputs = vi.fn(async current => {
+      signed = await capture(current);
+      return signed;
+    });
+    ports.renderVerifiedJobPdf = vi.fn(async () => {
+      // This mutation happens after signature verification, during rendering.
+      (signed as unknown as Record<string, unknown>).cycle = signed;
+      return { candidateId, runId, jobKey, leadId, profileArtifactId,
+        filename: "resume.pdf", sha256: pdfSha256, bytes: source };
+    });
+    const from = vi.spyOn(Buffer, "from");
+    let copy: Buffer | undefined;
+    try {
+      await expect(issueProviderMaterialAttestation(candidateId, runId,
+        trusted, ports, now)).rejects.toThrow("circular");
+      const index = from.mock.calls.findIndex(args => args[0] === source);
+      copy = from.mock.results[index]?.value as Buffer | undefined;
+    } finally {
+      from.mockRestore();
+    }
+    expect(ports.putProviderInputs).not.toHaveBeenCalled();
+    expect(source.every(byte => byte === 0)).toBe(true);
+    expect(copy).toBeDefined();
+    expect(copy!.every(byte => byte === 0)).toBe(true);
+  });
+
+  it("clears both PDF buffers if renderer metadata throws during validation", async () => {
+    const { ports } = fixture();
+    const source = Buffer.from(pdf);
+    ports.renderVerifiedJobPdf = vi.fn(async () => ({ candidateId, runId,
+      jobKey, leadId, profileArtifactId, filename: "resume.pdf", bytes: source,
+      get sha256(): string { throw new Error("renderer metadata unavailable"); } }));
+    const from = vi.spyOn(Buffer, "from");
+    let copy: Buffer | undefined;
+    try {
+      await expect(issueProviderMaterialAttestation(candidateId, runId,
+        trusted, ports, now)).rejects.toThrow("renderer metadata unavailable");
+      const index = from.mock.calls.findIndex(args => args[0] === source);
+      copy = from.mock.results[index]?.value as Buffer | undefined;
+    } finally {
+      from.mockRestore();
+    }
+    expect(source.every(byte => byte === 0)).toBe(true);
+    expect(copy).toBeDefined();
+    expect(copy!.every(byte => byte === 0)).toBe(true);
+  });
+
+  it("reads renderer-owned PDF bytes once and clears that exact source", async () => {
+    const { ports } = fixture();
+    const source = Buffer.from(pdf);
+    let reads = 0;
+    ports.renderVerifiedJobPdf = vi.fn(async () => ({ candidateId, runId,
+      jobKey, leadId, profileArtifactId, filename: "resume.pdf", sha256: pdfSha256,
+      get bytes(): Uint8Array {
+        if (++reads > 1) throw new Error("source bytes read twice");
+        return source;
+      } }));
+    await issueProviderMaterialAttestation(candidateId, runId, trusted, ports, now);
+    expect(reads).toBe(1);
+    expect(source.every(byte => byte === 0)).toBe(true);
   });
 
   it("clears the private capture buffer after the create-only write", async () => {
