@@ -5,6 +5,7 @@ import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient }
   from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { canonicalSiteHost } from "./hosted-site-session.js";
+import type { ExactSiteSignInTaskStop } from "../hosted/aws-candidate-site-session-cleanup.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const clusterArn = z.string().regex(/^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:cluster\/[A-Za-z0-9_-]+$/);
@@ -246,6 +247,43 @@ export async function stopCandidateSiteLoginTasks(candidateIdInput: string,
   if (!occupied || occupied.candidateId !== candidateId) return "stopped";
   const outcome = await reconcileSiteLoginSlot(config, ports);
   return outcome === "pending" ? "pending" : "stopped";
+}
+
+/** Stop a task named by a bound CONNECT row. The task's own tags and
+ * idempotency marker must independently prove the same candidate and handoff.
+ * A request to stop is not completion; deletion retries until ECS says STOPPED. */
+export class EcsExactSiteSignInTaskStop implements ExactSiteSignInTaskStop {
+  constructor(private readonly config: SiteLoginLaunchConfig,
+    private readonly ecs: Pick<ECSClient, "send">) {}
+
+  async stopAndWait(candidateIdInput: string, taskArnInput: string): Promise<void> {
+    const candidateId = uuid.parse(candidateIdInput);
+    const task = taskArn.parse(taskArnInput);
+    const expectedPrefix = this.config.clusterArn.replace(":cluster/", ":task/") + "/";
+    if (!task.startsWith(expectedPrefix)) throw new Error("Site login task cluster changed");
+    const described = await this.ecs.send(new DescribeTasksCommand({
+      cluster: this.config.clusterArn, tasks: [task], include: ["TAGS"] }));
+    if ((described.failures?.length ?? 0) !== 0 || described.tasks?.length !== 1) {
+      throw new Error("Site login task status unavailable");
+    }
+    const item = described.tasks[0]!;
+    const tags = new Map((item.tags ?? []).map(tag => [tag.key, tag.value]));
+    const scope = { candidateId,
+      handoffId: tags.get("openapply:handoff") ?? "",
+      siteHost: tags.get("openapply:site") ?? "" };
+    validate(this.config, scope, false);
+    if (item.taskArn !== task || item.clusterArn !== this.config.clusterArn
+      || item.taskDefinitionArn !== this.config.taskDefinitionArn
+      || item.startedBy !== token(scope).slice(0, 32)
+      || tags.size !== 4 || tags.get("openapply:purpose") !== "site-login"
+      || tags.get("openapply:candidate") !== candidateId) {
+      throw new Error("Site login task identity changed");
+    }
+    if (item.lastStatus === "STOPPED") return;
+    await this.ecs.send(new StopTaskCommand({ cluster: this.config.clusterArn,
+      task, reason: "OpenApply candidate account deletion" }));
+    throw new Error("Site login task stop pending");
+  }
 }
 
 export async function launchSiteLoginTask(scope: SiteLoginLaunchScope,

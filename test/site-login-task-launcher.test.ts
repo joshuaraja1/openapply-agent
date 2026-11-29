@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { DescribeTasksCommand, ListTasksCommand, RunTaskCommand,
   StopTaskCommand } from "@aws-sdk/client-ecs";
 import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
-import { DynamoSiteLoginLaunchStore, launchSiteLoginTask, reconcileSiteLoginSlot,
+import { DynamoSiteLoginLaunchStore, EcsExactSiteSignInTaskStop,
+  launchSiteLoginTask, reconcileSiteLoginSlot,
   stopCandidateSiteLoginTasks,
   type SiteLoginLaunchConfig, type SiteLoginLaunchScope }
   from "../src/cloud/site-login-task-launcher.js";
@@ -140,5 +141,49 @@ describe("disabled site login ECS launcher", () => {
     expect(store.markStopped).not.toHaveBeenCalled();
     expect(await stopCandidateSiteLoginTasks("00000000-0000-4000-8000-000000000009",
       { ...config, enabled: false }, { store, ecs } as never)).toBe("stopped");
+  });
+
+  it("stops an exact bound task and waits for ECS STOPPED before deletion", async () => {
+    const clientToken = createHash("sha256")
+      .update(`site-login:${scope.candidateId}:${scope.handoffId}`).digest("hex");
+    let stopped = false;
+    const ecs = { send: vi.fn(async (command: unknown) => {
+      if (command instanceof StopTaskCommand) { stopped = true; return {}; }
+      if (command instanceof DescribeTasksCommand) return { failures: [], tasks: [{
+        taskArn, clusterArn: config.clusterArn,
+        taskDefinitionArn: config.taskDefinitionArn,
+        startedBy: clientToken.slice(0, 32),
+        lastStatus: stopped ? "STOPPED" : "RUNNING",
+        tags: [
+          { key: "openapply:purpose", value: "site-login" },
+          { key: "openapply:candidate", value: scope.candidateId },
+          { key: "openapply:handoff", value: scope.handoffId },
+          { key: "openapply:site", value: scope.siteHost },
+        ],
+      }] };
+      throw new Error("unexpected command");
+    }) };
+    const stop = new EcsExactSiteSignInTaskStop({ ...config, enabled: false }, ecs as never);
+    await expect(stop.stopAndWait(scope.candidateId, taskArn)).rejects.toThrow("pending");
+    expect(ecs.send.mock.calls.some(call => call[0] instanceof StopTaskCommand)).toBe(true);
+    await expect(stop.stopAndWait(scope.candidateId, taskArn)).resolves.toBeUndefined();
+  });
+
+  it("refuses to stop a bound task tagged for another candidate", async () => {
+    const ecs = { send: vi.fn(async (_command: unknown) => ({ failures: [], tasks: [{
+      taskArn, clusterArn: config.clusterArn,
+      taskDefinitionArn: config.taskDefinitionArn,
+      startedBy: "unrelated", lastStatus: "RUNNING",
+      tags: [
+        { key: "openapply:purpose", value: "site-login" },
+        { key: "openapply:candidate", value: "00000000-0000-4000-8000-000000000009" },
+        { key: "openapply:handoff", value: scope.handoffId },
+        { key: "openapply:site", value: scope.siteHost },
+      ],
+    }] })) };
+    const stop = new EcsExactSiteSignInTaskStop(config, ecs as never);
+    await expect(stop.stopAndWait(scope.candidateId, taskArn))
+      .rejects.toThrow("identity changed");
+    expect(ecs.send.mock.calls.some(call => call[0] instanceof StopTaskCommand)).toBe(false);
   });
 });
