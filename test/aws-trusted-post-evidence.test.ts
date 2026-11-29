@@ -161,6 +161,21 @@ describe("trusted capture receipt evidence adapter", () => {
     expect(f.vault.putReceipt).toHaveBeenCalledOnce();
   });
 
+  it("keeps the reservation after S3 failure and refuses a second write", async () => {
+    const f = fixture();
+    f.vault.putReceipt.mockRejectedValueOnce(new Error("S3 timeout"));
+    await expect(f.adapter.writeReceiptCreateOnly(binding, receipt()))
+      .rejects.toThrow("S3 timeout");
+    const first = f.db.send.mock.calls[0]?.[0] as TransactWriteCommand;
+    expect(first.input.TransactItems?.[2]?.Put?.ConditionExpression)
+      .toBe("attribute_not_exists(pk)");
+    f.db.send.mockRejectedValueOnce(new Error("TransactionCanceledException"));
+    await expect(f.adapter.writeReceiptCreateOnly(binding, receipt()))
+      .rejects.toThrow("TransactionCanceledException");
+    expect(f.vault.putReceipt).toHaveBeenCalledOnce();
+    expect(f.lambda.send).not.toHaveBeenCalled();
+  });
+
   it("rejects digest mismatch and invalid employer status without writing attestation", async () => {
     const f = fixture();
     await f.adapter.writeReceiptCreateOnly(binding, receipt());
