@@ -100,8 +100,10 @@ Resources:
       RequiresCompatibilities: [FARGATE]
       NetworkMode: awsvpc
       RuntimePlatform: { OperatingSystemFamily: LINUX, CpuArchitecture: X86_64 }
-      Cpu: '256'
-      Memory: '1024'
+      # Chromium's short network probe needs more memory than the original
+      # instant-exit task. This is synthetic-only and still defaults disabled.
+      Cpu: '512'
+      Memory: '2048'
       ExecutionRoleArn: !GetAtt OwnerExecutionRole.Arn
       TaskRoleArn: !GetAtt OwnerTaskRole.Arn
       ContainerDefinitions:
@@ -109,7 +111,9 @@ Resources:
           Image: !Ref BrowserImageUri
           Essential: true
           User: '10001:10001'
-          ReadonlyRootFilesystem: true
+          # Chromium needs a writable temporary profile. No credentials or
+          # job seeker data are present in this synthetic-only task.
+          ReadonlyRootFilesystem: false
           LinuxParameters:
             Capabilities:
               Drop: [ALL]
@@ -117,6 +121,9 @@ Resources:
           Environment:
             - { Name: OPENAPPLY_OWNER_MODE, Value: synthetic }
             - { Name: OPENAPPLY_SUBMISSION_MODE, Value: disabled }
+            - { Name: OPENAPPLY_OWNER_EGRESS_PROBE, Value: enabled }
+            # OPENAPPLY_OWNER_PROBE_NONCE must be supplied per task through a
+            # reviewed RunTask override; omission fails closed.
           LogConfiguration:
             LogDriver: awslogs
             Options:
