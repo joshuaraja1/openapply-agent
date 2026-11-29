@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { DescribeTasksCommand, ListTasksCommand, RunTaskCommand, StopTaskCommand,
   type ECSClient } from "@aws-sdk/client-ecs";
-import { GetCommand, QueryCommand, TransactWriteCommand, type DynamoDBDocumentClient }
+import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient }
   from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 
@@ -161,31 +161,7 @@ export class DynamoOwnerReadLaunchStore {
     return row;
   }
 
-  async listCandidate(candidateIdInput: string): Promise<OwnerRow[]> {
-    const candidateId = uuid.parse(candidateIdInput);
-    const pk = `CANDIDATE#${candidateId}`;
-    const rows: OwnerRow[] = [];
-    let cursor: Record<string, unknown> | undefined;
-    do {
-      const page = await this.db.send(new QueryCommand({ TableName: this.table,
-        KeyConditionExpression: "pk=:pk AND begins_with(sk,:prefix)",
-        ExpressionAttributeValues: { ":pk": pk, ":prefix": "OWNER_TASK#" },
-        ConsistentRead: true, Limit: 50,
-        ...(cursor ? { ExclusiveStartKey: cursor } : {}) }));
-      for (const raw of page.Items ?? []) {
-        const row = ownerRow.parse(raw);
-        if (row.pk !== pk || row.sk !== `OWNER_TASK#${row.runId}`) {
-          throw new Error("Owner task index changed");
-        }
-        rows.push(row);
-        if (rows.length > 100) throw new Error("Too many owner tasks");
-      }
-      cursor = page.LastEvaluatedKey;
-    } while (cursor);
-    return rows;
-  }
-
-  async readSlot(): Promise<OwnerReadLaunchScope | null> {
+  async readSlot(): Promise<(OwnerReadLaunchScope & { clientToken: string }) | null> {
     const raw = (await this.db.send(new GetCommand({ TableName: this.table,
       Key: slot, ConsistentRead: true }))).Item;
     if (!raw) return null;
@@ -385,22 +361,31 @@ export async function stopOwnerReadTask(scope: OwnerReadLaunchScope,
   return "stopping";
 }
 
-/** Deletion/revocation hook: stop every owner read task before removing the
- * candidate's ledger rows. A partial result must be retried by the caller. */
+/** Deletion/revocation hook: the single globally reserved slot is the active
+ * task index. Stopped OWNER_TASK tombstones remain indefinitely to prohibit
+ * same-run relaunch and must not make deletion fail after many historical runs.
+ * The caller must first fence new reservations with DELETED. */
 export async function stopCandidateOwnerReadTasks(candidateId: string,
   config: OwnerReadLaunchConfig, ports: { store: DynamoOwnerReadLaunchStore;
     ecs: Pick<ECSClient, "send"> }, nowEpoch = Math.floor(Date.now() / 1000)):
     Promise<"stopped" | "pending"> {
-  const rows = await ports.store.listCandidate(candidateId);
-  let pending = false;
-  for (const row of rows) {
-    if (row.state === "stopped") continue;
-    const outcome = await stopOwnerReadTask({ candidateId: row.candidateId,
-      runId: row.runId, leaseToken: row.leaseToken, jobKey: row.jobKey,
-      leadId: row.leadId, consentVersion: row.consentVersion }, config, ports, nowEpoch);
-    if (outcome !== "stopped") pending = true;
+  const requestedId = uuid.parse(candidateId);
+  const active = await ports.store.readSlot();
+  if (!active || active.candidateId !== requestedId) return "stopped";
+  const row = await ports.store.read(active);
+  if (!row || row.pk !== `CANDIDATE#${requestedId}`
+    || row.sk !== `OWNER_TASK#${active.runId}`
+    || row.clientToken !== active.clientToken
+    || row.leaseToken !== active.leaseToken || row.jobKey !== active.jobKey
+    || row.leadId !== active.leadId || row.consentVersion !== active.consentVersion) {
+    throw new Error("Owner read active slot differs from run row");
   }
-  return pending ? "pending" : "stopped";
+  if (row.state === "stopped") {
+    await ports.store.markStopped(active, row);
+    return "stopped";
+  }
+  const outcome = await stopOwnerReadTask(active, config, ports, nowEpoch);
+  return outcome === "stopped" ? "stopped" : "pending";
 }
 
 /** Periodic reconciliation runs even while new launches are disabled. A

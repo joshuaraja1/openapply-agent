@@ -194,10 +194,12 @@ describe("owner read launcher", () => {
     expect(ecs.send.mock.calls.some(([command]) => command instanceof StopTaskCommand)).toBe(true);
   });
 
-  it("blocks deletion until all candidate owner tasks have stopped", async () => {
+  it("ignores 101 stopped tombstones but blocks deletion on the indexed active task", async () => {
     const f = fakeStore();
-    const listCandidate = vi.fn(async () => [f.row]);
-    (f.store as unknown as { listCandidate: typeof listCandidate }).listCandidate = listCandidate;
+    const rows = new Map<string, Record<string, unknown>>();
+    for (let index = 0; index < 101; index++) {
+      rows.set(`OWNER_TASK#historical-${index}`, { state: "stopped" });
+    }
     f.row.clientToken = await import("node:crypto").then(({ createHash }) =>
       createHash("sha256").update(`owner-read:${scope.candidateId}:${scope.runId}`).digest("hex"));
     f.row.configHash = await import("node:crypto").then(({ createHash }) =>
@@ -206,12 +208,43 @@ describe("owner read launcher", () => {
         browserDefinition: config.browserTaskDefinitionArn, subnet: config.subnetId,
         securityGroup: config.securityGroupId, endpoint: config.privateReadBaseUrl,
         endpointId: config.privateEndpointId, region: config.region })).digest("hex"));
+    rows.set(`OWNER_TASK#${scope.runId}`, f.row);
+    const slotRow = { pk: "LAUNCHER#staging", sk: "OWNER_READ_SLOT#0",
+      ...scope, clientToken: f.row.clientToken };
+    const db = { send: vi.fn(async (command: unknown) => {
+      if (command instanceof GetCommand) {
+        const key = command.input.Key as { pk: string; sk: string };
+        return { Item: key.pk === "LAUNCHER#staging" ? slotRow : rows.get(key.sk) };
+      }
+      if (command instanceof TransactWriteCommand) return {};
+      throw new Error("Historical scan forbidden");
+    }) };
+    const store = new DynamoOwnerReadLaunchStore(db as never);
     const ecs = { send: vi.fn(async (command: unknown) => {
-      if (command instanceof ListTasksCommand) return { taskArns: [] };
+      if (command instanceof ListTasksCommand) return { taskArns: [taskArn] };
+      if (command instanceof DescribeTasksCommand) return { tasks: [{ taskArn,
+        lastStatus: "RUNNING" }] };
+      if (command instanceof StopTaskCommand) return {};
       throw new Error("Unexpected ECS command");
     }) };
+    expect(rows.size).toBe(102);
     expect(await stopCandidateOwnerReadTasks(scope.candidateId, config,
-      { store: f.store, ecs: ecs as never }, 1_800_000_100)).toBe("pending");
-    expect(f.calls.markStopped).not.toHaveBeenCalled();
+      { store, ecs: ecs as never }, 1_800_000_100)).toBe("pending");
+    expect(db.send.mock.calls.every(([command]) => command instanceof GetCommand
+      || command instanceof TransactWriteCommand)).toBe(true);
+    expect(db.send.mock.calls.filter(([command]) => command instanceof GetCommand))
+      .toHaveLength(3);
+    expect(rows.size).toBe(102);
+  });
+
+  it("fails closed when the active slot and exact owner row differ", async () => {
+    const f = fakeStore();
+    const readSlot = vi.fn(async () => ({ ...scope, clientToken: "a".repeat(64) }));
+    (f.store as unknown as { readSlot: typeof readSlot }).readSlot = readSlot;
+    const ecs = { send: vi.fn() };
+    await expect(stopCandidateOwnerReadTasks(scope.candidateId, config,
+      { store: f.store, ecs: ecs as never }, 1_800_000_100)).rejects.toThrow(
+      "Owner read active slot differs from run row");
+    expect(ecs.send).not.toHaveBeenCalled();
   });
 });
