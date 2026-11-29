@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, QueryCommand, TransactWriteCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { officialJobKey } from "../cloud/durable-journal.js";
 import { exactClassicGreenhousePost } from "../cloud/reviewed-form-action.js";
@@ -106,6 +106,36 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
       if (publicKey.asymmetricKeyType !== "ed25519") throw new Error("Ed25519 reviewer key required");
       this.keys.set(id, publicKey);
     }
+  }
+
+  /** Return only opaque IDs under this exact job seeker's run. The detail read
+   * verifies the signed row and current handoff before exposing question text.
+   * Never silently truncate a form with more prompts than the supported cap. */
+  async listPromptIds(candidateId: string, runId: string): Promise<string[]> {
+    const id = uuid.parse(candidateId);
+    const run = uuid.parse(runId);
+    const prefix = `QUESTION_PROMPT#${run}#`;
+    const ids: string[] = [];
+    let cursor: Record<string, unknown> | undefined;
+    do {
+      const page = await this.db.send(new QueryCommand({ TableName: this.table,
+        KeyConditionExpression: "pk=:pk AND begins_with(sk,:prefix)",
+        ExpressionAttributeValues: { ":pk": `CANDIDATE#${id}`, ":prefix": prefix },
+        ProjectionExpression: "pk,sk,candidateId,runId,promptId",
+        ConsistentRead: true, Limit: 20,
+        ...(cursor ? { ExclusiveStartKey: cursor } : {}) }));
+      for (const row of page.Items ?? []) {
+        if (row.pk !== `CANDIDATE#${id}` || row.candidateId !== id
+          || row.runId !== run || typeof row.promptId !== "string"
+          || row.sk !== `${prefix}${row.promptId}` || !uuid.safeParse(row.promptId).success) {
+          throw new Error("Question prompt index is unavailable");
+        }
+        ids.push(row.promptId);
+        if (ids.length > 80) throw new Error("Too many question prompts");
+      }
+      cursor = page.LastEvaluatedKey;
+    } while (cursor);
+    return ids;
   }
 
   async createSignedPrompt(value: unknown): Promise<void> {
@@ -334,6 +364,13 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
     return { candidateId, runId, subjectId: value.subjectId, promptId,
       job: value.job, formFingerprint: value.formFingerprint,
       questionFingerprint: value.questionFingerprint, questionText: value.questionText,
+      control: { name: signed.question.name, id: signed.question.id,
+        kind: signed.question.kind, inputType: signed.question.inputType,
+        multiple: signed.question.multiple, accept: signed.question.accept,
+        group: signed.question.group, label: signed.question.label,
+        required: signed.question.required,
+        choices: signed.question.choices.map(choice => ({ id: choice.id,
+          label: choice.label, value: choice.value })) },
       capturedAtEpoch: value.capturedAtEpoch, expiresAtEpoch: value.expiresAtEpoch,
       consentVersion: value.consentVersion, leaseToken: value.leaseToken,
       state: "needs_human" };
