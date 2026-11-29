@@ -61,7 +61,7 @@ cleanup() {
   # startedBy also finds a task if ECS accepted RunTask but the response was lost.
   local found
   found=$("${aws_cmd[@]}" ecs list-tasks --cluster "$cluster" --started-by "$run_id" \
-    --query 'taskArns' --output text 2>/dev/null || true)
+    --output json 2>/dev/null | jq -r '.taskArns[]?' || true)
   for task in $found; do
     "${aws_cmd[@]}" ecs stop-task --cluster "$cluster" --task "$task" \
       --reason 'Fictional acceptance drill cleanup' >/dev/null 2>&1 || true
