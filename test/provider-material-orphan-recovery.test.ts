@@ -86,6 +86,13 @@ describe("provider material orphan recovery", () => {
     const result = await recoverProviderOrphans(f.queue, f.reconciler, now);
     expect(result).toMatchObject({ pending: 1, purged: 0, failed: 0 });
     expect(f.objects.purgeVersions).not.toHaveBeenCalled();
+    const malformed = fixture();
+    malformed.rows.set(`PROVIDER_INPUTS_CURRENT#${runId}`,
+      { attestationId: "malformed" });
+    const second = await recoverProviderOrphans(malformed.queue,
+      malformed.reconciler, now);
+    expect(second).toMatchObject({ pending: 1, purged: 0 });
+    expect(malformed.objects.purgeVersions).not.toHaveBeenCalled();
   });
 
   it("never purges an object ID reused by another committed attestation", async () => {

@@ -157,6 +157,7 @@ export class DynamoProviderOrphanReconciler {
     // A second attempt cannot reuse an object ID belonging to the current
     // attestation, even if its own attestation ID differs.
     const otherId = uuid.safeParse(pointer.Item?.attestationId);
+    if (pointer.Item && !otherId.success) return "pending";
     if (otherId.success) {
       const other = await this.db.send(new GetCommand({ TableName: this.table,
         Key: { pk: row.pk, sk: `PROVIDER_INPUTS#${row.runId}#${otherId.data}` },
