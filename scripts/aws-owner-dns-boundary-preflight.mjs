@@ -120,14 +120,14 @@ export function assertDedicatedOwnerDnsBoundary(snapshot) {
   "owner subnet has an unapproved route or S3 gateway");
   assert(association?.Id === associationId && association.VpcId === vpcId
     && association.FirewallRuleGroupId === groupId
-    && association.Priority === 100 && association.Status === "COMPLETE",
+    && association.Priority === 101 && association.Status === "COMPLETE",
   "DNS Firewall association is absent or changed");
   const allAssociations = snapshot.allAssociations?.FirewallRuleGroupAssociations;
   assert(Array.isArray(allAssociations) && allAssociations.length === 1
     && allAssociations[0].Id === associationId
     && allAssociations[0].VpcId === vpcId
     && allAssociations[0].FirewallRuleGroupId === groupId
-    && allAssociations[0].Priority === 100
+    && allAssociations[0].Priority === 101
     && allAssociations[0].Status === "COMPLETE",
   "dedicated VPC has an extra or changing DNS Firewall association");
   const profiles = snapshot.profileAssociations?.ProfileAssociations;
