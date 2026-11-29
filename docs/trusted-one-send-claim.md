@@ -3,7 +3,7 @@
 `DynamoTrustedOneSendClaim` implements the one-send claim port of the unwired
 trusted employer POST contract. It makes one DynamoDB transaction that checks
 the job seeker's deletion marker, exact run/job, the started reviewed task,
-current run consent, lease
+the still-launched dispatch, current run consent, lease
 owner and expiry, approved permit, reviewed form action, official lead, and
 reserved submit intent. It also condition-checks the exact canonical hosted
 entitlement row selected by the trusted binding reader in the separate
@@ -17,7 +17,7 @@ a second automated employer POST.
 The permit, form-action, lead, and submit-intent checks bind the same job,
 reviewed posting fingerprint, reviewer identities, lease, and reserved receipt ID.
 The permit and form action must still be current, with lifetimes no longer than
-900 seconds. A changed task, lead version, or destination aborts the claim.
+900 seconds. A changed task, dispatch state, lead version, or destination aborts the claim.
 The adapter is not wired to an AWS
 sender, browser route, or deployment.
 

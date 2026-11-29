@@ -42,7 +42,7 @@ function canceled() {
   return error;
 }
 
-function fixture(currentLead: unknown = lead, taskChanged = false) {
+function fixture(currentLead: unknown = lead, taskChanged = false, dispatchChanged = false) {
   let claimed = false;
   let storedEntitlement: unknown = entitlement;
   const commands: unknown[] = [];
@@ -54,7 +54,7 @@ function fixture(currentLead: unknown = lead, taskChanged = false) {
       item.ConditionCheck?.TableName === "entitlement-table")?.ConditionCheck;
     if (JSON.stringify(entitlementCheck?.ExpressionAttributeValues?.[":approvedRecord"])
       !== JSON.stringify(storedEntitlement)) throw canceled();
-    if (taskChanged) throw canceled();
+    if (taskChanged || dispatchChanged) throw canceled();
     if (claimed) throw canceled();
     claimed = true;
     return {};
@@ -97,6 +97,7 @@ describe("trusted durable employer send claim", () => {
       { pk: `CANDIDATE#${candidateId}`, sk: "DELETED" },
       { pk: `CANDIDATE#${candidateId}`, sk: `RUN#${runId}` },
       { pk: `CANDIDATE#${candidateId}`, sk: `TASK#${runId}` },
+      { pk: `CANDIDATE#${candidateId}`, sk: `DISPATCH#${runId}` },
       { pk: `CANDIDATE#${candidateId}`, sk: `CONSENT#${runId}` },
       { pk: `CANDIDATE#${candidateId}`, sk: "LEASE" },
       { pk: `CANDIDATE#${candidateId}`, sk: `REAL_SUBMISSION_PERMIT#${runId}` },
@@ -114,19 +115,23 @@ describe("trusted durable employer send claim", () => {
     expect(checks[2]?.ConditionCheck?.ConditionExpression).toContain("realSubmission=:real");
     expect(checks[2]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
       ":real": true, ":task": taskDefinitionArn, ":started": "started" });
-    expect(checks[5]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
+    expect(checks[3]?.ConditionCheck?.ConditionExpression)
+      .toContain("#state=:launched");
+    expect(checks[3]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
+      ":candidate": candidateId, ":run": runId, ":launched": "launched" });
+    expect(checks[6]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
       ":canonical": lead.canonicalUrl, ":approvedAt": now - 60,
       ":maxExpiry": now + 840 });
-    expect(checks[6]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
+    expect(checks[7]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
       ":reviewedAt": now - 30, ":maxExpiry": now + 870 });
-    expect(checks[8]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
+    expect(checks[9]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
       ":artifact": receiptArtifactId, ":owner": leaseToken, ":run": runId });
-    expect(checks[9]?.ConditionCheck?.TableName).toBe("entitlement-table");
-    expect(checks[9]?.ConditionCheck?.ConditionExpression)
+    expect(checks[10]?.ConditionCheck?.TableName).toBe("entitlement-table");
+    expect(checks[10]?.ConditionCheck?.ConditionExpression)
       .toBe("attribute_exists(pk) AND #record = :approvedRecord");
-    expect(checks[9]?.ConditionCheck?.ExpressionAttributeNames)
+    expect(checks[10]?.ConditionCheck?.ExpressionAttributeNames)
       .toEqual({ "#record": "record" });
-    expect(checks[9]?.ConditionCheck?.ExpressionAttributeValues)
+    expect(checks[10]?.ConditionCheck?.ExpressionAttributeValues)
       .toMatchObject({ ":approvedRecord": entitlement });
   });
 
@@ -208,6 +213,18 @@ describe("trusted durable employer send claim", () => {
     const transaction = f.commands.find(command => command instanceof TransactWriteCommand) as TransactWriteCommand;
     expect(transaction.input.TransactItems?.[2]?.ConditionCheck?.Key)
       .toEqual({ pk: `CANDIDATE#${candidateId}`, sk: `TASK#${runId}` });
+    expect(f.claimed()).toBe(false);
+  });
+
+  it("rejects a dispatch moved to reconciliation after preflight", async () => {
+    const f = fixture(lead, false, true);
+    expect(await f.claim.claimOneSend(binding)).toBe(false);
+    const transaction = f.commands.find(command => command instanceof TransactWriteCommand) as TransactWriteCommand;
+    expect(transaction.input.TransactItems?.[3]?.ConditionCheck).toMatchObject({
+      Key: { pk: `CANDIDATE#${candidateId}`, sk: `DISPATCH#${runId}` },
+      ConditionExpression: "candidateId=:candidate AND runId=:run AND #state=:launched",
+      ExpressionAttributeValues: { ":launched": "launched" },
+    });
     expect(f.claimed()).toBe(false);
   });
 });
