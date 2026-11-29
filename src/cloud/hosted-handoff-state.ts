@@ -36,17 +36,18 @@ function verifyBrowserState(value: HostedHandoffState["browserState"], host: str
     if (Object.keys(cookie).some(key => !allowed.has(key))
       || typeof cookie.path !== "string" || !cookie.path.startsWith("/")
       || typeof cookie.expires !== "number" || !Number.isFinite(cookie.expires)
-      || typeof cookie.httpOnly !== "boolean" || typeof cookie.secure !== "boolean"
+      || typeof cookie.httpOnly !== "boolean" || cookie.secure !== true
       || !["Strict", "Lax", "None"].includes(String(cookie.sameSite))
       || (cookie.partitionKey !== undefined && cookie.partitionKey !== `https://${host}`)) {
       throw new Error("Handoff cookie has unsafe fields");
     }
     if (typeof cookie.domain !== "string"
-      || cookie.domain.replace(/^\./, "").toLowerCase() !== host
+      || cookie.domain !== host
       || typeof cookie.name !== "string" || typeof cookie.value !== "string") {
       throw new Error("Handoff cookie is outside the employer host");
     }
   }
+  const origins = new Set<string>();
   for (const item of value.origins) {
     if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Handoff origin is invalid");
     const origin = item as Record<string, unknown>;
@@ -57,6 +58,8 @@ function verifyBrowserState(value: HostedHandoffState["browserState"], host: str
       || !Array.isArray(origin.localStorage) || origin.localStorage.length > 500) {
       throw new Error("Handoff origin is outside the employer host");
     }
+    if (origins.has(origin.origin)) throw new Error("Handoff origin is duplicated");
+    origins.add(origin.origin);
     const names = new Set<string>();
     for (const item of origin.localStorage) {
       if (!item || typeof item !== "object" || Array.isArray(item)) {

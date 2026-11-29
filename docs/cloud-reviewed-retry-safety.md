@@ -9,8 +9,10 @@ revised profile facts, before starting a reviewed retry. The old page's edits
 must never be inferred from the handoff.
 
 The version 1 checkpoint accepts only Playwright's cookie and local-storage
-fields for the exact employer host. It rejects a cookie URL override, a foreign
-partition key, extra origin data, and malformed or duplicated storage entries
+fields for the exact employer host. Cookies must be host-only and secure; a
+leading-dot domain cookie or a non-secure cookie fails closed to fresh sign-in.
+It rejects a cookie URL override, a foreign
+partition key, extra or duplicate origins, and malformed or duplicated storage entries
 before the encrypted checkpoint can be read back into a browser. This is a
 restore boundary, not a saved form draft or an editing interface.
 An employer session that depends on a cross-site partitioned cookie will pause

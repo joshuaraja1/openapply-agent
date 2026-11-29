@@ -52,6 +52,8 @@ describe("hosted handoff checkpoint", () => {
       { partitionKey: "https://evil.example" },
       { path: "relative" },
       { secure: "true" },
+      { secure: false },
+      { domain: ".jobs.example.com" },
     ]) {
       expect(() => encodeHostedHandoff({ ...state, browserState: {
         ...state.browserState, cookies: [{ ...cookie, ...change }],
@@ -65,6 +67,12 @@ describe("hosted handoff checkpoint", () => {
     poisoned.fill(0);
     expect(() => encodeHostedHandoff({ ...state, browserState: {
       ...state.browserState, origins: [{ origin: "https://jobs.example.com/path", localStorage: [] }],
+    } })).toThrow();
+    expect(() => encodeHostedHandoff({ ...state, browserState: {
+      ...state.browserState, origins: [
+        { origin: "https://jobs.example.com", localStorage: [] },
+        { origin: "https://jobs.example.com", localStorage: [] },
+      ],
     } })).toThrow();
     expect(() => encodeHostedHandoff({ ...state, browserState: {
       ...state.browserState, origins: [{ origin: "https://jobs.example.com",
@@ -98,6 +106,24 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")("Playwright handoff st
       expect(decodeHostedHandoff(bytes, expected,
         new Date("2026-11-28T04:01:00Z")).browserState).toEqual(browserState);
       bytes.fill(0);
+      await context.close();
+    } finally { await browser.close(); }
+  });
+  it("rejects a Chromium domain cookie and an insecure cookie", async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const context = await browser.newContext();
+      for (const cookie of [
+        { name: "domain", value: "private", domain: ".jobs.example.com", path: "/",
+          secure: true, sameSite: "Lax" as const },
+        { name: "insecure", value: "private", domain: "jobs.example.com", path: "/",
+          secure: false, sameSite: "Lax" as const },
+      ]) {
+        await context.clearCookies();
+        await context.addCookies([cookie]);
+        const browserState = await context.storageState();
+        expect(() => encodeHostedHandoff({ ...state, browserState })).toThrow();
+      }
       await context.close();
     } finally { await browser.close(); }
   });
