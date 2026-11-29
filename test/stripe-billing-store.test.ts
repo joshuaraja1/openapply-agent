@@ -138,12 +138,16 @@ describe("DynamoDB billing state", () => {
     await store.replacePaid("candidate-a", [{ ...semester, revokedAt: semester.startsAt }],
       { customerId: "cus_1", token: "lock-token" });
     const ops = transaction?.input.TransactItems ?? [];
-    expect(ops).toHaveLength(2);
+    expect(ops).toHaveLength(3);
     expect(ops[0]?.ConditionCheck?.Key).toEqual({ pk: "CUSTOMER#cus_1",
       sk: "RECONCILE_LOCK" });
     expect(ops[0]?.ConditionCheck?.TableName).toBe("test-billing");
     expect(ops[1]?.Put?.TableName).toBe("test-entitlements");
     expect(ops[1]?.Put?.Item?.sk).toBe("ENTITLEMENT#semester#cs_test_1");
+    expect(ops[2]?.Put?.Item).toMatchObject({ pk: "SUBJECT#candidate-a",
+      sk: "ACCESS_STATE" });
+    expect(ops[2]?.Put?.Item?.revision).toMatch(
+      /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
     expect(ops.some(op => op.Delete?.Key?.sk === "ENTITLEMENT#free-grant#grant-a"))
       .toBe(false);
   });

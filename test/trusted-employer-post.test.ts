@@ -24,7 +24,8 @@ const binding = { candidateId, runId, subjectId: "user-1", leaseToken, job, lead
   entitlement: { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#free-grant#fixture",
     record: { kind: "free-grant" as const, subjectId: "user-1", grantId: "fixture",
       approvedBy: "staging", startsAt: "2020-01-01T00:00:00Z",
-      endsAt: "2099-01-01T00:00:00Z", revokedAt: null } } };
+      endsAt: "2099-01-01T00:00:00Z", revokedAt: null } },
+  entitlementRevision: "00000000-0000-4000-8000-000000000006" };
 const request = () => ({ candidateId, runId, leaseToken, url, contentType: "application/x-www-form-urlencoded",
   body: new TextEncoder().encode("first_name=Taylor") });
 const manifest = { candidateId, runId, leaseToken, jobKey: officialJobKey(job), leadId,

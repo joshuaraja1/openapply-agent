@@ -4,7 +4,7 @@ import { InvokeCommand, type LambdaClient } from "@aws-sdk/client-lambda";
 import { candidateArtifactSessionPolicy, issueCandidateArtifactCredentials,
   mintArtifactRunCapability, storeEncryptedHandoff, storeEncryptedReceipt, verifyArtifactRunCapability } from "../src/cloud/artifact-credential-broker.js";
 import { requestScopedArtifactCredentials, uploadEncryptedHandoff, uploadEncryptedReceipt } from "../src/cloud/aws-artifact-broker-client.js";
-import { handoffObjectKey, receiptObjectKey } from "../src/cloud/candidate-vault.js";
+import { handoffObjectKey, questionApprovalObjectKey, receiptObjectKey } from "../src/cloud/candidate-vault.js";
 
 const candidateId = "00000000-0000-4000-8000-000000000001";
 const otherCandidateId = "00000000-0000-4000-8000-000000000002";
@@ -75,6 +75,11 @@ describe("candidate-scoped artifact credentials", () => {
     ]);
     expect(policy.Statement[0].Action).toEqual(["s3:GetObject"]);
     expect(policy.Statement[1].Condition.StringEquals["kms:EncryptionContext:candidateId"]).toBe(candidateId);
+    expect(policy.Statement[1].Condition.Null["kms:EncryptionContext:purpose"]).toBe("true");
+    const approvalArn = `arn:aws:s3:::openapply-private-test/${questionApprovalObjectKey(
+      candidateId, receiptId)}`;
+    expect(policy.Statement[0].Resource.every((arn: string) =>
+      !approvalArn.startsWith(arn.slice(0, -1)))).toBe(true);
     expect(policy.Statement[1].Action).not.toContain("kms:Encrypt");
     expect(JSON.stringify(policy)).not.toContain("s3:PutObject");
     expect(JSON.stringify(policy)).not.toContain("s3:DeleteObject");

@@ -4,6 +4,7 @@ import { officialJobKey } from "./durable-journal.js";
 import { officialLeadReviewFingerprint } from "./real-submission-permit.js";
 import { hostedEntitlementSchema, hostedEntitlementStorageKey,
   requireHostedAccess } from "../hosted/entitlement.js";
+import { entitlementRevisionSchema, entitlementStateKey } from "../hosted/entitlement-state.js";
 import type { TrustedPostBinding } from "./trusted-employer-post.js";
 
 const uuid = z.uuid();
@@ -26,6 +27,7 @@ const bindingSchema = z.object({
     employerId: z.string().min(1), requisitionId: z.string().min(1) }),
   entitlement: z.object({ pk: z.string(), sk: z.string(),
     record: hostedEntitlementSchema }),
+  entitlementRevision: entitlementRevisionSchema,
 });
 
 function conditionalFailure(error: unknown): boolean {
@@ -80,6 +82,7 @@ export class DynamoTrustedOneSendClaim {
     try {
       const access = requireHostedAccess(binding.subjectId,
         [exactEntitlement.record], new Date(now * 1000));
+      if (access.kind === "free-grant") return false;
       if (exactEntitlement.sk !== `ENTITLEMENT#${access.kind}#${access.sourceId}`) return false;
     } catch { return false; }
     if (binding.permitApprovedAtEpoch > now
@@ -175,6 +178,10 @@ export class DynamoTrustedOneSendClaim {
           ConditionExpression: "attribute_exists(pk) AND #record = :approvedRecord",
           ExpressionAttributeNames: { "#record": "record" },
           ExpressionAttributeValues: { ":approvedRecord": exactEntitlement.record } } },
+        { ConditionCheck: { TableName: this.entitlementTable,
+          Key: { pk: exactEntitlement.pk, sk: entitlementStateKey },
+          ConditionExpression: "revision=:revision",
+          ExpressionAttributeValues: { ":revision": binding.entitlementRevision } } },
         { Put: { TableName: this.table,
           Item: { pk, sk: `EMPLOYER_SEND#${runId}`, candidateId, runId,
             state: "claimed", jobKey, leadId, postUrl: binding.postUrl,

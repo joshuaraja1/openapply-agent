@@ -3,6 +3,7 @@ import { DeleteCommand, GetCommand, PutCommand, QueryCommand, TransactWriteComma
   UpdateCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { hostedEntitlementSchema, hostedEntitlementStorageKey,
   type HostedEntitlement } from "./entitlement.js";
+import { entitlementStateKey } from "./entitlement-state.js";
 import type { BillingReconcileRequest, UnresolvedChargeRequest } from "./stripe-webhook.js";
 
 type Database = Pick<DynamoDBDocumentClient, "send">;
@@ -273,6 +274,9 @@ export class DynamoBillingStore {
         Key: { pk: subjectKey(subjectId), sk: entitlementKey(r) } } })),
       ...checked.map(r => ({ Put: { TableName: this.entitlementTableName,
         Item: { pk: subjectKey(subjectId), sk: entitlementKey(r), record: r } } })),
+      { Put: { TableName: this.entitlementTableName,
+        Item: { pk: subjectKey(subjectId), sk: entitlementStateKey,
+          revision: randomUUID() } } },
     ];
     // The lock check and replacement are one transaction; an expired worker
     // cannot overwrite a newer provider snapshot after its lease is lost.
@@ -320,6 +324,9 @@ export class DynamoBillingStore {
         Key: { pk: subjectKey(subjectId), sk: entitlementKey(r) } } })),
       ...checked.map(r => ({ Put: { TableName: this.entitlementTableName,
         Item: { pk: subjectKey(subjectId), sk: entitlementKey(r), record: r } } })),
+      { Put: { TableName: this.entitlementTableName,
+        Item: { pk: subjectKey(subjectId), sk: entitlementStateKey,
+          revision: randomUUID() } } },
     ];
     await this.db.send(new TransactWriteCommand({ TransactItems: [
       { ConditionCheck: { TableName: this.tableName,
