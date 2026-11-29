@@ -23,6 +23,7 @@ const approval = { runId, promptId, formFingerprint: fingerprint, questionFinger
   answer: "2", acknowledgement: "I reviewed this exact answer for this job" };
 
 function ports(options: { prompt?: TrustedQuestionPrompt; consent?: boolean;
+  access?: boolean;
   outcome?: "created" | "identical" | "conflict" } = {}) {
   const saved: StoredQuestionApproval[] = [];
   let captured = "";
@@ -30,6 +31,7 @@ function ports(options: { prompt?: TrustedQuestionPrompt; consent?: boolean;
   const value: QuestionApprovalPorts = {
     loadTrustedPrompt: async () => options.prompt === undefined ? prompt : options.prompt,
     hasCurrentConsent: async () => options.consent !== false,
+    hasCurrentAccess: async () => options.access !== false,
     createApproval: async (record, answer) => {
       captured = Buffer.from(answer).toString("utf8");
       saved.push(record);
@@ -60,6 +62,8 @@ describe("hosted exact-question approval", () => {
     await expect(approveExactQuestion(candidateId, subject, approval, store.value, 200)).rejects.toThrow();
     await expect(approveExactQuestion(candidateId, subject, approval,
       ports({ consent: false }).value, 150)).rejects.toThrow();
+    await expect(approveExactQuestion(candidateId, subject, approval,
+      ports({ access: false }).value, 150)).rejects.toThrow();
     expect(store.saved).toHaveLength(0);
   });
 

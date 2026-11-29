@@ -45,7 +45,7 @@ function signed(payload: typeof base = base) {
 }
 function fixture(overrides: { deleted?: boolean; action?: Record<string, unknown>;
   consent?: Record<string, unknown>; prompt?: Record<string, unknown>;
-  lease?: Record<string, unknown>; now?: number } = {}) {
+  lease?: Record<string, unknown>; dispatch?: Record<string, unknown>; now?: number } = {}) {
   const run = { candidateId, runId, subjectId: base.subjectId, jobKey,
     consentVersion: 1, job };
   const action = overrides.action ?? { state: "reviewed", candidateId, runId,
@@ -58,6 +58,10 @@ function fixture(overrides: { deleted?: boolean; action?: Record<string, unknown
       if (sk === `RUN#${runId}`) return { Item: run };
       if (sk === "LEASE") return { Item: overrides.lease ?? { ownerToken: leaseToken, runId,
         expiresAt: 1_800_000_900 } };
+      if (sk === `DISPATCH#${runId}`) return { Item: overrides.dispatch ?? {
+        candidateId, runId, state: "needs_human", handoffStatus: "needs-human",
+        handoffLeaseToken: leaseToken, handoffArtifactId: promptId,
+        handoffSha256: "a".repeat(64) } };
       if (sk === `CONSENT#${runId}`) return { Item: overrides.consent ?? {
         runId, version: 1, state: "granted", scope: "apply-one-job" } };
       if (sk === `QUESTION_PROMPT#${runId}#${promptId}`) return { Item: overrides.prompt };
@@ -152,16 +156,28 @@ describe("trusted question prompt ledger", () => {
       consentVersion: 1, state: "needs_human", attestedBy: reviewer,
       snapshotSha256: base.snapshotSha256, leaseToken,
       reviewedFormActionEpoch: base.capturedAtEpoch };
-    const active = fixture({ prompt });
+    // The worker has already released its lease at the durable handoff.
+    const active = fixture({ prompt, lease: { ownerToken: leaseToken, runId,
+      expiresAt: base.capturedAtEpoch } });
     expect(await active.store.loadTrustedPrompt(candidateId, runId, promptId))
       .toMatchObject({ candidateId, runId, promptId, questionText: question.question });
+    expect(active.send.mock.calls.filter(([command]) => command instanceof GetCommand)
+      .map(([command]) => (command as GetCommand).input.Key?.sk)).not.toContain("LEASE");
     for (const options of [
       { prompt, deleted: true },
       { prompt, consent: { runId, version: 1, state: "revoked", scope: "apply-one-job" } },
       { prompt: { ...prompt, questionText: "" } },
       { prompt, now: base.expiresAtEpoch },
-      { prompt, lease: { ownerToken: promptId, runId, expiresAt: base.expiresAtEpoch } },
-      { prompt, lease: { ownerToken: leaseToken, runId, expiresAt: base.capturedAtEpoch } },
+      { prompt, dispatch: { candidateId, runId, state: "launched",
+        handoffStatus: "needs-human", handoffLeaseToken: leaseToken,
+        handoffArtifactId: promptId, handoffSha256: "a".repeat(64) } },
+      { prompt, dispatch: { candidateId, runId, state: "needs_human",
+        handoffStatus: "needs-human", handoffLeaseToken: promptId,
+        handoffArtifactId: promptId, handoffSha256: "a".repeat(64) } },
+      { prompt, dispatch: { candidateId, runId, state: "needs_human",
+        handoffStatus: "needs-human", handoffLeaseToken: leaseToken,
+        handoffArtifactId: promptId, handoffSha256: "a".repeat(64),
+        reviewedRetryRunId: "00000000-0000-4000-8000-000000000099" } },
     ]) {
       const { store } = fixture(options);
       expect(await store.loadTrustedPrompt(candidateId, runId, promptId)).toBeUndefined();

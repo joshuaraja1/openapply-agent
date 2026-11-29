@@ -49,12 +49,13 @@ describe("Dynamo question approval store", () => {
         expect(tx.map(part => part.ConditionCheck?.Key?.sk ?? part.Delete?.Key?.sk
           ?? part.Put?.Item?.sk)).toEqual([
           "DELETED", `RUN#${runId}`, `CONSENT#${runId}`,
-          "LEASE", `QUESTION_PROMPT#${runId}#${promptId}`,
+          `DISPATCH#${runId}`, `QUESTION_PROMPT#${runId}#${promptId}`,
           `QUESTION_APPROVAL_ATTEMPT#${runId}#${promptId}`, sk,
         ]);
         expect(tx[1]?.ConditionCheck?.ConditionExpression).toContain("jobKey=:job");
         expect(tx[2]?.ConditionCheck?.ConditionExpression).toContain("#state=:granted");
-        expect(tx[3]?.ConditionCheck?.ConditionExpression).toContain("expiresAt>:now");
+        expect(tx[3]?.ConditionCheck?.ConditionExpression).toContain("#state=:human");
+        expect(tx[3]?.ConditionCheck?.ConditionExpression).toContain("attribute_not_exists(reviewedRetryRunId)");
         expect(tx[4]?.ConditionCheck?.ConditionExpression).toContain("expiresAtEpoch>:now");
         expect(tx[5]?.Delete?.ConditionExpression).toContain("expiresAtEpoch>:now");
         item = tx[6]?.Put?.Item as Record<string, unknown>;
@@ -206,7 +207,7 @@ describe("Dynamo question approval store", () => {
 
   it.each([
     ["deleted job seeker", 0], ["changed run", 1], ["revoked consent", 2],
-    ["lost or expired lease", 3], ["expired or changed prompt", 4],
+    ["handoff replaced or changed", 3], ["expired or changed prompt", 4],
   ] as const)("fails closed for %s even when an identical old approval exists", async (_name, failedAt) => {
     const { store, deleteArtifact } = fixture(async command => {
       if (command instanceof TransactWriteCommand) throw conditionalFailure(failedAt);

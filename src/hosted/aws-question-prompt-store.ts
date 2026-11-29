@@ -219,9 +219,9 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
     const pk = itemKey.pk;
     const read = async (sk: string) => (await this.db.send(new GetCommand({
       TableName: this.table, Key: { pk, sk }, ConsistentRead: true }))).Item;
-    const [deleted, runRaw, consent, action, lease] = await Promise.all([
+    const [deleted, runRaw, consent, action, dispatch] = await Promise.all([
       read("DELETED"), read(`RUN#${runId}`), read(`CONSENT#${runId}`),
-      read(`REVIEWED_FORM_ACTION#${runId}`), read("LEASE"),
+      read(`REVIEWED_FORM_ACTION#${runId}`), read(`DISPATCH#${runId}`),
     ]);
     const run = runSchema.safeParse(runRaw);
     if (deleted || !run.success || run.data.candidateId !== candidateId
@@ -236,8 +236,13 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
       || action.consentVersion !== value.consentVersion
       || action.reviewedAtEpoch !== value.reviewedFormActionEpoch
       || action.expiresAtEpoch <= now
-      || lease?.ownerToken !== value.leaseToken || lease.runId !== runId
-      || !Number.isSafeInteger(lease.expiresAt) || lease.expiresAt <= now) return undefined;
+      || dispatch?.candidateId !== candidateId || dispatch.runId !== runId
+      || dispatch.state !== "needs_human"
+      || dispatch.handoffStatus !== "needs-human"
+      || dispatch.handoffLeaseToken !== value.leaseToken
+      || !uuid.safeParse(dispatch.handoffArtifactId).success
+      || !digest.safeParse(dispatch.handoffSha256).success
+      || dispatch.reviewedRetryRunId !== undefined) return undefined;
     return { candidateId, runId, subjectId: value.subjectId, promptId,
       job: value.job, formFingerprint: value.formFingerprint,
       questionFingerprint: value.questionFingerprint, questionText: value.questionText,
