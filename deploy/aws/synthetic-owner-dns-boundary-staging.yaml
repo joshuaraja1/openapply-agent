@@ -1,0 +1,90 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disabled dedicated owner VPC with DNS Firewall block-all resolver policy. No task or endpoint is launched.
+
+Parameters:
+  EnableSyntheticOwnerDnsBoundary:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+
+Conditions:
+  Enabled: !Equals [!Ref EnableSyntheticOwnerDnsBoundary, 'true']
+
+Resources:
+  OwnerVpc:
+    Type: AWS::EC2::VPC
+    Condition: Enabled
+    Properties:
+      CidrBlock: 10.227.0.0/24
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - { Key: Name, Value: openapply-staging-synthetic-owner-dns }
+        - { Key: openapply-isolation, Value: dedicated-owner-only }
+
+  OwnerPrivateSubnet:
+    Type: AWS::EC2::Subnet
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref OwnerVpc
+      CidrBlock: 10.227.0.0/26
+      MapPublicIpOnLaunch: false
+      Tags:
+        - { Key: Name, Value: openapply-staging-synthetic-owner-private }
+
+  OwnerRouteTable:
+    Type: AWS::EC2::RouteTable
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref OwnerVpc
+
+  OwnerPrivateRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: Enabled
+    Properties:
+      RouteTableId: !Ref OwnerRouteTable
+      SubnetId: !Ref OwnerPrivateSubnet
+
+  BlockAllDomains:
+    Type: AWS::Route53Resolver::FirewallDomainList
+    Condition: Enabled
+    Properties:
+      Name: openapply-synthetic-owner-block-all
+      Domains: ['*']
+
+  OwnerDnsFirewallRuleGroup:
+    Type: AWS::Route53Resolver::FirewallRuleGroup
+    Condition: Enabled
+    Properties:
+      Name: openapply-synthetic-owner-dns-deny
+      FirewallRules:
+        - Action: BLOCK
+          BlockResponse: NODATA
+          FirewallDomainListId: !GetAtt BlockAllDomains.Id
+          Priority: 100
+
+  OwnerDnsFirewallAssociation:
+    Type: AWS::Route53Resolver::FirewallRuleGroupAssociation
+    Condition: Enabled
+    Properties:
+      Name: openapply-synthetic-owner-dns-association
+      FirewallRuleGroupId: !Ref OwnerDnsFirewallRuleGroup
+      Priority: 100
+      VpcId: !Ref OwnerVpc
+
+Outputs:
+  OwnerVpcId:
+    Condition: Enabled
+    Value: !Ref OwnerVpc
+  OwnerPrivateSubnetId:
+    Condition: Enabled
+    Value: !Ref OwnerPrivateSubnet
+  OwnerDnsFirewallRuleGroupId:
+    Condition: Enabled
+    Value: !Ref OwnerDnsFirewallRuleGroup
+  OwnerDnsFirewallDomainListId:
+    Condition: Enabled
+    Value: !GetAtt BlockAllDomains.Id
+  OwnerDnsFirewallAssociationId:
+    Condition: Enabled
+    Value: !Ref OwnerDnsFirewallAssociation
