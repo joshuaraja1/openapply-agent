@@ -15,7 +15,10 @@ or revoked consent.
 
 The approval store must encrypt the answer separately from the DynamoDB
 metadata, create the exact run/prompt record atomically, make retries
-idempotent only for identical contents, and tombstone revocations. A later
+idempotent only for identical identity, scope, consent version, and answer
+digest, report a different existing approval as a conflict, and tombstone
+revocations. The handler caps streamed request bodies before buffering; a
+missing Content-Length does not bypass the limit. A later
 manifest writer must reload the encrypted answer and transactionally fence
 the approval version and consent before the one-send claim. These storage,
 capture, and manifest connections are **not implemented here**.
