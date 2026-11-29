@@ -63,6 +63,11 @@ export function handoffObjectKey(candidateId: string, runId: string, artifactId:
   return `${candidatePrefix(candidateId)}runs/${canonicalId(runId)}/handoffs/${canonicalId(artifactId)}`;
 }
 
+/** Trusted account service only. Browser task grants must exclude this prefix. */
+export function siteSessionObjectKey(candidateId: string, artifactId: string): string {
+  return `${candidatePrefix(candidateId)}site-sessions/${canonicalId(artifactId)}`;
+}
+
 /** Never grant browser-task IAM write access to this prefix. */
 export function approvedFormObjectKey(candidateId: string, runId: string, artifactId: string): string {
   return `${candidatePrefix(candidateId)}runs/${canonicalId(runId)}/approved-forms/${canonicalId(artifactId)}`;
@@ -78,13 +83,13 @@ export function verifiedJobPdfObjectKey(candidateId: string, runId: string, arti
 }
 
 function encryptionContext(candidateId: string, artifactId: string,
-  purpose?: "question-approval" | "provider-inputs" | "verified-job-pdf"): Record<string, string> {
+  purpose?: "question-approval" | "provider-inputs" | "verified-job-pdf" | "site-session"): Record<string, string> {
   return { application: "openapply", version: "1", candidateId, artifactId,
     ...(purpose ? { purpose } : {}) };
 }
 
 function aad(candidateId: string, artifactId: string,
-  purpose?: "question-approval" | "provider-inputs" | "verified-job-pdf"): Buffer {
+  purpose?: "question-approval" | "provider-inputs" | "verified-job-pdf" | "site-session"): Buffer {
   return Buffer.from(`openapply:v1:${candidateId}:${artifactId}${purpose ? `:${purpose}` : ""}`, "utf8");
 }
 
@@ -127,6 +132,15 @@ export class CandidateVault {
       (candidateId, artifactId) => handoffObjectKey(candidateId, runId, artifactId));
   }
 
+  /** Trusted, opt-in account writer only. This object is not a run handoff. */
+  async putSiteSession(candidateId: string, artifactId: string,
+    plaintext: Uint8Array): Promise<void> {
+    if (plaintext.byteLength < 1 || plaintext.byteLength > 128 * 1024) {
+      throw new Error("Site session exceeds the size limit");
+    }
+    return this.putAtKey(candidateId, artifactId, plaintext, siteSessionObjectKey, "site-session");
+  }
+
   /** Trusted reviewer only. The encrypted manifest may include provider tokens
    * and cookies and must not be exposed through the browser artifact broker. */
   async putApprovedForm(candidateId: string, runId: string, artifactId: string,
@@ -159,7 +173,7 @@ export class CandidateVault {
 
   private async putAtKey(candidateIdInput: string, artifactIdInput: string, plaintext: Uint8Array,
     objectKey: (candidateId: string, artifactId: string) => string,
-    purpose?: "question-approval" | "provider-inputs" | "verified-job-pdf"): Promise<void> {
+    purpose?: "question-approval" | "provider-inputs" | "verified-job-pdf" | "site-session"): Promise<void> {
     const candidateId = canonicalId(candidateIdInput);
     const artifactId = canonicalId(artifactIdInput);
     if (plaintext.byteLength > MAX_PLAINTEXT_BYTES) throw new Error("Artifact exceeds the staging size limit");
@@ -239,6 +253,17 @@ export class CandidateVault {
     return plaintext;
   }
 
+  /** Trusted account reader only. Caller must zero returned plaintext. */
+  async readSiteSession(candidateId: string, artifactId: string): Promise<Buffer> {
+    const bytes = await this.readAtKey(candidateId, artifactId, siteSessionObjectKey,
+      192 * 1024, "site-session");
+    if (bytes.byteLength < 1 || bytes.byteLength > 128 * 1024) {
+      bytes.fill(0);
+      throw new Error("Site session exceeds the size limit");
+    }
+    return bytes;
+  }
+
   /** Trusted capture identity only. Caller must zero the returned buffer. */
   async readApprovedFormVerified(candidateId: string, runId: string, artifactId: string,
     expectedSha256: string): Promise<Buffer> {
@@ -284,7 +309,7 @@ export class CandidateVault {
   private async readAtKey(candidateIdInput: string, artifactIdInput: string,
     objectKey: (candidateId: string, artifactId: string) => string,
     maxEnvelopeBytes = MAX_ENVELOPE_BYTES,
-    purpose?: "question-approval" | "provider-inputs" | "verified-job-pdf"): Promise<Buffer> {
+    purpose?: "question-approval" | "provider-inputs" | "verified-job-pdf" | "site-session"): Promise<Buffer> {
     const candidateId = canonicalId(candidateIdInput);
     const artifactId = canonicalId(artifactIdInput);
     const bytes = await this.objects.get(objectKey(candidateId, artifactId), maxEnvelopeBytes);
@@ -338,6 +363,11 @@ export class CandidateVault {
 
   async deleteQuestionApproval(candidateId: string, artifactId: string): Promise<void> {
     await this.objects.purgeVersions(questionApprovalObjectKey(candidateId, artifactId), true);
+  }
+
+  /** Revocation must first tombstone the account registry and stop active tasks. */
+  async deleteSiteSession(candidateId: string, artifactId: string): Promise<void> {
+    await this.objects.purgeVersions(siteSessionObjectKey(candidateId, artifactId), true);
   }
 
   /** Trusted manifest issuer rollback only. Browser tasks must not receive a

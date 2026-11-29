@@ -6,7 +6,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import {
   approvedFormObjectKey, artifactObjectKey, handoffObjectKey, questionApprovalObjectKey,
-  receiptObjectKey, providerInputsObjectKey, verifiedJobPdfObjectKey,
+  receiptObjectKey, providerInputsObjectKey, verifiedJobPdfObjectKey, siteSessionObjectKey,
   CandidateVault, type ArtifactStorePort, type DataKeyPort,
 } from "../src/cloud/candidate-vault.js";
 import { S3ArtifactStore } from "../src/cloud/aws-artifact-store.js";
@@ -61,6 +61,29 @@ class FakeObjects implements ArtifactStorePort {
 }
 
 describe("cloud candidate vault", () => {
+  it("keeps reusable site sessions encrypted outside run and browser grant prefixes", async () => {
+    const keys = new FakeKeys();
+    const objects = new FakeObjects();
+    const vault = new CandidateVault(keys, objects);
+    const state = Buffer.from('{"cookie":"site-secret"}');
+    await vault.putSiteSession(alice, profile, state);
+    const key = siteSessionObjectKey(alice, profile);
+    expect(keys.generatedContext).toMatchObject({ candidateId: alice,
+      artifactId: profile, purpose: "site-session" });
+    expect(objects.versions.has(key)).toBe(true);
+    expect(objects.versions.has(artifactObjectKey(alice, profile))).toBe(false);
+    expect(Buffer.from(await objects.get(key)).toString()).not.toContain("site-secret");
+    const restored = await vault.readSiteSession(alice, profile);
+    expect(restored).toEqual(state);
+    restored.fill(0);
+    await expect(vault.read(alice, profile)).rejects.toThrow();
+    await expect(vault.putSiteSession(alice, profile, state)).rejects.toThrow();
+    await vault.deleteSiteSession(alice, profile);
+    expect(objects.versions.has(key)).toBe(false);
+    await vault.putSiteSession(alice, profile, state);
+    await vault.deleteCandidate(alice);
+    expect(objects.versions.has(key)).toBe(false);
+  });
   it("encrypts owner provider inputs and immutable PDF outside browser artifact grants", async () => {
     const keys = new FakeKeys();
     const objects = new FakeObjects();

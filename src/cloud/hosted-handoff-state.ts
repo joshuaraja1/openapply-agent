@@ -24,7 +24,8 @@ function officialOrigin(url: string): URL {
   return parsed;
 }
 
-function verifyBrowserState(value: HostedHandoffState["browserState"], host: string): void {
+/** Restrict portable Playwright state to one exact HTTPS host. */
+export function verifyExactHostBrowserState(value: HostedHandoffState["browserState"], host: string): void {
   if (!value || !Array.isArray(value.cookies) || !Array.isArray(value.origins)
     || value.cookies.length > 200 || value.origins.length > 5) {
     throw new Error("Handoff browser state is invalid");
@@ -85,7 +86,7 @@ export function encodeHostedHandoff(state: HostedHandoffState): Buffer {
   }
   officialJobKey(state.job);
   const url = officialOrigin(state.formUrl);
-  verifyBrowserState(state.browserState, url.hostname.toLowerCase());
+  verifyExactHostBrowserState(state.browserState, url.hostname.toLowerCase());
   const bytes = Buffer.from(JSON.stringify(state), "utf8");
   if (bytes.byteLength > MAX_STATE_BYTES) { bytes.fill(0); throw new Error("Handoff state is oversized"); }
   return bytes;
