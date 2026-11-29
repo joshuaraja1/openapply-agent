@@ -19,8 +19,10 @@ row is a conflict. The expiry check uses a fresh trusted clock after S3/KMS
 encryption, so a prompt that expires during object creation cannot commit. The
 response path never logs or returns the answer.
 
-Revoke tombstones the run/prompt row and purges all encrypted artifact versions.
-If purge fails, a retry reattempts it. The candidate deletion pipeline also
+Revoke atomically creates a tombstone even if the approval Put has not committed
+yet, so a later in-flight create cannot resurrect a revoked answer. For an
+existing approval, it purges all encrypted artifact versions. If purge fails,
+a retry reattempts it. The candidate deletion pipeline also
 purges the candidate object prefix. The writer must have scoped S3/KMS access;
 browser tasks must not receive ledger write or answer-read permissions.
 
