@@ -41,10 +41,13 @@ function fixture() {
         handoffId: handoff, siteHost: host, taskArn, capturedAt,
         browserState: state, nonce }), privateKey).toString("base64url") };
   });
+  const stopOwner = vi.fn(async () => { events.push("stop-owner"); });
   const ports = { intents: intents as unknown as DynamoSiteConnectIntents,
     registry: registry as unknown as DynamoHostedSiteSessionRegistry,
-    vault: vault as unknown as CandidateVault, assertCandidateActive, capture };
-  return { ports, events, intents, registry, vault, capture, getBytes: () => bytes };
+    vault: vault as unknown as CandidateVault, assertCandidateActive, capture,
+    stopOwner };
+  return { ports, events, intents, registry, vault, capture, stopOwner,
+    getBytes: () => bytes };
 }
 
 describe("trusted hosted site session save", () => {
@@ -54,9 +57,11 @@ describe("trusted hosted site session save", () => {
     expect(result.artifactId).toMatch(/^[a-f0-9-]{36}$/);
     expect(value.capture).toHaveBeenCalledWith(candidate, handoff, host, taskArn);
     expect(value.events).toEqual(["candidate", "capture", "candidate", "reserve",
-      "encrypt", "candidate", "recheck", "activate", "saved"]);
+      "encrypt", "candidate", "recheck", "activate", "stop-owner", "saved"]);
+    expect(value.stopOwner).toHaveBeenCalledWith(candidate, taskArn);
     expect(value.registry.activateFirst).toHaveBeenCalledWith(candidate, host,
-      result.artifactId, Math.floor(now.getTime() / 1000), Math.floor(Date.parse(result.expiresAt) / 1000));
+      result.artifactId, Math.floor(now.getTime() / 1000),
+      Math.floor(Date.parse(result.expiresAt) / 1000), handoff);
     expect(value.getBytes()?.every(byte => byte === 0)).toBe(true);
     expect(value.vault.deleteSiteSession).not.toHaveBeenCalled();
   });
@@ -208,6 +213,17 @@ describe("trusted hosted site session save", () => {
     expect(value.vault.deleteSiteSession).not.toHaveBeenCalled();
     expect(value.intents.abortSave).not.toHaveBeenCalled();
     expect(value.getBytes()?.every(byte => byte === 0)).toBe(true);
+  });
+
+  it("keeps a committed save due when the sign-in owner has not stopped", async () => {
+    const value = fixture();
+    value.stopOwner.mockRejectedValueOnce(new Error("ECS still stopping"));
+    await expect(saveHostedSiteSession(candidate, handoff, host, value.ports,
+      () => now)).rejects.toThrow("ECS still stopping");
+    expect(value.stopOwner).toHaveBeenCalledWith(candidate, taskArn);
+    expect(value.intents.markSaved).not.toHaveBeenCalled();
+    expect(value.vault.deleteSiteSession).not.toHaveBeenCalled();
+    expect(value.intents.abortSave).not.toHaveBeenCalled();
   });
 
   it("preserves encrypted state and saving intent when activation status cannot be read", async () => {
