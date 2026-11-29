@@ -154,6 +154,8 @@ export class DynamoTrustedEmployerBinding {
       reviewedLeadFingerprint: permit.data.reviewedLeadFingerprint,
       consentVersion: identity.consentVersion, taskDefinitionArn: this.reviewedTaskArn,
       permitApprovedBy: permit.data.approvedBy,
+      permitReviewedPostingUrl: permit.data.reviewedPostingUrl,
+      permitApprovedAtEpoch: permit.data.approvedAtEpoch,
       formActionApprovedBy: action.data.approvedBy,
       formActionReviewedAtEpoch: action.data.reviewedAtEpoch,
       postUrl: action.data.postUrl, receiptArtifactId: intent.data.receiptArtifactId };

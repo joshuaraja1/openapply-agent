@@ -14,7 +14,7 @@ const taskDefinitionArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/op
 const reviewer = "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh";
 const postUrl = "https://boards.greenhouse.io/acme/jobs/123456/apply";
 const now = 1_800_000_000;
-const lead = { status: "open", jobKey: officialJobKey(job),
+const lead = { status: "open", leadId, job, jobKey: officialJobKey(job),
   canonicalUrl: "https://boards.greenhouse.io/acme/jobs/123456",
   sourceKey: `SOURCE#${"a".repeat(64)}`, verifiedAtEpoch: now * 1000 - 60_000,
   expiresAt: now + 300, provenance: { kind: "official-ats-api", provider: "greenhouse",
@@ -25,6 +25,7 @@ const binding = { candidateId, runId, leaseToken, receiptArtifactId, leadId,
   job, postUrl, reviewedLeadFingerprint: officialLeadReviewFingerprint(lead),
   leadVerifiedAtEpoch: lead.verifiedAtEpoch, consentVersion: 1, taskDefinitionArn,
   permitApprovedBy: reviewer, formActionApprovedBy: reviewer,
+  permitReviewedPostingUrl: lead.canonicalUrl, permitApprovedAtEpoch: now - 60,
   formActionReviewedAtEpoch: now - 30 };
 
 function canceled() {
@@ -35,13 +36,14 @@ function canceled() {
   return error;
 }
 
-function fixture(currentLead: unknown = lead) {
+function fixture(currentLead: unknown = lead, taskChanged = false) {
   let claimed = false;
   const commands: unknown[] = [];
   const send = vi.fn(async (command: unknown) => {
     commands.push(command);
     if (command instanceof GetCommand) return { Item: currentLead };
     if (!(command instanceof TransactWriteCommand)) throw new Error("Unexpected command");
+    if (taskChanged) throw canceled();
     if (claimed) throw canceled();
     claimed = true;
     return {};
@@ -80,6 +82,7 @@ describe("trusted durable employer send claim", () => {
     expect(checks.map(item => item.ConditionCheck?.Key)).toEqual([
       { pk: `CANDIDATE#${candidateId}`, sk: "DELETED" },
       { pk: `CANDIDATE#${candidateId}`, sk: `RUN#${runId}` },
+      { pk: `CANDIDATE#${candidateId}`, sk: `TASK#${runId}` },
       { pk: `CANDIDATE#${candidateId}`, sk: `CONSENT#${runId}` },
       { pk: `CANDIDATE#${candidateId}`, sk: "LEASE" },
       { pk: `CANDIDATE#${candidateId}`, sk: `REAL_SUBMISSION_PERMIT#${runId}` },
@@ -93,7 +96,15 @@ describe("trusted durable employer send claim", () => {
       "attribute_not_exists(embeddedApplicationUrl)", "expiresAtEpoch>:now"]) {
       expect(expressions).toContain(field);
     }
-    expect(checks[7]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
+    expect(checks[2]?.ConditionCheck?.ConditionExpression).toContain("realSubmission=:real");
+    expect(checks[2]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
+      ":real": true, ":task": taskDefinitionArn, ":started": "started" });
+    expect(checks[5]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
+      ":canonical": lead.canonicalUrl, ":approvedAt": now - 60,
+      ":maxExpiry": now + 840 });
+    expect(checks[6]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
+      ":reviewedAt": now - 30, ":maxExpiry": now + 870 });
+    expect(checks[8]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
       ":artifact": receiptArtifactId, ":owner": leaseToken, ":run": runId });
   });
 
@@ -101,11 +112,24 @@ describe("trusted durable employer send claim", () => {
     for (const changed of [null, { ...lead, provenance: { ...lead.provenance,
       title: "Different job" } }, { ...lead,
         embeddedApplicationUrl: "https://careers.acme.com/jobs/123456" },
+      { ...lead, job: { ...job, requisitionId: "654321" } },
       { ...lead, verifiedAtEpoch: lead.verifiedAtEpoch + 1 }]) {
       const f = fixture(changed);
       expect(await f.claim.claimOneSend(binding)).toBe(false);
       expect(f.commands.some(command => command instanceof TransactWriteCommand)).toBe(false);
     }
+  });
+
+  it("rejects a changed reviewed posting URL or invalid review timing before claiming", async () => {
+    const f = fixture();
+    const wrongUrl = { ...binding,
+      permitReviewedPostingUrl: "https://boards.greenhouse.io/acme/jobs/654321" };
+    const futurePermit = { ...binding, permitApprovedAtEpoch: now + 1 };
+    expect(await f.claim.claimOneSend(wrongUrl)).toBe(false);
+    expect(await f.claim.claimOneSend(futurePermit)).toBe(false);
+    expect(await f.claim.claimOneSend({ ...binding,
+      formActionReviewedAtEpoch: now - 61 })).toBe(false);
+    expect(f.commands.some(command => command instanceof TransactWriteCommand)).toBe(false);
   });
 
   it("rejects a different host, job, or malformed binding before a write", async () => {
@@ -115,6 +139,10 @@ describe("trusted durable employer send claim", () => {
       .rejects.toThrow();
     await expect(f.claim.claimOneSend({ ...binding,
       job: { ...job, provider: "ashby" } })).rejects.toThrow();
+    await expect(f.claim.claimOneSend({ ...binding,
+      postUrl: "https://boards.greenhouse.io/acme/jobs/654321/apply" })).rejects.toThrow();
+    await expect(f.claim.claimOneSend({ ...binding,
+      postUrl: "https://boards.greenhouse.io//acme/jobs/123456/apply" })).rejects.toThrow();
     const badLease = { ...binding, leaseToken: "bad" };
     await expect(f.claim.claimOneSend(badLease)).rejects.toThrow();
     expect(f.commands.some(command => command instanceof TransactWriteCommand)).toBe(false);
@@ -132,5 +160,14 @@ describe("trusted durable employer send claim", () => {
     f.send.mockImplementationOnce(async () => ({ Item: lead }));
     f.send.mockImplementationOnce(async () => { throw canceled(); });
     expect(await f.claim.claimOneSend(binding)).toBe(false);
+  });
+
+  it("rejects a task changed after preflight but before the atomic claim", async () => {
+    const f = fixture(lead, true);
+    expect(await f.claim.claimOneSend(binding)).toBe(false);
+    const transaction = f.commands.find(command => command instanceof TransactWriteCommand) as TransactWriteCommand;
+    expect(transaction.input.TransactItems?.[2]?.ConditionCheck?.Key)
+      .toEqual({ pk: `CANDIDATE#${candidateId}`, sk: `TASK#${runId}` });
+    expect(f.claimed()).toBe(false);
   });
 });

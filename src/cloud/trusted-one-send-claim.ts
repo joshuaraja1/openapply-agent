@@ -16,6 +16,8 @@ const bindingSchema = z.object({
   leadVerifiedAtEpoch: z.number().int().nonnegative(),
   consentVersion: z.number().int().positive(), taskDefinitionArn: taskArn,
   permitApprovedBy: reviewerArn, formActionApprovedBy: reviewerArn,
+  permitReviewedPostingUrl: z.url(),
+  permitApprovedAtEpoch: z.number().int().nonnegative(),
   formActionReviewedAtEpoch: z.number().int().nonnegative(),
   postUrl: z.url(), job: z.object({ provider: z.string().min(1),
     employerId: z.string().min(1), requisitionId: z.string().min(1) }),
@@ -54,20 +56,33 @@ export class DynamoTrustedOneSendClaim {
     }
     const url = new URL(binding.postUrl);
     if (url.protocol !== "https:" || !["boards.greenhouse.io", "job-boards.greenhouse.io"]
-      .includes(url.hostname.toLowerCase()) || url.username || url.password || url.port || url.hash) {
+      .includes(url.hostname.toLowerCase()) || url.username || url.password || url.port
+      || url.search || url.hash
+      || !/^[a-zA-Z0-9_-]{1,80}$/.test(binding.job.employerId)
+      || !/^\d{1,20}$/.test(binding.job.requisitionId)
+      || url.pathname !== `/${binding.job.employerId}/jobs/${binding.job.requisitionId}/apply`) {
       throw new Error("Trusted employer POST destination is unavailable");
     }
     const now = Math.floor(this.clock() / 1000);
     if (!Number.isSafeInteger(now) || now < 0) throw new Error("Current time is unavailable");
+    if (binding.permitApprovedAtEpoch > now
+      || binding.permitApprovedAtEpoch > Number.MAX_SAFE_INTEGER - 900
+      || binding.formActionReviewedAtEpoch > now
+      || binding.formActionReviewedAtEpoch > Number.MAX_SAFE_INTEGER - 900
+      || binding.formActionReviewedAtEpoch < binding.permitApprovedAtEpoch) return false;
     const pk = `CANDIDATE#${candidateId}`;
     const leadResult = await this.db.send(new GetCommand({ TableName: this.table,
       Key: { pk: `LEAD#${leadId}`, sk: "VERIFIED" }, ConsistentRead: true }));
     const lead = leadResult.Item;
     let fingerprint: string;
-    try { fingerprint = officialLeadReviewFingerprint(lead); }
+    try {
+      fingerprint = officialLeadReviewFingerprint(lead);
+      if (officialJobKey(lead?.job) !== jobKey) return false;
+    }
     catch { return false; }
-    if (lead?.status !== "open" || lead.jobKey !== jobKey
+    if (lead?.status !== "open" || lead.leadId !== leadId || lead.jobKey !== jobKey
       || lead.embeddedApplicationUrl !== undefined
+      || lead.canonicalUrl !== binding.permitReviewedPostingUrl
       || lead.expiresAt <= now || fingerprint !== binding.reviewedLeadFingerprint
       || lead.verifiedAtEpoch !== binding.leadVerifiedAtEpoch
       || !lead.sourceKey || !lead.provenance) return false;
@@ -80,6 +95,11 @@ export class DynamoTrustedOneSendClaim {
           ConditionExpression: "candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND consentVersion=:version",
           ExpressionAttributeValues: { ":candidate": candidateId, ":run": runId,
             ":job": jobKey, ":lead": leadId, ":version": binding.consentVersion } } },
+        { ConditionCheck: { TableName: this.table, Key: { pk, sk: `TASK#${runId}` },
+          ConditionExpression: "candidateId=:candidate AND runId=:run AND #state=:started AND realSubmission=:real AND taskDefinitionArn=:task",
+          ExpressionAttributeNames: { "#state": "state" },
+          ExpressionAttributeValues: { ":candidate": candidateId, ":run": runId,
+            ":started": "started", ":real": true, ":task": binding.taskDefinitionArn } } },
         { ConditionCheck: { TableName: this.table, Key: { pk, sk: `CONSENT#${runId}` },
           ConditionExpression: "runId=:run AND version=:version AND #state=:granted",
           ExpressionAttributeNames: { "#state": "state" },
@@ -90,16 +110,19 @@ export class DynamoTrustedOneSendClaim {
           ExpressionAttributeValues: { ":owner": leaseToken, ":run": runId, ":now": now } } },
         { ConditionCheck: { TableName: this.table,
           Key: { pk, sk: `REAL_SUBMISSION_PERMIT#${runId}` },
-          ConditionExpression: "candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND reviewedLeadFingerprint=:fingerprint AND consentVersion=:version AND taskDefinitionArn=:task AND approvedBy=:reviewer AND #state=:approved AND expiresAtEpoch>:now",
+          ConditionExpression: "candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND reviewedPostingUrl=:canonical AND reviewedLeadFingerprint=:fingerprint AND consentVersion=:version AND taskDefinitionArn=:task AND approvedBy=:reviewer AND approvedAtEpoch=:approvedAt AND approvedAtEpoch<=:now AND #state=:approved AND expiresAtEpoch>:now AND expiresAtEpoch<=:maxExpiry",
           ExpressionAttributeNames: { "#state": "state" },
           ExpressionAttributeValues: { ":candidate": candidateId, ":run": runId,
             ":job": jobKey, ":lead": leadId, ":fingerprint": fingerprint,
             ":version": binding.consentVersion, ":task": binding.taskDefinitionArn,
             ":reviewer": binding.permitApprovedBy,
-            ":approved": "approved", ":now": now } } },
+            ":canonical": binding.permitReviewedPostingUrl,
+            ":approvedAt": binding.permitApprovedAtEpoch,
+            ":approved": "approved", ":now": now,
+            ":maxExpiry": binding.permitApprovedAtEpoch + 900 } } },
         { ConditionCheck: { TableName: this.table,
           Key: { pk, sk: `REVIEWED_FORM_ACTION#${runId}` },
-          ConditionExpression: "candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND postUrl=:url AND reviewedLeadFingerprint=:fingerprint AND consentVersion=:version AND taskDefinitionArn=:task AND ownerToken=:owner AND approvedBy=:reviewer AND reviewedAtEpoch=:reviewedAt AND #state=:reviewed AND expiresAtEpoch>:now",
+          ConditionExpression: "candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND postUrl=:url AND reviewedLeadFingerprint=:fingerprint AND consentVersion=:version AND taskDefinitionArn=:task AND ownerToken=:owner AND approvedBy=:reviewer AND reviewedAtEpoch=:reviewedAt AND reviewedAtEpoch<=:now AND #state=:reviewed AND expiresAtEpoch>:now AND expiresAtEpoch<=:maxExpiry",
           ExpressionAttributeNames: { "#state": "state" },
           ExpressionAttributeValues: { ":candidate": candidateId, ":run": runId,
             ":job": jobKey, ":lead": leadId, ":url": binding.postUrl,
@@ -107,12 +130,14 @@ export class DynamoTrustedOneSendClaim {
             ":task": binding.taskDefinitionArn, ":owner": leaseToken,
             ":reviewer": binding.formActionApprovedBy,
             ":reviewedAt": binding.formActionReviewedAtEpoch,
-            ":reviewed": "reviewed", ":now": now } } },
+            ":reviewed": "reviewed", ":now": now,
+            ":maxExpiry": binding.formActionReviewedAtEpoch + 900 } } },
         { ConditionCheck: { TableName: this.table,
           Key: { pk: `LEAD#${leadId}`, sk: "VERIFIED" },
-          ConditionExpression: "#status=:open AND jobKey=:job AND sourceKey=:source AND canonicalUrl=:canonical AND provenance=:provenance AND verifiedAtEpoch=:verified AND expiresAt>:now AND attribute_not_exists(embeddedApplicationUrl)",
-          ExpressionAttributeNames: { "#status": "status" },
+          ConditionExpression: "#status=:open AND leadId=:lead AND #jobIdentity=:jobIdentity AND jobKey=:job AND sourceKey=:source AND canonicalUrl=:canonical AND provenance=:provenance AND verifiedAtEpoch=:verified AND expiresAt>:now AND attribute_not_exists(embeddedApplicationUrl)",
+          ExpressionAttributeNames: { "#status": "status", "#jobIdentity": "job" },
           ExpressionAttributeValues: { ":open": "open", ":job": jobKey,
+            ":lead": leadId, ":jobIdentity": lead.job,
             ":source": lead.sourceKey, ":canonical": lead.canonicalUrl,
             ":provenance": lead.provenance, ":verified": lead.verifiedAtEpoch,
             ":now": now } } },
