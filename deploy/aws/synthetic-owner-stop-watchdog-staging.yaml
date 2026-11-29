@@ -22,10 +22,16 @@ Parameters:
   CodeObjectVersion:
     Type: String
     Default: ''
+  WatchdogReservedConcurrentExecutions:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    MaxValue: 1
 
 Conditions:
   Enabled: !Equals [!Ref EnableSyntheticOwnerStopWatchdog, 'true']
   ScheduleEnabled: !Equals [!Ref EnableSchedule, 'true']
+  ReserveConcurrency: !Equals [!Ref WatchdogReservedConcurrentExecutions, 1]
 
 Rules:
   EnabledConfiguration:
@@ -91,7 +97,7 @@ Resources:
       Role: !GetAtt OwnerStopRole.Arn
       Timeout: 45
       MemorySize: 256
-      ReservedConcurrentExecutions: 1
+      ReservedConcurrentExecutions: !If [ReserveConcurrency, 1, !Ref 'AWS::NoValue']
       Code:
         S3Bucket: !Ref CodeBucket
         S3Key: !Ref CodeKey
