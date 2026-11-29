@@ -19,13 +19,31 @@ const inspectResult = z.object({
   tabId: z.uuid(), generation: z.uuid(), url: z.url(),
   title: z.string().max(512), visibleText: z.string().max(10_000),
 }).strict();
+const reviewContextResult = z.object({
+  htmlName: z.string().max(512).nullable(),
+  formAction: z.string().max(4096).nullable(),
+  formMethod: z.string().max(32).nullable(),
+  formTarget: z.string().max(512).nullable(),
+  submitAction: z.string().max(4096).nullable(),
+  submitMethod: z.string().max(32).nullable(),
+  submitTarget: z.string().max(512).nullable(),
+  formEncoding: z.string().max(128).nullable(),
+  formNoValidate: z.boolean().nullable(),
+  submitEncoding: z.string().max(128).nullable(),
+  submitNoValidate: z.boolean().nullable(),
+  optionValues: z.array(z.object({ label: z.string().max(512),
+    value: z.string().max(4096), disabled: z.boolean() }).strict()).max(100),
+  constraints: z.record(z.string().max(32), z.string().max(4096).nullable()),
+}).strict();
 const controlResult = z.object({ ref: z.string().max(64), tag: z.string().max(32),
   role: z.string().max(64).nullable(), name: z.string().max(512),
   type: z.string().max(64).nullable(), value: z.string().max(4096).nullable(),
-  required: z.boolean(), options: z.array(z.string().max(512)).max(100) }).strict();
+  required: z.boolean(), options: z.array(z.string().max(512)).max(100),
+  reviewContext: reviewContextResult.optional() }).strict();
 const browserResult = z.object({ tabId: z.uuid(), generation: z.uuid(),
   snapshot: z.object({ url: z.url(), title: z.string().max(512),
     visibleText: z.string().max(30_000).optional(),
+    formManifestHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     controls: z.array(controlResult).max(100) }).strict() }).strict();
 const submitResult = z.object({ tabId: z.uuid(), generation: z.uuid(),
   outcome: z.enum(["receipt", "uncertain"]), receiptUrl: z.url().optional() }).strict();
