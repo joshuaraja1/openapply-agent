@@ -63,6 +63,8 @@ scheduling and shared Lambda concurrency as a production guarantee. A wider
 deadline margin, missed-invocation alarm, and repeat stop/late-write drill are
 required before any live owner is activated.
 
-Cleanup: stop and verify all tasks, then remove temporary logging, watchdog,
-runtime, private-service, and DNS stacks in dependency order. The staging
+Cleanup completed: all probe tasks were stopped and verified. The temporary
+logging, watchdog, runtime, private-service, and DNS stacks were deleted in
+dependency order. CloudFormation listed no remaining
+`openapply-staging-synthetic-owner-*` stacks after deletion. The staging
 browser launcher stays in preview mode.
