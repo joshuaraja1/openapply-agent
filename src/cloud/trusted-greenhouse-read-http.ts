@@ -2,6 +2,7 @@ import { GetCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { readTrustedGreenhousePosting, type AuthenticatedReviewedTask,
   type TrustedGreenhouseReadPorts } from "./trusted-greenhouse-read.js";
+import { fetchPinnedGreenhousePostingOnce } from "./trusted-greenhouse-read-transport.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const taskArn = z.string().regex(
@@ -92,7 +93,7 @@ function denied(statusCode: number): PrivateReadResponse {
 export async function handlePrivateGreenhouseRead(event: PrivateReadEvent,
   db: Pick<DynamoDBDocumentClient, "send">, config: PrivateReadConfig,
   loadBinding: TrustedGreenhouseReadPorts["loadBinding"],
-  fetchOnce: TrustedGreenhouseReadPorts["fetchOnce"] = fetch): Promise<PrivateReadResponse> {
+  fetchOnce: TrustedGreenhouseReadPorts["fetchOnce"] = fetchPinnedGreenhousePostingOnce): Promise<PrivateReadResponse> {
   if (event.httpMethod !== "GET" && event.httpMethod !== "HEAD") return denied(405);
   if (event.body !== undefined && event.body !== null && event.body !== "") return denied(400);
   const candidateId = event.pathParameters?.candidateId;

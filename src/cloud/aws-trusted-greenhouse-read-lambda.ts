@@ -3,6 +3,7 @@ import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { DynamoTrustedGreenhouseReadBinding } from "./trusted-greenhouse-read.js";
 import { handlePrivateGreenhouseRead, type PrivateReadEvent } from
   "./trusted-greenhouse-read-http.js";
+import { fetchPinnedGreenhousePostingOnce } from "./trusted-greenhouse-read-transport.js";
 
 /** This Lambda has one private AWS_IAM API route. Its network and function
  * resource policies must exclude direct browser-task Lambda invocation. */
@@ -23,5 +24,5 @@ export async function handler(event: PrivateReadEvent) {
   return handlePrivateGreenhouseRead(event, db, { ledgerTable: ledger,
     reviewedTaskRoleArn: taskRoleArn, reviewedTaskDefinitionArn: taskDefinitionArn,
     reviewedClusterArn: clusterArn,
-    privateVpceId: vpceId }, binding.load.bind(binding), fetch);
+    privateVpceId: vpceId }, binding.load.bind(binding), fetchPinnedGreenhousePostingOnce);
 }
