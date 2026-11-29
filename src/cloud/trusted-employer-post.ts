@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { officialJobKey, type OfficialJobIdentity } from "./durable-journal.js";
+import { matchesApprovedEmployerForm,
+  type ApprovedEmployerFormManifest } from "./approved-employer-form.js";
 
 const MAX_FORM_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 32 * 1024;
@@ -48,6 +50,8 @@ export interface TrustedEmployerPostPorts {
   /** Must check current consent, entitlement, lease, permit, intent, and exact job. */
   loadAuthorizedBinding(candidateId: string, runId: string,
     leaseToken: string): Promise<TrustedPostBinding | null>;
+  /** Load exact reviewed fields and approved answers from trusted storage. */
+  loadApprovedFormManifest(binding: TrustedPostBinding): Promise<ApprovedEmployerFormManifest | null>;
   /** Atomic, durable, create-only claim. Never clear it after an ambiguous send. */
   claimOneSend(binding: TrustedPostBinding): Promise<boolean>;
   /** Performs one TLS POST with redirects disabled. No automatic retries. */
@@ -98,6 +102,10 @@ export async function captureTrustedGreenhousePost(request: InterceptedEmployerP
     || !uuid.safeParse(binding.receiptArtifactId).success
     || trustedGreenhouseUrl(binding.postUrl) !== trustedGreenhouseUrl(request.url)) {
     throw new Error("Employer POST is not bound to an authorized run");
+  }
+  const manifest = await ports.loadApprovedFormManifest(binding);
+  if (!manifest || !await matchesApprovedEmployerForm(request, binding, manifest)) {
+    throw new Error("Employer POST does not match approved form data");
   }
   if (!await ports.claimOneSend(binding)) return "needs_reconciliation";
 

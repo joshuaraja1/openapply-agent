@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { captureTrustedGreenhousePost, type TrustedEmployerPostPorts }
   from "../src/cloud/trusted-employer-post.js";
+import { officialJobKey } from "../src/cloud/durable-journal.js";
 
 const candidateId = "00000000-0000-4000-8000-000000000001";
 const runId = "00000000-0000-4000-8000-000000000002";
@@ -20,6 +21,9 @@ const binding = { candidateId, runId, leaseToken, job, leadId,
   postUrl: url, receiptArtifactId: artifactId };
 const request = () => ({ candidateId, runId, leaseToken, url, contentType: "application/x-www-form-urlencoded",
   body: new TextEncoder().encode("first_name=Taylor") });
+const manifest = { candidateId, runId, leaseToken, jobKey: officialJobKey(job), leadId,
+  consentVersion: 1, postUrl: url, answers: [{ name: "first_name", value: "Taylor" }],
+  providerTokens: [], files: [] };
 
 function fixture() {
   let claimed = false;
@@ -27,6 +31,7 @@ function fixture() {
   let attested: string | undefined;
   const ports: TrustedEmployerPostPorts = {
     loadAuthorizedBinding: vi.fn(async () => binding),
+    loadApprovedFormManifest: vi.fn(async () => manifest),
     claimOneSend: vi.fn(async () => {
       if (claimed) return false;
       claimed = true;
@@ -71,6 +76,21 @@ describe("trusted employer POST capture contract", () => {
       leaseToken: "00000000-0000-4000-8000-000000000099" }, f.ports))
       .rejects.toThrow("not bound");
     expect(f.ports.claimOneSend).not.toHaveBeenCalled();
+  });
+
+  it("rejects changed and extra applicant answers before making the permanent claim", async () => {
+    const f = fixture();
+    await expect(captureTrustedGreenhousePost({ ...request(),
+      body: new TextEncoder().encode("first_name=Invented") }, f.ports)).rejects.toThrow("form data");
+    await expect(captureTrustedGreenhousePost({ ...request(),
+      body: new TextEncoder().encode("first_name=Taylor&visa=yes") }, f.ports)).rejects.toThrow("form data");
+    await expect(captureTrustedGreenhousePost({ ...request(),
+      body: new TextEncoder().encode("first_name=Taylor&first_name=Taylor") }, f.ports))
+      .rejects.toThrow("form data");
+    await expect(captureTrustedGreenhousePost({ ...request(), cookie: "secret=x" }, f.ports))
+      .rejects.toThrow("form data");
+    expect(f.ports.claimOneSend).not.toHaveBeenCalled();
+    expect(f.ports.sendOnce).not.toHaveBeenCalled();
   });
 
   it("rejects oversized form bytes and header injection before loading a run", async () => {
