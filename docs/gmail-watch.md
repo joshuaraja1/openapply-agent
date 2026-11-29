@@ -2,7 +2,7 @@
 
 This module is an **unconnected production adapter**. It does not access a real mailbox until a deployment supplies OAuth consent, a Gmail Pub/Sub topic/subscription, an authenticated push endpoint, an encrypted durable state store, and an idempotent verification-message sink. The fictional local demo continues to use its fake mailbox.
 
-`GmailWatchCoordinator` keeps the Gmail history cursor, watch expiration, processed push IDs, and pending message IDs. It never stores message bodies or codes. `ensureWatch()` renews before expiration while preserving the prior cursor, `reconcile()` runs on a timer even if a push is missed, and `receivePush()` authenticates the Pub/Sub JWT before treating the push as a hint to call history. A 404 history cursor triggers a bounded recent-message scan; exceeding the bound leaves the cursor unchanged for operator review. The sink must deduplicate each stable `gmail-message:<id>` event because a crash after sink delivery can replay it.
+`GmailWatchCoordinator` keeps the Gmail history cursor, watch expiration, processed push IDs, and pending message IDs. It never stores message bodies or codes. `ensureWatch()` renews before expiration while preserving the prior cursor, `reconcile()` runs on a timer even if a push is missed, and `receivePush()` authenticates the Pub/Sub JWT before treating the push as a hint to call history. A 404 history cursor triggers a bounded recent-message scan; exceeding the bound leaves the cursor unchanged for operator review. The sink must deduplicate each stable `gmail-message:<tenant/mailbox digest>:<id>` event because a crash after sink delivery can replay it; the digest also prevents collisions between mailboxes with the same provider message ID.
 
 Production wiring:
 

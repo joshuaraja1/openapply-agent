@@ -50,9 +50,10 @@ from its saved checkpoint. Production deployment needs authenticated user
 handoff, stricter network isolation, encrypted profile storage, owner recovery,
 and independent security validation before any real submission is enabled.
 The fixture Submit RPC requires a started journal attempt, `SUBMITTING` state,
-matching owner/application/job/résumé path and dispatch permission immediately
-before the click. Its `demo_user_controls` table is created by the revocation
-workflow in PR #434; this stacked PR's isolated tests create the same schema.
+matching owner/application/job/applicant/résumé path/reviewed PDF digest and
+dispatch permission immediately before the click. Browser opening and
+preparation require a `PREPARING` journal entry; a worker cannot reprepare the
+form after the Submit intent. The local workflow creates `demo_user_controls`.
 The check does not provide a distributed atomic fence between SQLite and an
 external employer endpoint. A production submit still needs a server-enforced,
 single-use permit bound to the exact job, profile and document versions, and

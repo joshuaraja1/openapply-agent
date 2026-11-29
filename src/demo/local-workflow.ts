@@ -351,11 +351,16 @@ export class LocalDemoWorkflow {
       });
       return this.confirm(id, receipt);
     } catch {
-      this.db.prepare(`UPDATE demo_applications SET stage='SUBMISSION_UNKNOWN',
-        version=version+1,updated_at=? WHERE id=? AND stage='SUBMITTING'`)
-        .run(new Date().toISOString(), id);
-      this.db.prepare("UPDATE demo_submission_attempts SET stage='unknown' WHERE id=?")
-        .run(attemptId);
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        const changed = this.db.prepare(`UPDATE demo_applications SET stage='SUBMISSION_UNKNOWN',
+          version=version+1,updated_at=? WHERE id=? AND stage='SUBMITTING' AND attempt_id=?
+          AND EXISTS (SELECT 1 FROM demo_submission_attempts WHERE id=? AND stage='started')`)
+          .run(new Date().toISOString(), id, attemptId, attemptId);
+        if (changed.changes === 1) this.db.prepare(`UPDATE demo_submission_attempts SET stage='unknown'
+          WHERE id=? AND stage='started'`).run(attemptId);
+        this.db.exec("COMMIT");
+      } catch (error) { this.db.exec("ROLLBACK"); throw error; }
       return this.get(id)!;
     }
   }

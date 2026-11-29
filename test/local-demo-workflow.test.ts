@@ -280,4 +280,28 @@ describe("local durable fixture workflow", () => {
     expect(clicks).toBe(0);
     workflow.close();
   });
+
+  it("does not regress a confirmed attempt when an in-flight browser call errors late", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-durable-demo-")); roots.push(root);
+    const workflow = new LocalDemoWorkflow(join(root, "workflow.sqlite"));
+    workflow.enqueue("fictional-user", { id: "late-error", jobId: "fixture-b",
+      applicant: { name: "Avery Example", email: "avery@example.invalid" },
+      resumePath: "/fixture/avery.pdf" });
+    const claimed = workflow.claimNext("worker")!;
+    let failBrowser!: (error: Error) => void;
+    const receipt: FixtureReceipt = { receiptId: "receipt-late-error", jobId: "fixture-b",
+      confirmationUrl: "http://127.0.0.1:3333/apply/fixture-b/confirmation?applicationId=late-error" };
+    const driver: FixtureDriver = { async prepare() { return { kind: "ready", checkpoint: {} }; },
+      submit: () => new Promise<FixtureReceipt>((_resolve, reject) => { failBrowser = reject; }),
+      async findReceipt() { return receipt; } };
+    const ready = await workflow.prepareClaimed(claimed.id, "worker", claimed.leaseEpoch, driver);
+    const pending = workflow.submitReady(ready.id, "worker", ready.leaseEpoch, driver);
+    expect((await workflow.reconcile(ready.id, driver)).stage).toBe("SUBMITTED");
+    failBrowser(new Error("Late browser response lost"));
+    expect((await pending).stage).toBe("SUBMITTED");
+    const attempt = workflow.db.prepare("SELECT stage FROM demo_submission_attempts WHERE application_id=?")
+      .get(ready.id) as { stage: string };
+    expect(attempt.stage).toBe("confirmed");
+    workflow.close();
+  });
 });

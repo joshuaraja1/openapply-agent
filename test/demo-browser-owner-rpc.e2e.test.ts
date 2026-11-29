@@ -31,6 +31,19 @@ function startAttempt(databasePath: string, applicationId: string, attemptId: st
   } finally { db.close(); }
 }
 
+function markPreparing(databasePath: string, applicationId: string): void {
+  const db = new DatabaseSync(databasePath);
+  try { db.prepare("UPDATE demo_applications SET stage='PREPARING' WHERE id=?").run(applicationId); }
+  finally { db.close(); }
+}
+
+function saveCheckpoint(databasePath: string, applicationId: string, checkpoint: Record<string, unknown>): void {
+  const db = new DatabaseSync(databasePath);
+  try { db.prepare("UPDATE demo_applications SET checkpoint_json=? WHERE id=?")
+    .run(JSON.stringify(checkpoint), applicationId); }
+  finally { db.close(); }
+}
+
 async function startOwner(fixtureUrl: string, token: string, humanToken: string, journalPath: string): Promise<
   { child: ChildProcessWithoutNullStreams; url: string }> {
   const child = spawn(process.execPath, ["--import", "tsx", "src/demo/browser-owner-cli.ts"], {
@@ -96,17 +109,23 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("separate browser own
       journal.enqueue("fictional-user", b);
       journal.close();
       addControlSchema(databasePath);
-      startAttempt(databasePath, b.id, "attempt-b");
+      markPreparing(databasePath, a.id);
+      markPreparing(databasePath, b.id);
       const started = await startOwner(fixture.baseUrl, token, humanToken, databasePath);
       ownerProcess = started.child;
       const client = new FixtureBrowserOwnerClient(started.url, token);
       const humanClient = new FixtureBrowserOwnerClient(started.url, humanToken);
+      await expect(client.open("fictional-user", { ...a,
+        applicant: { name: "Different Person", email: "other@example.invalid" } }))
+        .rejects.toThrow("Browser applicant differs from journal");
       const aSession = await client.open("fictional-user", a);
       const bSession = await client.open("fictional-user", b);
       await expect(client.open("different-user", { ...a, id: "other-user-application" }))
         .rejects.toThrow("outside this process scope");
-      const parked = await worker(started.url, token, "fictional-user", aSession.id, "prepare") as { kind: string };
+      const parked = await worker(started.url, token, "fictional-user", aSession.id, "prepare") as {
+        kind: string; checkpoint: Record<string, unknown> };
       expect(parked.kind).toBe("waiting-human");
+      saveCheckpoint(databasePath, a.id, parked.checkpoint);
       expect((await client.status("fictional-user", aSession.id)).control).toBe("free");
       const stale = await client.acquireController("fictional-user", aSession.id);
       await client.releaseController("fictional-user", aSession.id, stale.token);
@@ -123,9 +142,14 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("separate browser own
         "crash-after-acquire") as { token: string };
       expect((await client.status("fictional-user", aSession.id)).control).toBe("worker");
 
+      const preparedB = await worker(started.url, token, "fictional-user", bSession.id,
+        "prepare") as { kind: string; checkpoint: Record<string, unknown> };
+      expect(preparedB.kind).toBe("ready");
+      saveCheckpoint(databasePath, b.id, preparedB.checkpoint);
+      startAttempt(databasePath, b.id, "attempt-b");
       const finishedB = await worker(started.url, token, "fictional-user", bSession.id,
-        "prepare-submit", "attempt-b") as { receipt: { jobId: string } };
-      expect(finishedB.receipt.jobId).toBe("fixture-b");
+        "submit", "attempt-b") as { jobId: string };
+      expect(finishedB.jobId).toBe("fixture-b");
       await new Promise(resolve => setTimeout(resolve, 1100));
       await expect(client.prepare("fictional-user", aSession.id, crashed.token))
         .rejects.toThrow("Stale browser controller");
@@ -134,6 +158,8 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("separate browser own
         .rejects.toThrow("role cannot use");
       const handoff = await humanClient.acquireHandoff("fictional-user", aSession.id);
       await expect(client.acquireController("fictional-user", aSession.id)).rejects.toThrow("controlled");
+      await expect(client.closeSession("fictional-user", aSession.id))
+        .rejects.toThrow("Human handoff controls");
       await expect(client.resolveSimulatedChallenge("fictional-user", aSession.id, handoff.token))
         .rejects.toThrow("role cannot use");
       expect((await humanClient.resolveSimulatedChallenge("fictional-user", aSession.id, handoff.token)).resolved).toBe(true);
@@ -141,10 +167,14 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("separate browser own
       await expect(humanClient.resolveSimulatedChallenge("fictional-user", aSession.id, handoff.token))
         .rejects.toThrow("expired or revoked");
 
-      const preparedAgain = await worker(started.url, token, "fictional-user", aSession.id, "prepare") as { kind: string };
+      const preparedAgain = await worker(started.url, token, "fictional-user", aSession.id, "prepare") as {
+        kind: string; checkpoint: Record<string, unknown> };
       expect(preparedAgain.kind).toBe("ready");
+      saveCheckpoint(databasePath, a.id, preparedAgain.checkpoint);
       const alteredPdf = await PDFDocument.create(); alteredPdf.addPage([250, 250]);
       startAttempt(databasePath, a.id, "attempt-a");
+      await expect(worker(started.url, token, "fictional-user", aSession.id, "prepare"))
+        .rejects.toThrow("Browser preparation is not permitted");
       await writeFile(resumePath, await alteredPdf.save());
       await expect(worker(started.url, token, "fictional-user", aSession.id, "submit", "attempt-a"))
         .rejects.toThrow("Fixture resume changed after preparation");
@@ -243,13 +273,16 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("separate browser own
       journal.enqueue("fictional-user", application);
       journal.close();
       addControlSchema(databasePath);
+      markPreparing(databasePath, application.id);
       const started = await startOwner(fixture.baseUrl, token, humanToken, databasePath);
       ownerProcess = started.child;
       const client = new FixtureBrowserOwnerClient(started.url, token);
       const session = await client.open("fictional-user", application);
       const lease = await client.acquireController("fictional-user", session.id);
       try {
-        expect((await client.prepare("fictional-user", session.id, lease.token)).kind).toBe("ready");
+        const prepared = await client.prepare("fictional-user", session.id, lease.token);
+        expect(prepared.kind).toBe("ready");
+        saveCheckpoint(databasePath, application.id, prepared.checkpoint);
         await expect(client.submit("fictional-user", session.id, lease.token, "missing-intent"))
           .rejects.toThrow("Durable submit permit");
         expect(fixture.submissionRequests.get(application.id)).toBeUndefined();

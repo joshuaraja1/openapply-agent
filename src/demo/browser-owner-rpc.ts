@@ -67,7 +67,25 @@ export async function startFixtureBrowserOwner(options: {
   // Read-only: only the workflow may create submit intents or change user dispatch.
   // Missing/corrupt schema fails closed at the final click.
   const journal = new DatabaseSync(options.journalPath, { readOnly: true });
+  const journalApplication = (application: FixtureApplication) => {
+    const row = journal.prepare(`SELECT user_id,job_id,resume_path,applicant_json,checkpoint_json,
+      stage,attempt_id FROM demo_applications WHERE id=?`).get(application.id) as {
+        user_id: string; job_id: string; resume_path: string; applicant_json: string;
+        checkpoint_json: string; stage: string; attempt_id: string | null;
+      } | undefined;
+    if (!row || row.user_id !== options.ownerId || row.job_id !== application.jobId
+      || row.resume_path !== application.resumePath) throw new Error("Browser application differs from journal");
+    const applicant = JSON.parse(row.applicant_json) as FixtureApplication["applicant"];
+    if (applicant.name !== application.applicant.name || applicant.email !== application.applicant.email)
+      throw new Error("Browser applicant differs from journal");
+    return row;
+  };
   const assertSubmitPermit = (application: FixtureApplication, attemptId: string): void => {
+    const applicationRow = journalApplication(application);
+    const savedCheckpoint = JSON.parse(applicationRow.checkpoint_json) as Record<string, unknown>;
+    if (typeof savedCheckpoint.resumeSha256 !== "string"
+      || savedCheckpoint.resumeSha256 !== application.checkpoint?.resumeSha256)
+      throw new Error("Reviewed resume differs from journal");
     const row = journal.prepare(`SELECT a.user_id,a.job_id,a.resume_path,a.stage,a.attempt_id,
       t.stage AS attempt_stage,c.dispatch_enabled,c.revoked
       FROM demo_applications a
@@ -122,6 +140,9 @@ export async function startFixtureBrowserOwner(options: {
         || typeof app.applicant.email !== "string" || !app.applicant.email.trim()
         || typeof app.resumePath !== "string" || !app.resumePath)
         throw new Error("Invalid fixture application");
+      const journalRow = journalApplication(app);
+      if (journalRow.stage !== "PREPARING" || journalRow.attempt_id)
+        throw new Error("Browser opening is not permitted by journal stage");
       const key = `${ownerId}\0${app.id}`;
       const existing = byApplication.get(key);
       if (existing) {
@@ -152,6 +173,8 @@ export async function startFixtureBrowserOwner(options: {
     if (!stored || stored.ownerId !== ownerId) throw new Error("Browser session not found");
     if (command === "status") return manager.status(ownerId, sessionId);
     if (command === "close") {
+      if (manager.status(ownerId, sessionId).control === "human")
+        throw new Error("Human handoff controls this browser session");
       await manager.close(ownerId, sessionId);
       sessions.delete(sessionId);
       adapters.delete(sessionId);
@@ -176,6 +199,11 @@ export async function startFixtureBrowserOwner(options: {
       if (!ids(data.token)) throw new Error("Controller token required");
       if (command === "submit" && !ids(data.attemptId)) throw new Error("Attempt ID required");
       return manager.runContextAction(ownerId, sessionId, data.token, async context => {
+        if (command === "prepare") {
+          const record = journalApplication(stored.application);
+          if (record.stage !== "PREPARING" || record.attempt_id)
+            throw new Error("Browser preparation is not permitted by journal stage");
+        }
         let adapter = adapters.get(sessionId);
         if (!adapter) {
           adapter = new FixtureBrowserAdapter(options.fixtureBaseUrl, { context });

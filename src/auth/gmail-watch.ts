@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ApplicationStateStore } from "../storage/contracts.js";
 import type { MailboxMessage } from "./email-code.js";
 
@@ -78,6 +79,7 @@ export class GmailWatchCoordinator {
   private readonly maximumMessagesPerSync: number;
   private readonly renewBeforeMs: number;
   private readonly stateKey: string;
+  private readonly deliveryScope: string;
 
   constructor(private readonly options: GmailWatchOptions,
     private readonly transport: GmailWatchTransport,
@@ -98,6 +100,8 @@ export class GmailWatchCoordinator {
     this.maximumMessagesPerSync = options.maximumMessagesPerSync ?? 100;
     this.renewBeforeMs = options.renewBeforeMs ?? 24 * 60 * 60_000;
     this.stateKey = `gmail-watch-v1:${options.tenantId}:${options.mailboxEmail.toLowerCase()}`;
+    this.deliveryScope = createHash("sha256")
+      .update(`${options.tenantId}\0${options.mailboxEmail.toLowerCase()}`).digest("hex").slice(0, 24);
     if (![this.maximumHistoryPages, this.maximumRecentPages, this.maximumMessagesPerSync,
       this.renewBeforeMs].every((value) => Number.isSafeInteger(value) && value > 0)) {
       throw new Error("Invalid Gmail watch bounds");
@@ -207,7 +211,7 @@ export class GmailWatchCoordinator {
     for (const id of (await this.state()).value.pendingMessageIds) {
       const message = await this.transport.message(id);
       if (message.id !== id) throw new Error("Gmail message identity changed");
-      await this.deliver(message, `gmail-message:${id}`);
+      await this.deliver(message, `gmail-message:${this.deliveryScope}:${id}`);
       await this.mutate((state) => ({ ...state,
         pendingMessageIds: state.pendingMessageIds.filter((value) => value !== id),
         deliveredMessageIds: unique([...state.deliveredMessageIds, id]).slice(-MAX_RETAINED_IDS) }));

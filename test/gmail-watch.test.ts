@@ -87,6 +87,28 @@ describe("Gmail OAuth watch lifecycle and recovery", () => {
     expect(await second.readiness()).toBe("needs_watch");
   });
 
+  it("scopes sink deduplication IDs across tenants and mailboxes", async () => {
+    const seen = new Set<string>();
+    let delivered = 0;
+    const sink = async (_mail: MailboxMessage, eventId: string) => {
+      if (!seen.has(eventId)) { seen.add(eventId); delivered++; }
+    };
+    const verifier: PubSubIdentityVerifier = { async verify(_jwt, audience) {
+      return { email: options.pushServiceAccountEmail, email_verified: true, aud: audience };
+    } };
+    const firstTransport = new FakeTransport(); firstTransport.recentIds = ["msg-1"];
+    const secondTransport = new FakeTransport(); secondTransport.recentIds = ["msg-1"];
+    secondTransport.messages.set("msg-1", { ...message, to: ["other@example.test"] });
+    const store = new MemoryApplicationStateStore<GmailWatchState>();
+    const first = new GmailWatchCoordinator(options, firstTransport, verifier, store, sink, () => time);
+    const second = new GmailWatchCoordinator({ ...options, tenantId: "other-tenant",
+      mailboxEmail: "other@example.test" }, secondTransport, verifier, store, sink, () => time);
+    expect((await first.reconcile()).delivered).toBe(1);
+    expect((await second.reconcile()).delivered).toBe(1);
+    expect(delivered).toBe(2);
+    expect(seen.size).toBe(2);
+  });
+
   it("renews before expiry without replacing the old history cursor", async () => {
     const { coordinator, transport, store } = setup();
     await store.compareAndSwap(stateKey, undefined, {
@@ -112,7 +134,8 @@ describe("Gmail OAuth watch lifecycle and recovery", () => {
     transport.watchCursor = "125";
     transport.recentIds = ["msg-1", "msg-1"];
     expect(await coordinator.reconcile()).toEqual({ queued: 1, delivered: 1, fullResync: true });
-    expect(delivered.map((item) => item.eventId)).toEqual(["gmail-message:msg-1"]);
+    expect(delivered.map((item) => item.eventId)).toEqual([
+      expect.stringMatching(/^gmail-message:[a-f0-9]{24}:msg-1$/)]);
     expect((await store.read(stateKey))?.state.historyId).toBe("125");
     expect((await coordinator.reconcile()).delivered).toBe(0);
   });
@@ -192,7 +215,8 @@ describe("Gmail OAuth watch lifecycle and recovery", () => {
     expect((await store.read(stateKey))?.state.pendingMessageIds).toEqual(["msg-1"]);
     fail = false;
     expect((await coordinator.reconcile()).delivered).toBe(1);
-    expect(events).toEqual(["gmail-message:msg-1", "gmail-message:msg-1"]);
+    expect(events[0]).toMatch(/^gmail-message:[a-f0-9]{24}:msg-1$/);
+    expect(events[1]).toBe(events[0]);
     expect((await store.read(stateKey))?.state.pendingMessageIds).toEqual([]);
   });
 });
