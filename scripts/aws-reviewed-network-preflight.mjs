@@ -10,11 +10,14 @@ const output = (stack, key) => {
   if (!value) throw new Error(`Missing ${key} stack output`);
   return value;
 };
+const parameter = (stack, key) => stack.Parameters?.find(item => item.ParameterKey === key)?.ParameterValue;
+const subnetIds = value => (value ?? '').split(',').map(item => item.trim()).filter(Boolean).sort();
 
 /** Inspect actual EC2 objects. This is an operator gate, not a substitute for
  * launch-time enforcement or the trusted browser owner. */
 export function assertReviewedIsolation({ isolated, preview, subnet, routeTables,
-  securityGroup, prefixList, s3EndpointDetails }) {
+  securityGroup, prefixList, s3EndpointDetails, launcher, launcherFunction,
+  task, taskEni, requireTaskProof = false }) {
   const reviewedSubnet = id(output(isolated, 'IsolatedSubnetId'), /^subnet-[a-f0-9]+$/, 'isolated subnet');
   const reviewedGroup = id(output(isolated, 'ReviewedTaskSecurityGroupId'), /^sg-[a-f0-9]+$/, 'reviewed group');
   const endpointGroup = id(output(isolated, 'EndpointSecurityGroupId'), /^sg-[a-f0-9]+$/, 'endpoint group');
@@ -44,6 +47,37 @@ export function assertReviewedIsolation({ isolated, preview, subnet, routeTables
   if (reviewedSubnet === output(preview.egress, 'PrivateSubnetId')
     || reviewedGroup === output(preview.browser, 'EgressOnlySecurityGroupId')) {
     throw new Error('Reviewed network reuses preview NAT resources');
+  }
+  const reviewedSubnets = subnetIds(parameter(launcher, 'ReviewedPrivateSubnetIds'));
+  const previewSubnets = subnetIds(parameter(launcher, 'PrivateSubnetIds'));
+  const env = launcherFunction.Environment?.Variables ?? {};
+  if (reviewedSubnets.length !== 1 || reviewedSubnets[0] !== reviewedSubnet
+    || parameter(launcher, 'ReviewedEcsSecurityGroupId') !== reviewedGroup
+    || previewSubnets.length !== 1 || previewSubnets[0] !== output(preview.egress, 'PrivateSubnetId')
+    || parameter(launcher, 'EcsSecurityGroupId') !== output(preview.browser, 'EgressOnlySecurityGroupId')
+    || launcherFunction.FunctionArn !== output(launcher, 'LauncherFunctionArn')
+    || JSON.stringify(subnetIds(env.REVIEWED_PRIVATE_SUBNET_IDS)) !== JSON.stringify(reviewedSubnets)
+    || env.REVIEWED_ECS_SECURITY_GROUP_ID !== reviewedGroup
+    || JSON.stringify(subnetIds(env.PRIVATE_SUBNET_IDS)) !== JSON.stringify(previewSubnets)
+    || env.ECS_SECURITY_GROUP_ID !== parameter(launcher, 'EcsSecurityGroupId')
+    || env.FARGATE_REAL_SUBMISSION_ENABLED !== parameter(launcher, 'EnableReviewedGreenhouseRuns')) {
+    throw new Error('Deployed launcher is not bound to the isolated reviewed network');
+  }
+  const activated = parameter(launcher, 'EnableReviewedGreenhouseRuns') === 'true';
+  if (task || taskEni) {
+    const details = task?.attachments?.find(item => item.type === 'ElasticNetworkInterface')?.details ?? [];
+    const detail = name => details.find(item => item.name === name)?.value;
+    if (!task || !taskEni || task.lastStatus !== 'RUNNING'
+      || task.taskDefinitionArn !== parameter(launcher, 'EcsReviewedGreenhouseTaskDefinitionArn')
+      || detail('subnetId') !== reviewedSubnet
+      || detail('networkInterfaceId') !== taskEni.NetworkInterfaceId
+      || taskEni.SubnetId !== reviewedSubnet || taskEni.VpcId !== subnet.VpcId
+      || taskEni.Groups?.length !== 1 || taskEni.Groups[0].GroupId !== reviewedGroup
+      || taskEni.Association?.PublicIp) {
+      throw new Error('Launched reviewed task ENI does not match isolation network');
+    }
+  } else if (activated || requireTaskProof) {
+    throw new Error('Activated reviewed mode requires a running task ENI proof');
   }
   if (subnet.SubnetId !== reviewedSubnet || !subnet.VpcId || subnet.MapPublicIpOnLaunch !== false) {
     throw new Error('Reviewed subnet does not match private stack output');
@@ -95,15 +129,19 @@ function aws(region, ...args) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [region, isolationName, previewEgressName, previewBrowserName] = process.argv.slice(2);
+  const [region, isolationName, previewEgressName, previewBrowserName, launcherName, taskArn] = process.argv.slice(2);
   if (!/^[a-z]{2}-[a-z]+-\d$/.test(region ?? '')
-    || [isolationName, previewEgressName, previewBrowserName].some(name =>
-      !/^[A-Za-z0-9-]{1,128}$/.test(name ?? ''))) {
-    throw new Error('Usage: node scripts/aws-reviewed-network-preflight.mjs REGION ISOLATION_STACK PREVIEW_EGRESS_STACK PREVIEW_BROWSER_STACK');
+    || [isolationName, previewEgressName, previewBrowserName, launcherName].some(name =>
+      !/^[A-Za-z0-9-]{1,128}$/.test(name ?? ''))
+    || (taskArn && !/^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task\/[A-Za-z0-9_-]+\/[a-f0-9]+$/.test(taskArn))) {
+    throw new Error('Usage: node scripts/aws-reviewed-network-preflight.mjs REGION ISOLATION_STACK PREVIEW_EGRESS_STACK PREVIEW_BROWSER_STACK LAUNCHER_STACK [RUNNING_REVIEWED_TASK_ARN]');
   }
   const stack = name => aws(region, 'cloudformation', 'describe-stacks', '--stack-name', name).Stacks[0];
   const isolated = stack(isolationName);
   const preview = { egress: stack(previewEgressName), browser: stack(previewBrowserName) };
+  const launcher = stack(launcherName);
+  const launcherFunction = aws(region, 'lambda', 'get-function-configuration', '--function-name',
+    output(launcher, 'LauncherFunctionArn'));
   const subnetId = output(isolated, 'IsolatedSubnetId');
   const securityGroupId = output(isolated, 'ReviewedTaskSecurityGroupId');
   const subnet = aws(region, 'ec2', 'describe-subnets', '--subnet-ids', subnetId).Subnets[0];
@@ -115,7 +153,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     output(isolated, 'S3PrefixListId')).PrefixLists[0];
   const s3EndpointDetails = aws(region, 'ec2', 'describe-vpc-endpoints', '--vpc-endpoint-ids',
     output(isolated, 'S3GatewayEndpointId')).VpcEndpoints[0];
+  const task = taskArn ? aws(region, 'ecs', 'describe-tasks', '--cluster',
+    launcherFunction.Environment?.Variables?.ECS_CLUSTER_ARN, '--tasks', taskArn).tasks?.[0] : undefined;
+  const eniId = task?.attachments?.find(item => item.type === 'ElasticNetworkInterface')?.details
+    ?.find(item => item.name === 'networkInterfaceId')?.value;
+  const taskEni = eniId ? aws(region, 'ec2', 'describe-network-interfaces',
+    '--network-interface-ids', eniId).NetworkInterfaces?.[0] : undefined;
   const result = assertReviewedIsolation({ isolated, preview, subnet, routeTables,
-    securityGroup, prefixList, s3EndpointDetails });
+    securityGroup, prefixList, s3EndpointDetails, launcher, launcherFunction,
+    task, taskEni, requireTaskProof: Boolean(taskArn) });
   process.stdout.write(`Reviewed network preflight passed for ${result.subnetId} ${result.securityGroupId}\n`);
 }

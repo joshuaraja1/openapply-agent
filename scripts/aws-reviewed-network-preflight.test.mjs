@@ -12,6 +12,19 @@ const fixture = () => ({
     S3PrefixListId: 'pl-a0123456' }, [['EnableReviewedIsolation', 'true']]),
   preview: { egress: stack({ PrivateSubnetId: 'subnet-a0123456' }),
     browser: stack({ EgressOnlySecurityGroupId: 'sg-a0123456' }) },
+  launcher: stack({ LauncherFunctionArn: 'arn:aws:lambda:us-east-1:123456789012:function:launcher' },
+    [['ReviewedPrivateSubnetIds', 'subnet-b0123456'],
+      ['ReviewedEcsSecurityGroupId', 'sg-b0123456'],
+      ['PrivateSubnetIds', 'subnet-a0123456'],
+      ['EcsSecurityGroupId', 'sg-a0123456'],
+      ['EnableReviewedGreenhouseRuns', 'false'],
+      ['EcsReviewedGreenhouseTaskDefinitionArn', 'arn:aws:ecs:us-east-1:123456789012:task-definition/reviewed:1']]),
+  launcherFunction: {
+    FunctionArn: 'arn:aws:lambda:us-east-1:123456789012:function:launcher',
+    Environment: { Variables: { REVIEWED_PRIVATE_SUBNET_IDS: 'subnet-b0123456',
+      REVIEWED_ECS_SECURITY_GROUP_ID: 'sg-b0123456', PRIVATE_SUBNET_IDS: 'subnet-a0123456',
+      ECS_SECURITY_GROUP_ID: 'sg-a0123456', FARGATE_REAL_SUBMISSION_ENABLED: 'false' } },
+  },
   subnet: { SubnetId: 'subnet-b0123456', VpcId: 'vpc-a0123456', MapPublicIpOnLaunch: false },
   routeTables: [{ RouteTableId: 'rtb-a0123456', VpcId: 'vpc-a0123456',
     Associations: [{ SubnetId: 'subnet-b0123456', AssociationState: { State: 'associated' } }],
@@ -51,4 +64,31 @@ test('rejects a NAT route, broad egress and reused preview resources', () => {
   upload.s3EndpointDetails.PolicyDocument = JSON.stringify({ Statement: [{
     Effect: 'Allow', Principal: '*', Action: 's3:PutObject', Resource: '*' }] });
   assert.throws(() => assertReviewedIsolation(upload), /S3 endpoint policy/);
+});
+
+test('rejects deployed launcher drift and requires an ENI proof for activated mode', () => {
+  const wrongStack = fixture();
+  wrongStack.launcher.Parameters.find(item => item.ParameterKey === 'ReviewedPrivateSubnetIds')
+    .ParameterValue = 'subnet-d0123456';
+  assert.throws(() => assertReviewedIsolation(wrongStack), /Deployed launcher/);
+  const wrongLambda = fixture();
+  wrongLambda.launcherFunction.Environment.Variables.REVIEWED_ECS_SECURITY_GROUP_ID = 'sg-d0123456';
+  assert.throws(() => assertReviewedIsolation(wrongLambda), /Deployed launcher/);
+  const activated = fixture();
+  activated.launcher.Parameters.find(item => item.ParameterKey === 'EnableReviewedGreenhouseRuns')
+    .ParameterValue = 'true';
+  activated.launcherFunction.Environment.Variables.FARGATE_REAL_SUBMISSION_ENABLED = 'true';
+  assert.throws(() => assertReviewedIsolation(activated), /requires a running task ENI proof/);
+  activated.task = { lastStatus: 'RUNNING',
+    taskDefinitionArn: 'arn:aws:ecs:us-east-1:123456789012:task-definition/reviewed:1',
+    attachments: [{ type: 'ElasticNetworkInterface', details: [
+      { name: 'subnetId', value: 'subnet-b0123456' },
+      { name: 'networkInterfaceId', value: 'eni-a0123456' }] }] };
+  activated.taskEni = { NetworkInterfaceId: 'eni-a0123456', SubnetId: 'subnet-b0123456',
+    VpcId: 'vpc-a0123456', Groups: [{ GroupId: 'sg-b0123456' }] };
+  assert.equal(assertReviewedIsolation(activated).subnetId, 'subnet-b0123456');
+  activated.taskEni.Groups[0].GroupId = 'sg-d0123456';
+  assert.throws(() => assertReviewedIsolation(activated), /Launched reviewed task ENI/);
+  assert.throws(() => assertReviewedIsolation({ ...fixture(), requireTaskProof: true }),
+    /requires a running task ENI proof/);
 });

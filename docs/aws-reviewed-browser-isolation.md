@@ -48,16 +48,21 @@ After a disposable isolation stack is deployed, run the read-only preflight
 against the actual AWS resources before configuring the launcher:
 
 ```sh
-node scripts/aws-reviewed-network-preflight.mjs us-east-1 ISOLATION_STACK PREVIEW_EGRESS_STACK PREVIEW_BROWSER_STACK
+node scripts/aws-reviewed-network-preflight.mjs us-east-1 ISOLATION_STACK PREVIEW_EGRESS_STACK PREVIEW_BROWSER_STACK LAUNCHER_STACK
 ```
 
-It compares the isolation outputs to the preview subnet/group, inspects the
-subnet's explicit route table and task security group, and rejects any extra
-route or egress rule. A passing preflight must be repeated after any network
-change. It is an operator gate only: the launcher does not inspect EC2 state
-at task launch, so route or rule drift after preflight is still a blocker for
-real submission. Keep `EnableReviewedGreenhouseRuns=false` until that launch
-time attestation or equivalent immutable network control exists.
+It compares the isolation outputs to both the preview and the **deployed
+launcher stack and Lambda environment**, then inspects the subnet's explicit
+route table, task security group, and S3 endpoint policy. It rejects any extra
+route or egress rule. If the launcher switch is activated, the command requires
+a sixth `RUNNING_REVIEWED_TASK_ARN` argument and verifies that task's actual
+ENI subnet, VPC, security group, public IP, and task revision. With no running
+reviewed task it reports failure, never a release pass. A passing preflight
+must be repeated after any network change. It is an operator gate only: the
+launcher does not inspect EC2 state at task launch, so route or rule drift
+after preflight is still a blocker for real submission. Keep
+`EnableReviewedGreenhouseRuns=false` until that launch-time attestation or
+equivalent immutable network control exists.
 
 Release proof obligations:
 
