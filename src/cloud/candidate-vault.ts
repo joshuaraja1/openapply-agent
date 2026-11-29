@@ -251,6 +251,12 @@ export class CandidateVault {
     await this.objects.purgeVersions(artifactObjectKey(candidateId, artifactId), true);
   }
 
+  /** Trusted manifest issuer rollback only. Browser tasks must not receive a
+   * delete grant for reviewed inputs. */
+  async deleteApprovedForm(candidateId: string, runId: string, artifactId: string): Promise<void> {
+    await this.objects.purgeVersions(approvedFormObjectKey(candidateId, runId, artifactId), true);
+  }
+
   /** Caller must first stop candidate workers and revoke writes. */
   async deleteCandidate(candidateId: string): Promise<void> {
     await this.objects.purgeVersions(candidatePrefix(candidateId), false);

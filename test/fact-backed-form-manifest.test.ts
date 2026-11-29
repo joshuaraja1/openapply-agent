@@ -1,0 +1,110 @@
+import { createHash } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
+import { officialJobKey } from "../src/cloud/durable-journal.js";
+import { issueFactBackedFormManifest, type FactBackedManifestPorts } from "../src/cloud/fact-backed-form-manifest.js";
+
+const candidateId = "00000000-0000-4000-8000-000000000001";
+const runId = "00000000-0000-4000-8000-000000000002";
+const profileArtifactId = "00000000-0000-4000-8000-000000000003";
+const leaseToken = "00000000-0000-4000-8000-000000000004";
+const promptId = "00000000-0000-4000-8000-000000000005";
+const job = { provider: "greenhouse" as const, employerId: "example", requisitionId: "12345" };
+const jobKey = officialJobKey(job);
+const embedUrl = "https://job-boards.greenhouse.io/embed/job_app?for=example&token=12345";
+const postUrl = "https://boards.greenhouse.io/example/jobs/12345/apply";
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const run = { candidateId, runId, subjectId: "user-1", profileArtifactId,
+  leaseToken, consentVersion: 1, leadId: "00000000-0000-4000-8000-000000000006",
+  job, postUrl };
+const profile = Buffer.from(JSON.stringify({ version: 1,
+  provenance: "candidate-entered-and-reviewed", candidateId,
+  applicationProfile: { version: 1, identity: { fullName: "Ada Lovelace",
+    location: "London", email: "ada@example.com", phone: "5551234567" },
+    authorization: { countries: ["US"], sponsorshipRequiredNowOrFuture: false },
+    skills: { general: [] }, education: [], experience: [], projects: [],
+    quarantinedClaims: [] } }));
+function question(name: string, label: string, required = true) {
+  return { name, id: name, kind: "text" as const, inputType: "text",
+    multiple: false, accept: null, group: null, label, question: label,
+    required, choices: [] };
+}
+function snapshot(questions = [question("first_name", "First name"),
+  question("last_name", "Last name"), question("email", "Email")], hiddenNames: string[] = []) {
+  const formFingerprint = digest({ version: 1, jobKey, embedUrl, postUrl, hiddenNames, questions });
+  return { jobKey, embedUrl, postUrl, hiddenNames, formFingerprint,
+    questions: questions.map(item => ({ ...item,
+      fingerprint: digest({ version: 1, formFingerprint, question: item }) })) };
+}
+function fixture(form = snapshot()) {
+  const put = vi.fn(async (_candidateId: string, _runId: string,
+    _artifactId: string, _bytes: Uint8Array) => {});
+  const commit = vi.fn(async (_record: unknown) => {});
+  const remove = vi.fn(async (_candidateId: string, _runId: string,
+    _artifactId: string) => {});
+  const ports: FactBackedManifestPorts = {
+    loadCurrentRun: vi.fn(async () => run),
+    readApprovedProfile: vi.fn(async () => Buffer.from(profile)),
+    loadVerifiedSnapshot: vi.fn(async () => form),
+    loadExactAnswer: vi.fn(async () => null),
+    putEncryptedManifest: put, commitManifestVersion: commit,
+    deleteEncryptedManifest: remove,
+  };
+  return { ports, put, commit, remove };
+}
+
+describe("fact-backed form manifest issuer", () => {
+  it("issues only exact identity facts and binds the profile revision and form", async () => {
+    const { ports, put, commit } = fixture();
+    const record = await issueFactBackedFormManifest(candidateId, runId, ports);
+    expect(record.profileSha256).toBe(createHash("sha256").update(profile).digest("hex"));
+    expect(record.profileArtifactId).toBe(profileArtifactId);
+    expect(record.formFingerprint).toBe(snapshot().formFingerprint);
+    expect(record.postUrl).toBe(postUrl);
+    expect(record.leaseToken).toBe(leaseToken);
+    expect(commit).toHaveBeenCalledWith(record);
+    const bytes = put.mock.calls[0]?.[3] as Uint8Array;
+    // Issuer zeroes its plaintext buffer after the trusted store takes it.
+    expect([...bytes].every(value => value === 0)).toBe(true);
+  });
+
+  it("requires exact approval for an unknown required answer", async () => {
+    const form = snapshot([question("email", "Email"),
+      question("question_1", "Are you authorized to work?")]);
+    const { ports, put } = fixture(form);
+    await expect(issueFactBackedFormManifest(candidateId, runId, ports))
+      .rejects.toThrow("needs exact job seeker approval");
+    expect(put).not.toHaveBeenCalled();
+    ports.loadExactAnswer = vi.fn(async () => ({ promptId,
+      candidateId, runId, jobKey, leaseToken, consentVersion: 1,
+      state: "active" as const, useScope: "this-run-only" as const, formFingerprint: form.formFingerprint,
+      questionFingerprint: form.questions[1]!.fingerprint,
+      answer: "Yes", answerSha256: createHash("sha256").update("Yes").digest("hex") }));
+    const record = await issueFactBackedFormManifest(candidateId, runId, ports);
+    expect(record.approvedQuestions).toEqual([{ promptId,
+      questionFingerprint: form.questions[1]!.fingerprint,
+      answerSha256: createHash("sha256").update("Yes").digest("hex") }]);
+  });
+
+  it("rejects a cross-job approval, hidden fields, changed fingerprint, and stale commit", async () => {
+    const form = snapshot([question("question_1", "Are you authorized to work?")]);
+    const bad = fixture(form);
+    bad.ports.loadExactAnswer = vi.fn(async () => ({ promptId,
+      candidateId, runId, jobKey: "JOB#" + "0".repeat(64), leaseToken,
+      consentVersion: 1, state: "active" as const, useScope: "this-run-only" as const,
+      formFingerprint: form.formFingerprint,
+      questionFingerprint: form.questions[0]!.fingerprint,
+      answer: "Yes", answerSha256: createHash("sha256").update("Yes").digest("hex") }));
+    await expect(issueFactBackedFormManifest(candidateId, runId, bad.ports)).rejects.toThrow();
+    const hidden = fixture(snapshot([question("email", "Email")], ["authenticity_token"]));
+    await expect(issueFactBackedFormManifest(candidateId, runId, hidden.ports))
+      .rejects.toThrow("Complete attested employer form unavailable");
+    const changedForm = snapshot([question("email", "Email")]);
+    changedForm.questions[0]!.fingerprint = "0".repeat(64);
+    await expect(issueFactBackedFormManifest(candidateId, runId, fixture(changedForm).ports))
+      .rejects.toThrow("Employer question fingerprint changed");
+    const raced = fixture();
+    raced.commit.mockRejectedValue(new Error("lost lease"));
+    await expect(issueFactBackedFormManifest(candidateId, runId, raced.ports)).rejects.toThrow("lost lease");
+    expect(raced.remove).toHaveBeenCalledOnce();
+  });
+});
