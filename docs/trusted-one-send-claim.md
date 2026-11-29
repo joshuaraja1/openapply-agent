@@ -5,7 +5,11 @@ trusted employer POST contract. It makes one DynamoDB transaction that checks
 the job seeker's deletion marker, exact run/job, the started reviewed task,
 current run consent, lease
 owner and expiry, approved permit, reviewed form action, official lead, and
-reserved submit intent. It then creates `EMPLOYER_SEND#<runId>` only if that
+reserved submit intent. It also condition-checks the exact canonical hosted
+entitlement row selected by the trusted binding reader in the separate
+entitlement table. The row's full record must still match, and the selected
+record must be eligible at claim time. A concurrent revocation or replacement
+of that row cancels the claim. It then creates `EMPLOYER_SEND#<runId>` only if that
 record does not already exist. The claim has no TTL and is never released.
 A timeout after the claim therefore requires reconciliation and cannot grant
 a second automated employer POST.
@@ -17,11 +21,17 @@ The permit and form action must still be current, with lifetimes no longer than
 The adapter is not wired to an AWS
 sender, browser route, or deployment.
 
-Billing access is currently read from multiple entitlement rows in a separate
-table. The binding reader can check paid access immediately before this
-transaction, but the transaction cannot atomically fence a concurrent billing
-revocation without a materialized access version or equivalent conditional
-row. That remains a production gate, along with enforced browser egress,
+On November 29, 2026, a disposable two-table DynamoDB drill in staging used
+synthetic rows only. Revocation of the selected entitlement before claim
+returned false with no send row. Restoring that exact row allowed one claim;
+a repeat claim returned false and left one send row. The drill made no employer
+request, and both temporary tables were deleted afterward.
+
+The claim checks the exact selected row, not an aggregate account-access
+projection. A newly inserted or malformed *different* entitlement row after
+preflight is not fenced by this row condition; reconciler invariants and a
+subject-level projection should be reviewed before production wiring. This
+remains unwired, along with enforced browser egress,
 trusted form-data comparison, a provider response parser, and controlled AWS
 crash tests. The current path must remain disabled.
 

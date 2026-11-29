@@ -2,6 +2,8 @@ import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient } from "@
 import { z } from "zod";
 import { officialJobKey } from "./durable-journal.js";
 import { officialLeadReviewFingerprint } from "./real-submission-permit.js";
+import { hostedEntitlementSchema, hostedEntitlementStorageKey,
+  requireHostedAccess } from "../hosted/entitlement.js";
 import type { TrustedPostBinding } from "./trusted-employer-post.js";
 
 const uuid = z.uuid();
@@ -11,7 +13,8 @@ const taskArn = z.string().regex(
 const reviewerArn = z.string().regex(
   /^arn:aws[a-z-]*:(?:iam|sts)::\d{12}:(?:user|assumed-role)\/[A-Za-z0-9+=,.@_\/-]{1,180}$/);
 const bindingSchema = z.object({
-  candidateId: uuid, runId: uuid, leaseToken: uuid, receiptArtifactId: uuid,
+  candidateId: uuid, runId: uuid, subjectId: z.string().min(1).max(128),
+  leaseToken: uuid, receiptArtifactId: uuid,
   leadId: uuid, reviewedLeadFingerprint: digest,
   leadVerifiedAtEpoch: z.number().int().nonnegative(),
   consentVersion: z.number().int().positive(), taskDefinitionArn: taskArn,
@@ -21,6 +24,8 @@ const bindingSchema = z.object({
   formActionReviewedAtEpoch: z.number().int().nonnegative(),
   postUrl: z.url(), job: z.object({ provider: z.string().min(1),
     employerId: z.string().min(1), requisitionId: z.string().min(1) }),
+  entitlement: z.object({ pk: z.string(), sk: z.string(),
+    record: hostedEntitlementSchema }),
 });
 
 function conditionalFailure(error: unknown): boolean {
@@ -39,8 +44,11 @@ function conditionalFailure(error: unknown): boolean {
  * This adapter is deliberately unwired until the browser has enforced egress. */
 export class DynamoTrustedOneSendClaim {
   constructor(private readonly db: Pick<DynamoDBDocumentClient, "send">,
-    private readonly table: string, private readonly clock: () => number = Date.now) {
-    if (!table.trim()) throw new Error("Run ledger table is required");
+    private readonly table: string, private readonly entitlementTable: string,
+    private readonly clock: () => number = Date.now) {
+    if (!table.trim() || !entitlementTable.trim() || table === entitlementTable) {
+      throw new Error("Separate run ledger and entitlement tables are required");
+    }
   }
 
   async claimOneSend(input: TrustedPostBinding): Promise<boolean> {
@@ -65,6 +73,15 @@ export class DynamoTrustedOneSendClaim {
     }
     const now = Math.floor(this.clock() / 1000);
     if (!Number.isSafeInteger(now) || now < 0) throw new Error("Current time is unavailable");
+    const exactEntitlement = binding.entitlement;
+    if (exactEntitlement.pk !== `SUBJECT#${binding.subjectId}`
+      || exactEntitlement.record.subjectId !== binding.subjectId
+      || exactEntitlement.sk !== hostedEntitlementStorageKey(exactEntitlement.record)) return false;
+    try {
+      const access = requireHostedAccess(binding.subjectId,
+        [exactEntitlement.record], new Date(now * 1000));
+      if (exactEntitlement.sk !== `ENTITLEMENT#${access.kind}#${access.sourceId}`) return false;
+    } catch { return false; }
     if (binding.permitApprovedAtEpoch > now
       || binding.permitApprovedAtEpoch > Number.MAX_SAFE_INTEGER - 900
       || binding.formActionReviewedAtEpoch > now
@@ -92,9 +109,10 @@ export class DynamoTrustedOneSendClaim {
         { ConditionCheck: { TableName: this.table, Key: { pk, sk: "DELETED" },
           ConditionExpression: "attribute_not_exists(pk)" } },
         { ConditionCheck: { TableName: this.table, Key: { pk, sk: `RUN#${runId}` },
-          ConditionExpression: "candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND consentVersion=:version",
+          ConditionExpression: "candidateId=:candidate AND runId=:run AND subjectId=:subject AND jobKey=:job AND leadId=:lead AND consentVersion=:version",
           ExpressionAttributeValues: { ":candidate": candidateId, ":run": runId,
-            ":job": jobKey, ":lead": leadId, ":version": binding.consentVersion } } },
+            ":subject": binding.subjectId, ":job": jobKey, ":lead": leadId,
+            ":version": binding.consentVersion } } },
         { ConditionCheck: { TableName: this.table, Key: { pk, sk: `TASK#${runId}` },
           ConditionExpression: "candidateId=:candidate AND runId=:run AND #state=:started AND realSubmission=:real AND taskDefinitionArn=:task",
           ExpressionAttributeNames: { "#state": "state" },
@@ -147,6 +165,11 @@ export class DynamoTrustedOneSendClaim {
           ExpressionAttributeValues: { ":intent": "submit_intent", ":run": runId,
             ":owner": leaseToken, ":version": binding.consentVersion,
             ":artifact": receiptArtifactId } } },
+        { ConditionCheck: { TableName: this.entitlementTable,
+          Key: { pk: exactEntitlement.pk, sk: exactEntitlement.sk },
+          ConditionExpression: "attribute_exists(pk) AND #record = :approvedRecord",
+          ExpressionAttributeNames: { "#record": "record" },
+          ExpressionAttributeValues: { ":approvedRecord": exactEntitlement.record } } },
         { Put: { TableName: this.table,
           Item: { pk, sk: `EMPLOYER_SEND#${runId}`, candidateId, runId,
             state: "claimed", jobKey, leadId, postUrl: binding.postUrl,

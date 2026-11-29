@@ -77,7 +77,8 @@ function fixture() {
 describe("trusted employer POST binding", () => {
   it("returns only the current exact run, form action, and reserved receipt", async () => {
     const f = fixture();
-    await expect(f.load()).resolves.toMatchObject({ candidateId, runId, leaseToken,
+    await expect(f.load()).resolves.toMatchObject({ candidateId, runId,
+      subjectId: "user-1", leaseToken,
       job, leadId, leadVerifiedAtEpoch: nowEpoch - 60,
       reviewedLeadFingerprint, consentVersion: 1,
       permitReviewedPostingUrl: canonicalUrl, permitApprovedAtEpoch: nowEpoch - 60,

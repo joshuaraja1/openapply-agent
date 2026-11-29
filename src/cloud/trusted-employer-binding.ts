@@ -157,7 +157,8 @@ export class DynamoTrustedEmployerBinding {
     if (!entitlement) return null;
     // A deletion or row change after these reads is fenced by claimOneSend's
     // transaction. Do not turn this snapshot into a sender without that fence.
-    return { candidateId, runId, leaseToken, job: identity.job,
+    return { candidateId, runId, subjectId: identity.subjectId,
+      leaseToken, job: identity.job,
       leadId: identity.leadId, leadVerifiedAtEpoch: lead.data.verifiedAtEpoch,
       reviewedLeadFingerprint: permit.data.reviewedLeadFingerprint,
       consentVersion: identity.consentVersion, taskDefinitionArn: this.reviewedTaskArn,

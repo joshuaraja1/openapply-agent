@@ -11,6 +11,7 @@ const uuid = z.uuid();
 export interface TrustedPostBinding {
   candidateId: string;
   runId: string;
+  subjectId: string;
   leaseToken: string;
   job: OfficialJobIdentity;
   leadId: string;

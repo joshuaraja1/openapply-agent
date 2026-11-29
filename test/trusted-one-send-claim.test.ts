@@ -14,6 +14,9 @@ const taskDefinitionArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/op
 const reviewer = "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh";
 const postUrl = "https://boards.greenhouse.io/acme/jobs/123456/apply";
 const now = 1_800_000_000;
+const entitlement = { kind: "free-grant" as const, subjectId: "user-1",
+  grantId: "fixture", approvedBy: "staging", startsAt: "2020-01-01T00:00:00Z",
+  endsAt: "2099-01-01T00:00:00Z", revokedAt: null };
 const lead = { status: "open", leadId, job, jobKey: officialJobKey(job),
   canonicalUrl: "https://boards.greenhouse.io/acme/jobs/123456",
   sourceKey: `SOURCE#${"a".repeat(64)}`, verifiedAtEpoch: now * 1000 - 60_000,
@@ -21,12 +24,15 @@ const lead = { status: "open", leadId, job, jobKey: officialJobKey(job),
     sourceUrl: "https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true",
     title: "Engineer", company: "Acme", location: "Remote",
     descriptionText: "Build services", sourcePublishedAt: null } };
-const binding = { candidateId, runId, leaseToken, receiptArtifactId, leadId,
+const binding = { candidateId, runId, subjectId: "user-1", leaseToken,
+  receiptArtifactId, leadId,
   job, postUrl, reviewedLeadFingerprint: officialLeadReviewFingerprint(lead),
   leadVerifiedAtEpoch: lead.verifiedAtEpoch, consentVersion: 1, taskDefinitionArn,
   permitApprovedBy: reviewer, formActionApprovedBy: reviewer,
   permitReviewedPostingUrl: lead.canonicalUrl, permitApprovedAtEpoch: now - 60,
-  formActionReviewedAtEpoch: now - 30 };
+  formActionReviewedAtEpoch: now - 30,
+  entitlement: { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#free-grant#fixture",
+    record: entitlement } };
 
 function canceled() {
   const error = new Error("Claim exists") as Error & {
@@ -38,20 +44,28 @@ function canceled() {
 
 function fixture(currentLead: unknown = lead, taskChanged = false) {
   let claimed = false;
+  let storedEntitlement: unknown = entitlement;
   const commands: unknown[] = [];
   const send = vi.fn(async (command: unknown) => {
     commands.push(command);
     if (command instanceof GetCommand) return { Item: currentLead };
     if (!(command instanceof TransactWriteCommand)) throw new Error("Unexpected command");
+    const entitlementCheck = command.input.TransactItems?.find(item =>
+      item.ConditionCheck?.TableName === "entitlement-table")?.ConditionCheck;
+    if (JSON.stringify(entitlementCheck?.ExpressionAttributeValues?.[":approvedRecord"])
+      !== JSON.stringify(storedEntitlement)) throw canceled();
     if (taskChanged) throw canceled();
     if (claimed) throw canceled();
     claimed = true;
     return {};
   });
   const claim = new DynamoTrustedOneSendClaim(
-    { send } as unknown as Pick<DynamoDBDocumentClient, "send">, "run-ledger",
+    { send } as unknown as Pick<DynamoDBDocumentClient, "send">,
+    "run-ledger", "entitlement-table",
     () => now * 1000);
-  return { claim, commands, send, claimed: () => claimed };
+  return { claim, commands, send, claimed: () => claimed,
+    revokeEntitlement: () => { storedEntitlement = { ...entitlement,
+      revokedAt: "2026-11-29T00:00:00Z" }; } };
 }
 
 describe("trusted durable employer send claim", () => {
@@ -89,6 +103,7 @@ describe("trusted durable employer send claim", () => {
       { pk: `CANDIDATE#${candidateId}`, sk: `REVIEWED_FORM_ACTION#${runId}` },
       { pk: `LEAD#${leadId}`, sk: "VERIFIED" },
       { pk: `CANDIDATE#${candidateId}`, sk: officialJobKey(job) },
+      { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#free-grant#fixture" },
     ]);
     const expressions = checks.map(item => item.ConditionCheck?.ConditionExpression ?? "").join(" ");
     for (const field of ["consentVersion", "ownerToken", "receiptArtifactId",
@@ -106,6 +121,13 @@ describe("trusted durable employer send claim", () => {
       ":reviewedAt": now - 30, ":maxExpiry": now + 870 });
     expect(checks[8]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
       ":artifact": receiptArtifactId, ":owner": leaseToken, ":run": runId });
+    expect(checks[9]?.ConditionCheck?.TableName).toBe("entitlement-table");
+    expect(checks[9]?.ConditionCheck?.ConditionExpression)
+      .toBe("attribute_exists(pk) AND #record = :approvedRecord");
+    expect(checks[9]?.ConditionCheck?.ExpressionAttributeNames)
+      .toEqual({ "#record": "record" });
+    expect(checks[9]?.ConditionCheck?.ExpressionAttributeValues)
+      .toMatchObject({ ":approvedRecord": entitlement });
   });
 
   it("rejects a changed or embedded lead before any claim", async () => {
@@ -160,6 +182,24 @@ describe("trusted durable employer send claim", () => {
     f.send.mockImplementationOnce(async () => ({ Item: lead }));
     f.send.mockImplementationOnce(async () => { throw canceled(); });
     expect(await f.claim.claimOneSend(binding)).toBe(false);
+  });
+
+  it("rejects a billing revocation committed after preflight but before claim", async () => {
+    const f = fixture();
+    f.revokeEntitlement();
+    expect(await f.claim.claimOneSend(binding)).toBe(false);
+    expect(f.claimed()).toBe(false);
+    expect(f.commands.some(command => command instanceof TransactWriteCommand)).toBe(true);
+  });
+
+  it("rejects a borrowed or expired entitlement before a claim transaction", async () => {
+    const f = fixture();
+    expect(await f.claim.claimOneSend({ ...binding,
+      entitlement: { ...binding.entitlement, pk: "SUBJECT#someone-else" } })).toBe(false);
+    expect(await f.claim.claimOneSend({ ...binding,
+      entitlement: { ...binding.entitlement, record: { ...entitlement,
+        endsAt: "2020-01-02T00:00:00Z" } } })).toBe(false);
+    expect(f.commands.some(command => command instanceof TransactWriteCommand)).toBe(false);
   });
 
   it("rejects a task changed after preflight but before the atomic claim", async () => {
