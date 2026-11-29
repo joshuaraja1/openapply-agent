@@ -46,6 +46,10 @@ describe("hosted candidate deletion", () => {
     await expect(deleteCandidateAccount(subjectId, test.deps, t0))
       .rejects.toThrow("Candidate site cleanup is required");
     expect(test.marker()).toBeUndefined();
+    test.deps.siteSessions = { stopCandidateSignInTasks: async () => "stopped",
+      purgeMetadata: async () => true };
+    await expect(deleteCandidateAccount(subjectId, test.deps, t0))
+      .rejects.toThrow("Candidate site cleanup is required");
   });
 
   it("waits out a site save and stops sign-in tasks before vault and site row purge", async () => {
@@ -54,6 +58,7 @@ describe("hosted candidate deletion", () => {
     const stop = vi.fn(async () => { order.push("stop"); return "stopped" as const; });
     const rows = vi.fn(async () => { order.push("rows"); return true; });
     test.deps.siteSessions = { stopCandidateSignInTasks: stop, purgeMetadata: rows };
+    test.deps.stopCandidateSiteLoginTasks = vi.fn(async () => "stopped" as const);
     test.deps.requireSiteSessions = true;
     test.purge.mockImplementation(async () => { order.push("vault"); });
     expect(await deleteCandidateAccount(subjectId, test.deps, t0))
@@ -73,12 +78,25 @@ describe("hosted candidate deletion", () => {
     const test = fixture();
     test.deps.siteSessions = { stopCandidateSignInTasks: async () => "stopped",
       purgeMetadata: vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true) };
+    test.deps.stopCandidateSiteLoginTasks = async () => "stopped";
     await deleteCandidateAccount(subjectId, test.deps, t0);
     const later = new Date(t0.getTime() + SITE_DELETE_HOLD_SECONDS * 1000);
     expect(await deleteCandidateAccount(subjectId, test.deps, later)).toEqual({ state: "pending" });
     expect(test.marker()?.state).toBe("pending");
     expect(await deleteCandidateAccount(subjectId, test.deps, later)).toEqual({ state: "complete" });
     expect(test.purge).toHaveBeenCalledTimes(2);
+  });
+
+  it("blocks deletion on an ambiguous unbound sign-in launcher slot", async () => {
+    const test = fixture();
+    test.deps.siteSessions = { stopCandidateSignInTasks: async () => "stopped",
+      purgeMetadata: vi.fn(async () => true) };
+    test.deps.stopCandidateSiteLoginTasks = async () => "pending";
+    const later = new Date(t0.getTime() + SITE_DELETE_HOLD_SECONDS * 1000);
+    expect(await deleteCandidateAccount(subjectId, test.deps, t0)).toEqual({ state: "pending" });
+    expect(await deleteCandidateAccount(subjectId, test.deps, later)).toEqual({ state: "pending" });
+    expect(test.purge).not.toHaveBeenCalled();
+    expect(test.marker()?.state).toBe("pending");
   });
   it("waits for both browser and owner task stop barriers before purging", async () => {
     const test = fixture();
