@@ -2,10 +2,16 @@ import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
 import { greenhouseFormFingerprint } from "../src/browser/greenhouse-question-snapshot.js";
-import { createAwsTrustedOwnerMaterialService } from "../src/cloud/aws-trusted-owner-material-service.js";
+import { createAwsTrustedOwnerMaterialService,
+  type AwsTrustedOwnerMaterialConfig } from "../src/cloud/aws-trusted-owner-material-service.js";
 import { officialJobKey } from "../src/cloud/durable-journal.js";
 import { canonicalProviderCapture, type ProviderCapturePayload }
   from "../src/cloud/provider-material-attestation.js";
+
+const captureOwner = vi.hoisted(() => vi.fn());
+vi.mock("../src/browser/trusted-greenhouse-owner-capture.js", () => ({
+  captureTrustedGreenhouseOwner: captureOwner,
+}));
 
 const candidateId = "00000000-0000-4000-8000-000000000001";
 const runId = "00000000-0000-4000-8000-000000000002";
@@ -71,7 +77,7 @@ function fixture() {
   const renderPdf = vi.fn(async () => { events.push("render"); return {
     candidateId, runId, jobKey, leadId, profileArtifactId,
     filename: "resume.pdf", sha256: pdfSha256, bytes: Buffer.from(pdf) }; });
-  const config = { region: "us-east-1", ledgerTable: "openapply-staging-run-ledger",
+  const config: AwsTrustedOwnerMaterialConfig = { region: "us-east-1", ledgerTable: "openapply-staging-run-ledger",
     entitlementTable: "openapply-staging-entitlements", artifactBucket: "private-test",
     kmsKeyArn: "arn:aws:kms:us-east-1:123456789012:key/test", privateRoot: "/tmp/owner",
     tectonicBinary: "/tmp/tectonic", tectonicCache: "/tmp/cache", attestedBy: "owner-1",
@@ -79,7 +85,7 @@ function fixture() {
   const service = () => createAwsTrustedOwnerMaterialService(config, {
     db: db as never, vault: vault as never, ledger: ledger as never,
     capture, renderPdf });
-  return { service, events, db, ledger, vault, capture, renderPdf, lead, config };
+  return { service, events, db, ledger, vault, capture, renderPdf, lead, config, signed };
 }
 
 describe("private trusted owner material composition", () => {
@@ -121,5 +127,46 @@ describe("private trusted owner material composition", () => {
     f.config.ledgerTable = "other-table";
     const result = await service.issue(candidateId, runId);
     expect(result.jobKey).toBe(jobKey);
+  });
+
+  it("keeps default owner capture disabled without a trusted private endpoint", () => {
+    const f = fixture();
+    expect(() => createAwsTrustedOwnerMaterialService(f.config, {
+      db: f.db as never, vault: f.vault as never, ledger: f.ledger as never,
+      renderPdf: f.renderPdf,
+    })).toThrow("Private Greenhouse owner read binding is unavailable");
+    expect(captureOwner).not.toHaveBeenCalled();
+  });
+
+  it("passes only the current run and exact lead into the private owner read", async () => {
+    const f = fixture();
+    const privateRead = { privateBaseUrl:
+      "https://abcdefghij-vpce-a1b2c3.execute-api.us-east-1.amazonaws.com/staging",
+      region: "us-east-1", endpointId: "vpce-a1b2c3" };
+    f.config.privateRead = privateRead;
+    captureOwner.mockResolvedValueOnce(f.signed);
+    const service = createAwsTrustedOwnerMaterialService(f.config, {
+      db: f.db as never, vault: f.vault as never, ledger: f.ledger as never,
+      renderPdf: f.renderPdf,
+    });
+    privateRead.privateBaseUrl = "https://evil.example/staging";
+    await service.issue(candidateId, runId);
+    expect(captureOwner).toHaveBeenCalledWith(expect.objectContaining({
+      run, postingUrl, privateRead: {
+        config: { privateBaseUrl:
+          "https://abcdefghij-vpce-a1b2c3.execute-api.us-east-1.amazonaws.com/staging",
+          region: "us-east-1", endpointId: "vpce-a1b2c3" },
+        scope: { candidateId, runId, leaseToken },
+      },
+    }));
+    expect(f.events).toEqual(["run", "lead", "lead", "render",
+      "reserve", "inputs", "pdf", "commit"]);
+  });
+
+  it("rejects a non-private or mismatched endpoint before issuing", () => {
+    const f = fixture();
+    f.config.privateRead = { privateBaseUrl: "https://evil.example/staging",
+      region: "us-east-1", endpointId: "vpce-a1b2c3" };
+    expect(() => f.service()).toThrow("Private Greenhouse read endpoint is unavailable");
   });
 });
