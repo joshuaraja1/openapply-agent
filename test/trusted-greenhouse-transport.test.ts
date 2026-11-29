@@ -1,10 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
-import { isPublicIPv4, pinnedHttpsOptions, sendGreenhousePostOnce, type TrustedTransport }
+import { boundedResponseContentType, isPublicIPv4, pinnedHttpsOptions,
+  sendGreenhousePostOnce, type TrustedTransport }
   from "../src/cloud/trusted-greenhouse-transport.js";
 
 const url = "https://boards.greenhouse.io/acme/jobs/123456/apply";
 const body = () => new TextEncoder().encode("first_name=Taylor");
 const address = "8.8.8.8";
+
+describe("trusted response media type", () => {
+  it("keeps one bounded Content-Type and rejects ambiguous or injected values", () => {
+    expect(boundedResponseContentType("text/html; charset=utf-8"))
+      .toBe("text/html; charset=utf-8");
+    expect(boundedResponseContentType(["text/html", "application/json"])).toBeUndefined();
+    expect(boundedResponseContentType("text/html\r\nX-Other: yes")).toBeUndefined();
+    expect(boundedResponseContentType("x".repeat(161))).toBeUndefined();
+  });
+});
 
 function fixture(postPinned: TrustedTransport["postPinned"] = vi.fn(async destination => ({
   status: 200, url: destination.href, body: Buffer.from("Application received"),

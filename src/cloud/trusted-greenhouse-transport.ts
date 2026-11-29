@@ -7,6 +7,12 @@ const MAX_RESPONSE_BYTES = 32 * 1024;
 const SEND_TIMEOUT_MS = 15_000;
 const DNS_TIMEOUT_MS = 3_000;
 
+/** A duplicate or oversized media type cannot authorize a receipt. */
+export function boundedResponseContentType(value: string | string[] | undefined): string | undefined {
+  return typeof value === "string" && value.length <= 160 && !/[\r\n\0]/.test(value)
+    ? value : undefined;
+}
+
 export interface TrustedTransport {
   resolve4(hostname: string): Promise<string[]>;
   /** Must send to the pinned IP while preserving the URL hostname for TLS and Host. */
@@ -106,8 +112,10 @@ async function postPinned(destination: URL, address: string, body: Buffer,
           return;
         }
         const captured = Buffer.concat(chunks, total);
+        const contentType = boundedResponseContentType(response.headers["content-type"]);
         finish(undefined, { status: response.statusCode ?? 0,
-          url: destination.href, body: captured });
+          url: destination.href, body: captured,
+          ...(contentType ? { contentType } : {}) });
       });
     });
     outbound.once("error", error => finish(error));
