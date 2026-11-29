@@ -14,6 +14,7 @@ const job = { provider: "greenhouse", employerId: "acme", requisitionId: "123" }
 const binding: TrustedPostBinding = { candidateId, runId, subjectId: "user-1", leaseToken, leadId, job,
   leadVerifiedAtEpoch: 1, reviewedLeadFingerprint: "a".repeat(64), consentVersion: 7,
   taskDefinitionArn: "arn:aws:ecs:us-east-1:123456789012:task-definition/reviewed:1",
+  taskArn: "arn:aws:ecs:us-east-1:123456789012:task/browser-cluster/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   permitApprovedBy: "reviewer", permitReviewedPostingUrl: "https://boards.greenhouse.io/acme/jobs/123",
   permitApprovedAtEpoch: 1, formActionApprovedBy: "reviewer",
   formActionReviewedAtEpoch: 1, postUrl,

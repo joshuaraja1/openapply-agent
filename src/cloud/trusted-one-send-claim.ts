@@ -11,6 +11,10 @@ const uuid = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const taskArn = z.string().regex(
   /^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task-definition\/[A-Za-z0-9_-]+:\d+$/);
+const taskInstanceArn = z.string().regex(
+  /^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task\/[A-Za-z0-9_-]+\/[A-Za-z0-9-]+$/);
+/** Leave room for the transaction round trip and a bounded one-shot POST. */
+const MIN_PROVIDER_REMAINING_SECONDS = 30;
 const reviewerArn = z.string().regex(
   /^arn:aws[a-z-]*:(?:iam|sts)::\d{12}:(?:user|assumed-role)\/[A-Za-z0-9+=,.@_\/-]{1,180}$/);
 const bindingSchema = z.object({
@@ -20,6 +24,7 @@ const bindingSchema = z.object({
   leadId: uuid, reviewedLeadFingerprint: digest,
   leadVerifiedAtEpoch: z.number().int().nonnegative(),
   consentVersion: z.number().int().positive(), taskDefinitionArn: taskArn,
+  taskArn: taskInstanceArn,
   permitApprovedBy: reviewerArn, formActionApprovedBy: reviewerArn,
   permitReviewedPostingUrl: z.url(),
   permitApprovedAtEpoch: z.number().int().nonnegative(),
@@ -177,7 +182,8 @@ export class DynamoTrustedOneSendClaim {
     // Sample immediately before Dynamo evaluates every fence in one transaction.
     const claimNow = Math.floor(this.clock() / 1000);
     if (!Number.isSafeInteger(claimNow) || claimNow < now
-      || (material && material.expiresAtEpoch <= claimNow)) return false;
+      || claimNow > Number.MAX_SAFE_INTEGER - MIN_PROVIDER_REMAINING_SECONDS
+      || (material && material.expiresAtEpoch <= claimNow + MIN_PROVIDER_REMAINING_SECONDS)) return false;
     now = claimNow;
 
     try {
@@ -190,10 +196,11 @@ export class DynamoTrustedOneSendClaim {
             ":subject": binding.subjectId, ":job": jobKey, ":lead": leadId,
             ":version": binding.consentVersion } } },
         { ConditionCheck: { TableName: this.table, Key: { pk, sk: `TASK#${runId}` },
-          ConditionExpression: "candidateId=:candidate AND runId=:run AND #state=:started AND realSubmission=:real AND taskDefinitionArn=:task",
+          ConditionExpression: "candidateId=:candidate AND runId=:run AND #state=:started AND realSubmission=:real AND taskDefinitionArn=:task AND taskArn=:taskInstance",
           ExpressionAttributeNames: { "#state": "state" },
           ExpressionAttributeValues: { ":candidate": candidateId, ":run": runId,
-            ":started": "started", ":real": true, ":task": binding.taskDefinitionArn } } },
+            ":started": "started", ":real": true, ":task": binding.taskDefinitionArn,
+            ":taskInstance": binding.taskArn } } },
         { ConditionCheck: { TableName: this.table, Key: { pk, sk: `DISPATCH#${runId}` },
           ConditionExpression: "candidateId=:candidate AND runId=:run AND #state=:launched",
           ExpressionAttributeNames: { "#state": "state" },
@@ -273,7 +280,7 @@ export class DynamoTrustedOneSendClaim {
             ":formFingerprint": form.formFingerprint } } : {}) } },
         ...(material && provider ? [{ ConditionCheck: { TableName: this.table,
           Key: { pk, sk: provider.sk },
-          ConditionExpression: "#state=:attested AND candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND leaseToken=:owner AND consentVersion=:consent AND postUrl=:url AND formFingerprint=:formFingerprint AND materialsSha256=:digest AND captureArtifactId=:capture AND capturedAtEpoch=:captured AND capturedAtEpoch<=:now AND expiresAtEpoch=:expiry AND expiresAtEpoch>:now"
+          ConditionExpression: "#state=:attested AND candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND leaseToken=:owner AND consentVersion=:consent AND postUrl=:url AND formFingerprint=:formFingerprint AND materialsSha256=:digest AND captureArtifactId=:capture AND capturedAtEpoch=:captured AND capturedAtEpoch<=:now AND expiresAtEpoch=:expiry AND expiresAtEpoch>:minProviderExpiry"
             + (provider.fileArtifactId ? " AND fileArtifactId=:file" : " AND attribute_not_exists(fileArtifactId)"),
           ExpressionAttributeNames: { "#state": "state" },
           ExpressionAttributeValues: { ":attested": "attested", ":candidate": candidateId,
@@ -283,6 +290,7 @@ export class DynamoTrustedOneSendClaim {
             ":digest": material.sha256, ":capture": provider.captureArtifactId,
             ":captured": material.capturedAtEpoch, ":expiry": material.expiresAtEpoch,
             ":now": claimNow,
+            ":minProviderExpiry": claimNow + MIN_PROVIDER_REMAINING_SECONDS,
             ...(provider.fileArtifactId ? { ":file": provider.fileArtifactId } : {}) } } }] : []),
         { ConditionCheck: { TableName: this.entitlementTable,
           Key: { pk: exactEntitlement.pk, sk: exactEntitlement.sk },

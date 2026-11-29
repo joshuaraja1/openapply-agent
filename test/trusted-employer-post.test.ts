@@ -15,6 +15,7 @@ const binding = { candidateId, runId, subjectId: "user-1", leaseToken, job, lead
   leadVerifiedAtEpoch: 1_800_000_000,
   reviewedLeadFingerprint: "a".repeat(64), consentVersion: 1,
   taskDefinitionArn: "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-staging-greenhouse:7",
+  taskArn: "arn:aws:ecs:us-east-1:123456789012:task/browser-cluster/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   permitApprovedBy: "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh",
   permitReviewedPostingUrl: "https://boards.greenhouse.io/acme/jobs/123456",
   permitApprovedAtEpoch: 1_799_999_940,

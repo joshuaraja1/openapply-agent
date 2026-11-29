@@ -13,6 +13,7 @@ const formArtifactId = "00000000-0000-4000-8000-000000000007";
 const formSha256 = "b".repeat(64);
 const nowEpoch = 1_800_000_000;
 const taskArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-staging-greenhouse:7";
+const taskInstanceArn = "arn:aws:ecs:us-east-1:123456789012:task/browser-cluster/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const reviewer = "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh";
 const job = { provider: "greenhouse" as const, employerId: "acme", requisitionId: "123456" };
 const jobKey = officialJobKey(job);
@@ -39,7 +40,7 @@ function fixture() {
   put({ pk, sk: `RUN#${runId}`, candidateId, runId, subjectId: "user-1",
     consentVersion: 1, leadId, jobKey, job });
   put({ pk, sk: `TASK#${runId}`, candidateId, runId, state: "started",
-    realSubmission: true, taskDefinitionArn: taskArn });
+    realSubmission: true, taskDefinitionArn: taskArn, taskArn: taskInstanceArn });
   put({ pk, sk: `CONSENT#${runId}`, runId, version: 1, state: "granted" });
   put({ pk, sk: "LEASE", ownerToken: leaseToken, runId, expiresAt: nowEpoch + 120 });
   put({ pk, sk: `REAL_SUBMISSION_PERMIT#${runId}`, candidateId, runId, state: "approved",
@@ -83,7 +84,8 @@ function fixture() {
   const reader = new DynamoTrustedEmployerBinding(
     { send } as unknown as DynamoDBDocumentClient, "openapply-staging-run-ledger",
     "openapply-staging-entitlements", taskArn, [reviewer], () => nowEpoch * 1000);
-  const load = () => reader.loadAuthorizedBinding(candidateId, runId, leaseToken);
+  const load = (callerTaskArn = taskInstanceArn) => reader.loadAuthorizedBinding(
+    candidateId, runId, leaseToken, callerTaskArn);
   const patch = (rowPk: string, sk: string, values: Record<string, unknown>) => {
     const current = rows.get(`${rowPk}|${sk}`);
     if (!current) throw new Error("Fixture row missing");
@@ -103,7 +105,7 @@ describe("trusted employer POST binding", () => {
       job, leadId, leadVerifiedAtEpoch: nowEpoch - 60,
       reviewedLeadFingerprint, consentVersion: 1,
       permitReviewedPostingUrl: canonicalUrl, permitApprovedAtEpoch: nowEpoch - 60,
-      taskDefinitionArn: taskArn, postUrl, receiptArtifactId,
+      taskDefinitionArn: taskArn, taskArn: taskInstanceArn, postUrl, receiptArtifactId,
       approvedFormArtifactId: formArtifactId, approvedFormSha256: formSha256,
       entitlement: { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#semester#cs_fixture",
         record: entitlement }, entitlementRevision: revision });
@@ -116,12 +118,20 @@ describe("trusted employer POST binding", () => {
     await expect(f.load()).resolves.toBeNull();
   });
 
+  it("rejects another authenticated ECS task even with the same run token", async () => {
+    const f = fixture();
+    await expect(f.load(taskInstanceArn.replace("aaaaaaaa", "bbbbbbbb")))
+      .resolves.toBeNull();
+  });
+
   it.each([
     { name: "deleted job seeker", key: "DELETED", change: { deletedAt: "now" } },
     { name: "revoked consent", key: `CONSENT#${runId}`, change: { state: "revoked" } },
     { name: "expired lease", key: "LEASE", change: { expiresAt: nowEpoch } },
     { name: "wrong lease", key: "LEASE", change: { ownerToken: receiptArtifactId } },
     { name: "unreviewed task", key: `TASK#${runId}`, change: { realSubmission: false } },
+    { name: "different task instance", key: `TASK#${runId}`,
+      change: { taskArn: taskInstanceArn.replace("aaaaaaaa", "bbbbbbbb") } },
     { name: "expired permit", key: `REAL_SUBMISSION_PERMIT#${runId}`,
       change: { expiresAtEpoch: nowEpoch } },
     { name: "changed permit job", key: `REAL_SUBMISSION_PERMIT#${runId}`,
