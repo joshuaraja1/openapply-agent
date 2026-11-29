@@ -14,6 +14,8 @@ Parameters:
     Type: AWS::EC2::Subnet::Id
   GatewayTaskSubnetId:
     Type: AWS::EC2::Subnet::Id
+  ReviewedTaskSubnetId:
+    Type: AWS::EC2::Subnet::Id
   ReviewedTaskSecurityGroupId:
     Type: AWS::EC2::SecurityGroup::Id
   ExistingEndpointSecurityGroupId:
@@ -345,7 +347,13 @@ Outputs:
     Value: !Ref SyntheticDrillClientTaskDefinition
   DrillClientSubnetId:
     Condition: Enabled
-    Value: !Ref GatewayTaskSubnetId
+    Value: !Ref ReviewedTaskSubnetId
   DrillClientSecurityGroupId:
     Condition: Enabled
     Value: !Ref ReviewedTaskSecurityGroupId
+  GatewayListenerSecurityGroupId:
+    Condition: Enabled
+    Value: !GetAtt GatewayListenerSecurityGroup.GroupId
+  SecretEndpointSecurityGroupId:
+    Condition: Enabled
+    Value: !GetAtt SecretEndpointSecurityGroup.GroupId
