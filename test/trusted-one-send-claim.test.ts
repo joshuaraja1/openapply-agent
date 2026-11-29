@@ -14,6 +14,7 @@ const formSha = "b".repeat(64);
 const formFingerprint = "c".repeat(64);
 const job = { provider: "greenhouse", employerId: "acme", requisitionId: "123456" };
 const taskDefinitionArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-staging-greenhouse:7";
+const taskInstanceArn = "arn:aws:ecs:us-east-1:123456789012:task/browser-cluster/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const reviewer = "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh";
 const postUrl = "https://boards.greenhouse.io/acme/jobs/123456/apply";
 const now = 1_800_000_000;
@@ -33,6 +34,7 @@ const binding = { candidateId, runId, subjectId: "user-1", leaseToken,
   approvedFormSha256: formSha, leadId,
   job, postUrl, reviewedLeadFingerprint: officialLeadReviewFingerprint(lead),
   leadVerifiedAtEpoch: lead.verifiedAtEpoch, consentVersion: 1, taskDefinitionArn,
+  taskArn: taskInstanceArn,
   permitApprovedBy: reviewer, formActionApprovedBy: reviewer,
   permitReviewedPostingUrl: lead.canonicalUrl, permitApprovedAtEpoch: now - 60,
   formActionReviewedAtEpoch: now - 30,
@@ -84,6 +86,9 @@ function fixture(currentLead: unknown = lead, taskChanged = false, dispatchChang
     beforeTransaction?.();
     if (transactionError) throw transactionError;
     const checks = command.input.TransactItems?.map(item => item.ConditionCheck).filter(Boolean) ?? [];
+    const taskCheck = checks.find(check => check?.Key?.sk === `TASK#${runId}`);
+    if (taskCheck?.ExpressionAttributeValues?.[":taskInstance"] !== taskInstanceArn
+      || !taskCheck.ConditionExpression?.includes("taskArn=:taskInstance")) throw canceled();
     const manifestCheck = checks.find(check => check?.Key?.sk === `APPROVED_FORM_MANIFEST#${runId}`);
     if (!currentManifest || manifestCheck?.ExpressionAttributeValues?.[":formArtifact"]
       !== currentManifest.artifactId || manifestCheck?.ExpressionAttributeValues?.[":formSha"]
@@ -98,7 +103,8 @@ function fixture(currentLead: unknown = lead, taskChanged = false, dispatchChang
         !== "attribute_not_exists(pk)") throw canceled();
     if (currentProvider && !checks.some(check => check?.Key?.sk === currentProvider?.sk
       && check?.ExpressionAttributeValues?.[":expiry"] === currentProvider?.expiresAtEpoch
-      && Number(check?.ExpressionAttributeValues?.[":now"]) < Number(currentProvider?.expiresAtEpoch)
+      && Number(check?.ExpressionAttributeValues?.[":minProviderExpiry"])
+        < Number(currentProvider?.expiresAtEpoch)
       && currentProvider?.state === "attested")) throw canceled();
     const entitlementCheck = command.input.TransactItems?.find(item =>
       item.ConditionCheck?.TableName === "entitlement-table")?.ConditionCheck;
@@ -295,7 +301,7 @@ describe("trusted durable employer send claim", () => {
       ?.ExpressionAttributeValues?.[":attestation"])
       .toBe("00000000-0000-4000-8000-000000000010");
     expect(checks.find(check => String(check?.Key?.sk).startsWith(`PROVIDER_INPUTS#${runId}#`))
-      ?.ConditionExpression).toContain("expiresAtEpoch>:now");
+      ?.ConditionExpression).toContain("expiresAtEpoch>:minProviderExpiry");
   });
 
   it("refuses expired materials and a changed current pointer", async () => {
@@ -331,6 +337,16 @@ describe("trusted durable employer send claim", () => {
     f.advanceClockOnProviderRead(now + 1);
     expect(await f.claim.claimOneSend(binding)).toBe(false);
     expect(f.claimed()).toBe(false);
+  });
+
+  it("requires more than thirty seconds of provider validity at claim time", async () => {
+    const boundary = fixture();
+    boundary.addMaterials(now + 30);
+    expect(await boundary.claim.claimOneSend(binding)).toBe(false);
+    expect(boundary.claimed()).toBe(false);
+    const valid = fixture();
+    valid.addMaterials(now + 31);
+    expect(await valid.claim.claimOneSend(binding)).toBe(true);
   });
 
   it("rejects a billing revocation committed after preflight but before claim", async () => {

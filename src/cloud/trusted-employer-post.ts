@@ -22,6 +22,8 @@ export interface TrustedPostBinding {
   reviewedLeadFingerprint: string;
   consentVersion: number;
   taskDefinitionArn: string;
+  /** Exact ECS task instance authenticated by the private API. */
+  taskArn: string;
   permitApprovedBy: string;
   permitReviewedPostingUrl: string;
   permitApprovedAtEpoch: number;

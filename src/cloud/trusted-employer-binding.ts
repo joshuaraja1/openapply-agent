@@ -14,13 +14,16 @@ const job = z.object({ provider: z.literal("greenhouse"), employerId: z.string()
 const key = z.string().regex(/^JOB#[a-f0-9]{64}$/);
 const arn = z.string().regex(
   /^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task-definition\/[A-Za-z0-9_-]+:\d+$/);
+const taskInstanceArn = z.string().regex(
+  /^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task\/[A-Za-z0-9_-]+\/[A-Za-z0-9-]+$/);
 const reviewer = z.string().regex(
   /^arn:aws[a-z-]*:(?:iam|sts)::\d{12}:(?:user|assumed-role)\/[A-Za-z0-9+=,.@_\/-]{1,180}$/);
 const runRow = z.object({ pk: z.string(), sk: z.string(), candidateId: uuid, runId: uuid,
   subjectId: z.string().min(1).max(128), consentVersion: z.number().int().positive(),
   leadId: uuid, jobKey: key, job });
 const taskRow = z.object({ pk: z.string(), sk: z.string(), candidateId: uuid, runId: uuid,
-  state: z.literal("started"), realSubmission: z.literal(true), taskDefinitionArn: arn });
+  state: z.literal("started"), realSubmission: z.literal(true), taskDefinitionArn: arn,
+  taskArn: taskInstanceArn });
 const consentRow = z.object({ pk: z.string(), sk: z.string(), runId: uuid,
   version: z.number().int().positive(), state: z.literal("granted") });
 const leaseRow = z.object({ pk: z.string(), sk: z.literal("LEASE"),
@@ -79,10 +82,11 @@ export class DynamoTrustedEmployerBinding {
   }
 
   async loadAuthorizedBinding(candidateIdInput: string, runIdInput: string,
-    leaseTokenInput: string): Promise<TrustedPostBinding | null> {
+    leaseTokenInput: string, callerTaskArnInput: string): Promise<TrustedPostBinding | null> {
     const candidateId = uuid.parse(candidateIdInput);
     const runId = uuid.parse(runIdInput);
     const leaseToken = uuid.parse(leaseTokenInput);
+    const callerTaskArn = taskInstanceArn.parse(callerTaskArnInput);
     const pk = `CANDIDATE#${candidateId}`;
     const read = async (rowPk: string, sk: string) => (await this.db.send(new GetCommand({
       TableName: this.ledgerTable, Key: { pk: rowPk, sk }, ConsistentRead: true,
@@ -118,6 +122,7 @@ export class DynamoTrustedEmployerBinding {
     if (task.data.pk !== pk || task.data.sk !== `TASK#${runId}`
       || task.data.candidateId !== candidateId || task.data.runId !== runId
       || task.data.taskDefinitionArn !== this.reviewedTaskArn
+      || task.data.taskArn !== callerTaskArn
       || consent.data.pk !== pk || consent.data.sk !== `CONSENT#${runId}`
       || consent.data.runId !== runId || consent.data.version !== identity.consentVersion
       || lease.data.pk !== pk || lease.data.ownerToken !== leaseToken
@@ -182,6 +187,7 @@ export class DynamoTrustedEmployerBinding {
       leadId: identity.leadId, leadVerifiedAtEpoch: lead.data.verifiedAtEpoch,
       reviewedLeadFingerprint: permit.data.reviewedLeadFingerprint,
       consentVersion: identity.consentVersion, taskDefinitionArn: this.reviewedTaskArn,
+      taskArn: callerTaskArn,
       permitApprovedBy: permit.data.approvedBy,
       permitReviewedPostingUrl: permit.data.reviewedPostingUrl,
       permitApprovedAtEpoch: permit.data.approvedAtEpoch,
