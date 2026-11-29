@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: On-demand OpenApply browser smoke task only; no candidate data, application queue consumer, or ECS service.
+Description: On-demand OpenApply browser diagnostic tasks only; no applicant data, application queue consumer, or ECS service.
 
 Parameters:
   Environment:
@@ -128,6 +128,39 @@ Resources:
               awslogs-region: !Ref AWS::Region
               awslogs-stream-prefix: browser-smoke
 
+  BrowserFictionalAcceptanceTask:
+    Type: AWS::ECS::TaskDefinition
+    Condition: HasBrowserImage
+    Properties:
+      Family: !Sub 'openapply-${Environment}-browser-fictional-acceptance'
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform: { OperatingSystemFamily: LINUX, CpuArchitecture: X86_64 }
+      Cpu: '1024'
+      Memory: '4096'
+      ExecutionRoleArn: !GetAtt BrowserExecutionRole.Arn
+      # No TaskRoleArn: this diagnostic cannot access candidate state or AWS application APIs.
+      ContainerDefinitions:
+        - Name: fictional-acceptance
+          Image: !Ref BrowserImageUri
+          Essential: true
+          User: '10001:10001'
+          Command: [node, /app/dist/src/cloud/cloud-browser-task-cli.js]
+          Environment:
+            - { Name: OPENAPPLY_CLOUD_TASK_MODE, Value: fictional-acceptance }
+            - { Name: OPENAPPLY_CLOUD_ACCEPTANCE_ONLY, Value: '1' }
+            - { Name: OPENAPPLY_SUBMISSION_MODE, Value: disabled }
+          ReadonlyRootFilesystem: false
+          LinuxParameters:
+            Capabilities:
+              Drop: [ALL]
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref BrowserLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: fictional-acceptance
+
 Outputs:
   RepositoryUri:
     Value: !GetAtt BrowserRepository.RepositoryUri
@@ -136,5 +169,8 @@ Outputs:
   SmokeTaskDefinitionArn:
     Condition: HasBrowserImage
     Value: !Ref BrowserSmokeTask
+  FictionalAcceptanceTaskDefinitionArn:
+    Condition: HasBrowserImage
+    Value: !Ref BrowserFictionalAcceptanceTask
   EgressOnlySecurityGroupId:
     Value: !Ref BrowserSecurityGroup
