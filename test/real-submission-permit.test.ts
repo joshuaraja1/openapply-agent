@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { GetCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { officialJobKey } from "../src/cloud/durable-journal.js";
 import { DynamoRealSubmissionPermit } from "../src/cloud/real-submission-permit.js";
 
@@ -8,9 +8,10 @@ const runId = "9d24cb92-32e1-4e84-9420-ef436f42abf8";
 const job = { provider: "greenhouse", employerId: "acme", requisitionId: "109" };
 const taskArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-staging-greenhouse:7";
 const now = 1_800_000_000;
+const reviewer = "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh";
 const row = { pk: `CANDIDATE#${candidateId}`, sk: `REAL_SUBMISSION_PERMIT#${runId}`,
   candidateId, runId, state: "approved", jobKey: officialJobKey(job), consentVersion: 1,
-  taskDefinitionArn: taskArn, approvedBy: "operator@example.com",
+  taskDefinitionArn: taskArn, approvedBy: reviewer,
   approvedAtEpoch: now - 60, expiresAtEpoch: now + 300 };
 
 function store(item: unknown = row, deleted = false) {
@@ -20,7 +21,7 @@ function store(item: unknown = row, deleted = false) {
       : item };
   }) } as unknown as Pick<DynamoDBDocumentClient, "send">;
   return new DynamoRealSubmissionPermit(db, "openapply-staging-run-ledger",
-    ["operator@example.com"]);
+    [reviewer]);
 }
 
 describe("one-run real submission permit", () => {
@@ -43,7 +44,33 @@ describe("one-run real submission permit", () => {
       .allows(candidateId, runId, job, 1, taskArn, now)).toBe(false);
     expect(await store({ ...row, extra: "unexpected" })
       .allows(candidateId, runId, job, 1, taskArn, now)).toBe(false);
-    expect(await store({ ...row, approvedBy: "unapproved@example.com" })
+    expect(await store({ ...row, approvedBy: "arn:aws:iam::123456789012:user/unapproved" })
       .allows(candidateId, runId, job, 1, taskArn, now)).toBe(false);
+  });
+
+  it("issues a single short-lived permit only through atomic consent, dispatch, and no-intent fences", async () => {
+    const send = vi.fn(async (_command: TransactWriteCommand) => ({}));
+    const permits = new DynamoRealSubmissionPermit(
+      { send } as unknown as Pick<DynamoDBDocumentClient, "send">,
+      "openapply-staging-run-ledger", [reviewer]);
+    await permits.issue({ candidateId, runId, job, consentVersion: 1,
+      reviewedTaskArn: taskArn, approvedBy: reviewer, nowEpoch: now,
+      lifetimeSeconds: 600 });
+    const command = send.mock.calls[0]?.[0] as TransactWriteCommand;
+    expect(command).toBeInstanceOf(TransactWriteCommand);
+    const items = command.input.TransactItems ?? [];
+    expect(items).toHaveLength(6);
+    expect(items[0]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: "DELETED" });
+    expect(items[1]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: `RUN#${runId}` });
+    expect(items[2]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: `CONSENT#${runId}` });
+    expect(items[3]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: `DISPATCH#${runId}` });
+    expect(items[4]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: officialJobKey(job) });
+    expect(items[5]?.Put?.Item).toMatchObject({ approvedBy: reviewer,
+      expiresAtEpoch: now + 600, taskDefinitionArn: taskArn });
+    expect(items[5]?.Put?.ConditionExpression).toBe("attribute_not_exists(pk)");
+    await expect(permits.issue({ candidateId, runId, job, consentVersion: 1,
+      reviewedTaskArn: taskArn, approvedBy: reviewer, nowEpoch: now,
+      lifetimeSeconds: 901 })).rejects.toThrow("unavailable");
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });
