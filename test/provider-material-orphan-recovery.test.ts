@@ -127,4 +127,44 @@ describe("provider material orphan recovery", () => {
       Limit: 20, ExpressionAttributeValues: { ":pk": "PROVIDER_DUE", ":now": now } });
     expect(f.commands.filter(command => command instanceof QueryCommand)).toHaveLength(1);
   });
+
+  it("quarantines a corrupt first due row and reaches a healthy later page", async () => {
+    const good = fixture();
+    const badSk = `PROVIDER_INPUTS_ATTEMPT#${runId}#00000000-0000-4000-8000-000000000099`;
+    const bad: Record<string, unknown> = { ...good.attempt, sk: badSk,
+      attestationId: "broken" };
+    let quarantined = false;
+    const queries: QueryCommand[] = [];
+    const updates: UpdateCommand[] = [];
+    const db = { send: vi.fn(async (command: unknown): Promise<unknown> => {
+      if (command instanceof QueryCommand) {
+        queries.push(command);
+        if (!quarantined && !command.input.ExclusiveStartKey) return {
+          Items: [{ pk, sk: badSk }], LastEvaluatedKey: { pk, sk: badSk } };
+        return { Items: [{ pk, sk }] };
+      }
+      if (command instanceof GetCommand) return {
+        Item: command.input.Key?.sk === badSk ? bad : good.rows.get(sk) };
+      if (command instanceof UpdateCommand) {
+        updates.push(command);
+        if (command.input.Key?.sk !== badSk) throw new Error("Unexpected update");
+        quarantined = true;
+        delete bad.approvalRecoveryPk;
+        delete bad.approvalRecoveryDue;
+        return {};
+      }
+      throw new Error("Unexpected command");
+    }) } as never;
+    const queue = new DynamoProviderOrphanQueue(db, "openapply-staging-run-ledger");
+    const first = await queue.due(now);
+    expect(first).toMatchObject({ rows: [good.attempt], quarantined: 1,
+      invalid: 0, hasMoreDue: false });
+    expect(queries).toHaveLength(2);
+    expect(queries[1]?.input.ExclusiveStartKey).toEqual({ pk, sk: badSk });
+    expect(updates[0]?.input.UpdateExpression).toContain("REMOVE approvalRecoveryPk");
+    expect(updates[0]?.input.ConditionExpression).toContain("approvalRecoveryDue=:due");
+    expect(good.objects.purgeVersions).not.toHaveBeenCalled();
+    const second = await queue.due(now);
+    expect(second).toMatchObject({ rows: [good.attempt], quarantined: 0 });
+  });
 });

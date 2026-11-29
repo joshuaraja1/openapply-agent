@@ -32,10 +32,14 @@ export async function handler(event: unknown) {
       Namespace: "OpenApply/Staging", Dimensions: [[]], Metrics: [
         { Name: "ProviderOrphanDue", Unit: "Count" },
         { Name: "ProviderOrphanFailed", Unit: "Count" },
+        { Name: "ProviderOrphanQuarantined", Unit: "Count" },
+        { Name: "ProviderOrphanInvalid", Unit: "Count" },
         { Name: "ProviderOrphanHasMoreDue", Unit: "Count" },
       ],
     }] },
     ProviderOrphanDue: result.due, ProviderOrphanFailed: result.failed,
+    ProviderOrphanQuarantined: result.quarantined,
+    ProviderOrphanInvalid: result.invalid,
     ProviderOrphanHasMoreDue: result.hasMoreDue ? 1 : 0,
   }));
   return result;

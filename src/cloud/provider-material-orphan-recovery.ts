@@ -17,6 +17,7 @@ const attemptSchema = z.object({ pk: z.string(), sk: z.string(),
   recoveryLeaseToken: uuid.optional() });
 type Attempt = z.infer<typeof attemptSchema>;
 const MAX_BATCH = 20;
+const MAX_PAGES = 3;
 const LEASE_SECONDS = 120;
 const LATE_SWEEP_SECONDS = [3600, 6 * 3600, 24 * 3600] as const;
 
@@ -33,33 +34,74 @@ export class DynamoProviderOrphanQueue {
     if (table !== "openapply-staging-run-ledger") throw new Error("Invalid provider recovery ledger");
   }
 
+  private async quarantine(key: { pk: string; sk: string },
+    item: { approvalRecoveryDue?: unknown; approvalRecoveryPk?: unknown },
+    nowEpoch: number): Promise<boolean> {
+    const due = item.approvalRecoveryDue;
+    if (item.approvalRecoveryPk !== PROVIDER_RECOVERY_PARTITION
+      || typeof due !== "number" || !Number.isSafeInteger(due)
+      || due <= 0 || due > nowEpoch) return false;
+    try {
+      await this.db.send(new UpdateCommand({ TableName: this.table,
+        Key: key,
+        UpdateExpression: "SET providerRecoveryQuarantinedAt=:now REMOVE approvalRecoveryPk, approvalRecoveryDue",
+        ConditionExpression: "approvalRecoveryPk=:pk AND approvalRecoveryDue=:due AND attribute_not_exists(providerRecoveryQuarantinedAt)",
+        ExpressionAttributeValues: { ":pk": PROVIDER_RECOVERY_PARTITION,
+          ":due": due, ":now": nowEpoch } }));
+      return true;
+    } catch (error) {
+      if ((error as { name?: string })?.name === "ConditionalCheckFailedException") return false;
+      throw error;
+    }
+  }
+
   async due(nowEpoch: number, limit = MAX_BATCH) {
     if (!Number.isSafeInteger(nowEpoch) || nowEpoch <= 0
       || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_BATCH) {
       throw new Error("Invalid provider recovery window");
     }
-    const page = await this.db.send(new QueryCommand({ TableName: this.table,
-      IndexName: "ApprovalRecoveryDueIndex",
-      KeyConditionExpression: "approvalRecoveryPk=:pk AND approvalRecoveryDue<=:now",
-      ExpressionAttributeValues: { ":pk": PROVIDER_RECOVERY_PARTITION,
-        ":now": nowEpoch }, Limit: limit }));
     const rows: Attempt[] = [];
-    for (const projected of page.Items ?? []) {
-      if (typeof projected.pk !== "string" || typeof projected.sk !== "string"
-        || !projected.sk.startsWith("PROVIDER_INPUTS_ATTEMPT#")) {
-        throw new Error("Provider due key is invalid");
+    let quarantined = 0;
+    let invalid = 0;
+    let cursor: Record<string, unknown> | undefined;
+    for (let pageNumber = 0; pageNumber < MAX_PAGES && rows.length < limit; pageNumber++) {
+      const page = await this.db.send(new QueryCommand({ TableName: this.table,
+        IndexName: "ApprovalRecoveryDueIndex", ExclusiveStartKey: cursor,
+        KeyConditionExpression: "approvalRecoveryPk=:pk AND approvalRecoveryDue<=:now",
+        ExpressionAttributeValues: { ":pk": PROVIDER_RECOVERY_PARTITION,
+          ":now": nowEpoch }, Limit: Math.min(MAX_BATCH, limit - rows.length) }));
+      for (const projected of page.Items ?? []) {
+        if (typeof projected.pk !== "string" || typeof projected.sk !== "string") {
+          invalid++; // DynamoDB primary keys are normally always projected.
+          continue;
+        }
+        const strong = await this.db.send(new GetCommand({ TableName: this.table,
+          Key: { pk: projected.pk, sk: projected.sk }, ConsistentRead: true }));
+        if (!strong.Item) continue; // Eventual GSI entry after candidate deletion.
+        const parsed = attemptSchema.safeParse(strong.Item);
+        if (!parsed.success || !exactAttempt(parsed.data)) {
+          // An invalid attempt must never reach S3 deletion. Remove only its due
+          // index entry so it cannot starve healthy rows on every scheduler tick.
+          // The row and its artifacts remain for explicit operator repair.
+          if (await this.quarantine({ pk: projected.pk, sk: projected.sk },
+            strong.Item, nowEpoch)) quarantined++;
+          else invalid++;
+          continue;
+        }
+        const row = parsed.data;
+        if (row.approvalRecoveryPk !== PROVIDER_RECOVERY_PARTITION
+          || !row.approvalRecoveryDue || row.approvalRecoveryDue > nowEpoch) continue;
+        if (!["pending", "reconciling"].includes(row.state)) {
+          if (await this.quarantine({ pk: row.pk, sk: row.sk }, row, nowEpoch)) quarantined++;
+          else invalid++;
+          continue;
+        }
+        rows.push(row);
       }
-      const strong = await this.db.send(new GetCommand({ TableName: this.table,
-        Key: { pk: projected.pk, sk: projected.sk }, ConsistentRead: true }));
-      if (!strong.Item) continue; // Eventual GSI entry after candidate deletion.
-      const row = attemptSchema.parse(strong.Item);
-      if (!exactAttempt(row)) throw new Error("Provider due identity mismatch");
-      if (row.approvalRecoveryPk !== PROVIDER_RECOVERY_PARTITION
-        || !row.approvalRecoveryDue || row.approvalRecoveryDue > nowEpoch
-        || !["pending", "reconciling"].includes(row.state)) continue;
-      rows.push(row);
+      cursor = page.LastEvaluatedKey;
+      if (!cursor) break;
     }
-    return { rows, hasMoreDue: !!page.LastEvaluatedKey };
+    return { rows, quarantined, invalid, hasMoreDue: !!cursor };
   }
 
   async claim(row: Attempt, nowEpoch: number): Promise<string | undefined> {
@@ -179,9 +221,9 @@ export class DynamoProviderOrphanReconciler {
 /** One bounded page per tick. Failed items retain their lease and retry. */
 export async function recoverProviderOrphans(queue: DynamoProviderOrphanQueue,
   reconciler: DynamoProviderOrphanReconciler, nowEpoch: number) {
-  const { rows, hasMoreDue } = await queue.due(nowEpoch);
+  const { rows, quarantined, invalid, hasMoreDue } = await queue.due(nowEpoch);
   const result = { due: rows.length, claimed: 0, preserved: 0, purged: 0,
-    pending: 0, skipped: 0, failed: 0, hasMoreDue };
+    pending: 0, skipped: 0, failed: 0, quarantined, invalid, hasMoreDue };
   for (const row of rows) {
     const token = await queue.claim(row, nowEpoch);
     if (!token) { result.skipped++; continue; }

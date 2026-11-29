@@ -12,8 +12,12 @@ creates the current pointer and exact attestation while atomically changing
 the attempt to `committed` and removing its due entry. A failed transaction or
 crash leaves the attempt discoverable without scanning job seekers or S3.
 
-The optional reconciler queries one bounded due page per tick, strongly reads
-each attempt, and conditionally changes it to `reconciling`. This fences a late
+The optional reconciler queries at most three due pages of 20 keys per tick,
+strongly reads each attempt, and conditionally changes it to `reconciling`.
+Malformed or incorrectly indexed rows are conditionally removed from the due
+index, marked for operator repair, and counted in aggregate quarantine metrics;
+their artifacts remain untouched. This keeps a corrupt first page from
+starving valid attempts behind it. The claim fences a late
 commit, which requires `pending`. It then strongly reads the exact attestation
 and current pointer. If both reference the attempt, it preserves the objects.
 If either reference is partial or inconsistent, it leaves the attempt pending
