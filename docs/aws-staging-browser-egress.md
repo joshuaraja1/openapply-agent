@@ -6,7 +6,8 @@ with those subnets cannot pull its ECR image or reach the external HTTPS sites
 used during validation. The optional
 `deploy/aws/staging-browser-egress.yaml` stack creates one private subnet and
 a NAT gateway for outbound traffic. Its default `EnableBrowserEgress=false`
-creates no resources. The stack is not deployed.
+creates no resources. A later staging drill deployed the stack with NAT for
+preview tasks; inspect current AWS state before relying on its presence.
 
 Before enabling it, confirm that `PrivateSubnetCidr` is unused in `VpcId`,
 that `PublicSubnetId` is in the same VPC and has a route to an internet gateway,
@@ -33,3 +34,7 @@ was deleted afterward; AWS reported its NAT gateway deleted and the private
 subnet absent. This verifies private image pull, logging, and Chromium startup.
 It does not verify an application task, the tenant broker, external employer
 sites, or production network capacity.
+
+This NAT network is for preview tasks only. Reviewed submission tasks must use
+the separate, disabled isolation network described in
+`docs/aws-reviewed-browser-isolation.md` once its trusted web gateway exists.

@@ -2,7 +2,8 @@ import { GetCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { officialJobKey } from "./durable-journal.js";
 import { officialLeadReviewFingerprint } from "./real-submission-permit.js";
-import { DynamoCandidatePlanStatus } from "../hosted/aws-plan-status.js";
+import { DynamoCandidatePlanStatus, type CanonicalEntitlementRow }
+  from "../hosted/aws-plan-status.js";
 import { requireHostedAccess } from "../hosted/entitlement.js";
 import type { TrustedPostBinding } from "./trusted-employer-post.js";
 
@@ -141,21 +142,32 @@ export class DynamoTrustedEmployerBinding {
       || intent.data.pk !== pk || intent.data.sk !== jobKey || intent.data.runId !== runId
       || intent.data.ownerToken !== leaseToken
       || intent.data.consentVersion !== identity.consentVersion) return null;
+    let entitlement: CanonicalEntitlementRow | undefined;
     try {
       if (officialLeadReviewFingerprint(leadRaw) !== permit.data.reviewedLeadFingerprint) return null;
-      requireHostedAccess(identity.subjectId,
-        await new DynamoCandidatePlanStatus(this.db, this.entitlementTable)
-          .loadEntitlements(identity.subjectId), new Date(nowMs));
+      const rows = await new DynamoCandidatePlanStatus(this.db, this.entitlementTable)
+        .loadCanonicalEntitlementRows(identity.subjectId);
+      const access = requireHostedAccess(identity.subjectId,
+        rows.map(row => row.record), new Date(nowMs));
+      const selected = rows.filter(row => row.sk ===
+        `ENTITLEMENT#${access.kind}#${access.sourceId}`);
+      if (selected.length !== 1) return null;
+      entitlement = selected[0];
     } catch { return null; }
+    if (!entitlement) return null;
     // A deletion or row change after these reads is fenced by claimOneSend's
     // transaction. Do not turn this snapshot into a sender without that fence.
-    return { candidateId, runId, leaseToken, job: identity.job,
+    return { candidateId, runId, subjectId: identity.subjectId,
+      leaseToken, job: identity.job,
       leadId: identity.leadId, leadVerifiedAtEpoch: lead.data.verifiedAtEpoch,
       reviewedLeadFingerprint: permit.data.reviewedLeadFingerprint,
       consentVersion: identity.consentVersion, taskDefinitionArn: this.reviewedTaskArn,
       permitApprovedBy: permit.data.approvedBy,
+      permitReviewedPostingUrl: permit.data.reviewedPostingUrl,
+      permitApprovedAtEpoch: permit.data.approvedAtEpoch,
       formActionApprovedBy: action.data.approvedBy,
       formActionReviewedAtEpoch: action.data.reviewedAtEpoch,
-      postUrl: action.data.postUrl, receiptArtifactId: intent.data.receiptArtifactId };
+      postUrl: action.data.postUrl, receiptArtifactId: intent.data.receiptArtifactId,
+      entitlement };
   }
 }

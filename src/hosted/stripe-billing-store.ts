@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { DeleteCommand, GetCommand, PutCommand, QueryCommand, TransactWriteCommand,
   UpdateCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
-import { hostedEntitlementSchema, type HostedEntitlement } from "./entitlement.js";
+import { hostedEntitlementSchema, hostedEntitlementStorageKey,
+  type HostedEntitlement } from "./entitlement.js";
 import type { BillingReconcileRequest, UnresolvedChargeRequest } from "./stripe-webhook.js";
 
 type Database = Pick<DynamoDBDocumentClient, "send">;
@@ -9,9 +10,7 @@ type Row = Record<string, unknown>;
 const subjectKey = (subjectId: string) => `SUBJECT#${subjectId}`;
 const customerKey = (customerId: string) => `CUSTOMER#${customerId}`;
 const eventKey = (eventId: string) => `BILLING_EVENT#${eventId}`;
-const entitlementKey = (record: HostedEntitlement) => `ENTITLEMENT#${record.kind}#${
-  record.kind === "subscription" ? record.subscriptionId
-    : record.kind === "semester" ? record.checkoutSessionId : record.grantId}`;
+const entitlementKey = hostedEntitlementStorageKey;
 const ENTITLEMENT_PREFIX = "ENTITLEMENT#";
 const MAX_REPLACEMENT = 40;
 
