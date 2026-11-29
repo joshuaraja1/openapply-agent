@@ -189,4 +189,56 @@ describe("local durable fixture workflow", () => {
     expect(workflow.claimNext("worker-b")?.id).toBe("b");
     workflow.close();
   });
+
+  it("pauses dispatch before a durable submit intent and resumes only on explicit command", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-durable-demo-")); roots.push(root);
+    const path = join(root, "workflow.sqlite");
+    const workflow = new LocalDemoWorkflow(path);
+    const applicant = { name: "Avery Example", email: "avery@example.invalid" };
+    workflow.enqueue("fictional-user", { id: "paused", jobId: "fixture-b", applicant,
+      resumePath: "/fixture/avery.pdf" });
+    const claim = workflow.claimNext("worker")!;
+    const driver: FixtureDriver = { async prepare() { return { kind: "ready", checkpoint: {} }; },
+      async submit() { throw new Error("Must not click"); }, async findReceipt() { return null; } };
+    const ready = await workflow.prepareClaimed(claim.id, "worker", claim.leaseEpoch, driver);
+    workflow.pauseUser("fictional-user");
+    await expect(workflow.submitReady(ready.id, "worker", ready.leaseEpoch, driver))
+      .rejects.toThrow(/paused/);
+    expect(workflow.get(ready.id)?.attemptId).toBeUndefined();
+    workflow.close();
+    const reopened = new LocalDemoWorkflow(path);
+    expect(reopened.claimNext("other-worker", Date.now() + 31_000)).toBeUndefined();
+    reopened.resumeUser("fictional-user");
+    expect(reopened.claimNext("other-worker", Date.now() + 31_000)?.id).toBe("paused");
+    reopened.close();
+  });
+
+  it("revokes queued work while preserving the outcome of an already-started Submit", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-durable-demo-")); roots.push(root);
+    const workflow = new LocalDemoWorkflow(join(root, "workflow.sqlite"));
+    const applicant = { name: "Avery Example", email: "avery@example.invalid" };
+    workflow.enqueue("fictional-user", { id: "active", jobId: "fixture-b", applicant,
+      resumePath: "/fixture/avery.pdf" });
+    workflow.enqueue("fictional-user", { id: "queued", jobId: "fixture-c", applicant,
+      resumePath: "/fixture/avery.pdf" });
+    const claim = workflow.claimNext("worker")!;
+    let finish!: (receipt: FixtureReceipt) => void;
+    const driver: FixtureDriver = { async prepare() { return { kind: "ready", checkpoint: {} }; },
+      submit: () => new Promise<FixtureReceipt>(resolve => { finish = resolve; }),
+      async findReceipt() { return null; } };
+    const ready = await workflow.prepareClaimed(claim.id, "worker", claim.leaseEpoch, driver);
+    const pending = workflow.submitReady(ready.id, "worker", ready.leaseEpoch, driver);
+    expect(workflow.get("active")?.stage).toBe("SUBMITTING");
+    workflow.revokeUser("fictional-user");
+    expect(workflow.get("queued")?.stage).toBe("CANCELLED");
+    expect(workflow.get("active")?.stage).toBe("SUBMITTING");
+    expect(workflow.claimNext("other-worker")).toBeUndefined();
+    finish({ receiptId: "receipt-active", jobId: "fixture-b",
+      confirmationUrl: "http://127.0.0.1:3333/apply/fixture-b/confirmation?applicationId=active" });
+    expect((await pending).stage).toBe("SUBMITTED");
+    expect(() => workflow.resumeUser("fictional-user")).toThrow(/revoked/);
+    expect(() => workflow.enqueue("fictional-user", { id: "new", jobId: "fixture-d", applicant,
+      resumePath: "/fixture/avery.pdf" })).toThrow(/revoked/);
+    workflow.close();
+  });
 });

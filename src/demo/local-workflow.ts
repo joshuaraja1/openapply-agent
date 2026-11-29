@@ -92,14 +92,56 @@ export class LocalDemoWorkflow {
       CREATE TABLE IF NOT EXISTS demo_events (
         event_id TEXT PRIMARY KEY, application_id TEXT NOT NULL REFERENCES demo_applications(id),
         kind TEXT NOT NULL, created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS demo_user_controls (
+        user_id TEXT PRIMARY KEY, dispatch_enabled INTEGER NOT NULL DEFAULT 1,
+        revoked INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL
       ) STRICT;`);
   }
 
   close(): void { this.db.close(); }
 
+  private control(userId: string): { dispatch_enabled: number; revoked: number } | undefined {
+    return this.db.prepare("SELECT dispatch_enabled,revoked FROM demo_user_controls WHERE user_id=?")
+      .get(userId) as { dispatch_enabled: number; revoked: number } | undefined;
+  }
+
+  /** Pausing persists across workers and only stops new work at a safe boundary. */
+  pauseUser(userId: string): void {
+    if (!userId) throw new Error("Missing user ID");
+    this.db.prepare(`INSERT INTO demo_user_controls(user_id,dispatch_enabled,revoked,updated_at)
+      VALUES (?,0,0,?) ON CONFLICT(user_id) DO UPDATE SET dispatch_enabled=0,updated_at=excluded.updated_at`)
+      .run(userId, new Date().toISOString());
+  }
+
+  resumeUser(userId: string): void {
+    if (!userId) throw new Error("Missing user ID");
+    const updated = this.db.prepare(`UPDATE demo_user_controls SET dispatch_enabled=1,updated_at=?
+      WHERE user_id=? AND revoked=0`).run(new Date().toISOString(), userId);
+    if (updated.changes !== 1) throw new Error("User is revoked or not paused");
+  }
+
+  /** Revoke unstarted work; an already committed submit intent remains for reconciliation. */
+  revokeUser(userId: string): void {
+    if (!userId) throw new Error("Missing user ID");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const now = new Date().toISOString();
+      this.db.prepare(`INSERT INTO demo_user_controls(user_id,dispatch_enabled,revoked,updated_at)
+        VALUES (?,0,1,?) ON CONFLICT(user_id) DO UPDATE SET
+        dispatch_enabled=0,revoked=1,updated_at=excluded.updated_at`).run(userId, now);
+      this.db.prepare(`UPDATE demo_applications SET stage='CANCELLED',lease_owner=NULL,lease_expires_at=NULL,
+        blocker='User revoked permission',version=version+1,updated_at=?
+        WHERE user_id=? AND stage IN ('QUEUED','PREPARING','WAITING_HUMAN','WAITING_EMAIL','READY_TO_SUBMIT')`)
+        .run(now, userId);
+      this.db.exec("COMMIT");
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
   enqueue(userId: string, application: FixtureApplication): DemoApplicationRecord {
     if (!userId || !application.id || !application.jobId || !application.applicant.name
       || !application.applicant.email || !application.resumePath) throw new Error("Incomplete fixture application");
+    if (this.control(userId)?.revoked) throw new Error("User revoked permission");
     this.db.prepare(`INSERT INTO demo_applications
       (id,user_id,job_id,account_key,applicant_json,resume_path,stage,checkpoint_json,updated_at)
       VALUES (?,?,?,?,?,?,'QUEUED',?,?)`).run(application.id, userId, application.jobId,
@@ -127,6 +169,8 @@ export class LocalDemoWorkflow {
       const row = this.db.prepare(`SELECT a.* FROM demo_applications a
         WHERE (a.stage='QUEUED' OR (a.stage IN ('PREPARING','READY_TO_SUBMIT')
           AND (a.lease_expires_at IS NULL OR a.lease_expires_at<=?)))
+        AND NOT EXISTS (SELECT 1 FROM demo_user_controls control WHERE control.user_id=a.user_id
+          AND (control.dispatch_enabled=0 OR control.revoked=1))
         AND NOT EXISTS (SELECT 1 FROM demo_applications running
           WHERE running.account_key=a.account_key AND running.id<>a.id
           AND ((running.stage IN ('PREPARING','READY_TO_SUBMIT','WAITING_EMAIL')
@@ -156,6 +200,13 @@ export class LocalDemoWorkflow {
     if (record.stage !== "PREPARING") throw new Error("Application is not preparing");
     const outcome = await driver.prepare(asDriverInput(record));
     this.assertLease(id, owner, epoch);
+    if (this.control(record.userId)?.dispatch_enabled === 0) {
+      this.db.prepare(`UPDATE demo_applications SET stage='QUEUED',checkpoint_json=?,
+        lease_owner=NULL,lease_expires_at=NULL,version=version+1,updated_at=?
+        WHERE id=? AND stage='PREPARING' AND lease_owner=? AND lease_epoch=?`)
+        .run(JSON.stringify(outcome.checkpoint), new Date().toISOString(), id, owner, epoch);
+      return this.get(id)!;
+    }
     const stage = outcome.kind === "waiting-human" ? "WAITING_HUMAN"
       : outcome.kind === "waiting-email" ? "WAITING_EMAIL" : "READY_TO_SUBMIT";
     const interventionId = outcome.kind === "waiting-human" ? randomUUID() : null;
@@ -176,6 +227,7 @@ export class LocalDemoWorkflow {
   async startEmail(id: string, verification: VerificationService, driver: FixtureDriver): Promise<void> {
     const record = this.get(id);
     if (!record || record.stage !== "WAITING_EMAIL") return;
+    if (this.control(record.userId)?.dispatch_enabled === 0) return;
     const requestedAt = record.checkpoint?.emailRequestedAt;
     const requestId = record.checkpoint?.emailRequestId;
     if (typeof requestedAt !== "string" || typeof requestId !== "string"
@@ -231,6 +283,9 @@ export class LocalDemoWorkflow {
       const record = this.get(id);
       if (!record || record.stage !== "WAITING_EMAIL"
         || (record.leaseExpiresAt ?? 0) > now) { this.db.exec("COMMIT"); return undefined; }
+      if (this.control(record.userId)?.dispatch_enabled === 0) {
+        this.db.exec("COMMIT"); return undefined;
+      }
       const conflict = this.db.prepare(`SELECT 1 FROM demo_applications WHERE id<>? AND account_key=?
         AND (stage='SUBMITTING' OR (stage IN ('PREPARING','READY_TO_SUBMIT','WAITING_EMAIL')
           AND lease_expires_at>?)) LIMIT 1`).get(id, record.accountKey!, now);
@@ -275,6 +330,8 @@ export class LocalDemoWorkflow {
       record = this.assertLease(id, owner, epoch);
       if (record.stage !== "READY_TO_SUBMIT" || record.attemptId)
         throw new Error("Application is not ready for its first submit attempt");
+      if (this.control(record.userId)?.dispatch_enabled === 0)
+        throw new Error("User dispatch paused or revoked");
       attemptId = randomUUID();
       this.db.prepare(`INSERT INTO demo_submission_attempts(id,application_id,stage,started_at)
         VALUES (?,?,'started',?)`).run(attemptId, id, new Date().toISOString());
