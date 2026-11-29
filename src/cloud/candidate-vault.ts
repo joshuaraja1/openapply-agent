@@ -68,13 +68,23 @@ export function approvedFormObjectKey(candidateId: string, runId: string, artifa
   return `${candidatePrefix(candidateId)}runs/${canonicalId(runId)}/approved-forms/${canonicalId(artifactId)}`;
 }
 
+/** Trusted owner only. Browser artifact grants must exclude both prefixes. */
+export function providerInputsObjectKey(candidateId: string, runId: string, artifactId: string): string {
+  return `${candidatePrefix(candidateId)}runs/${canonicalId(runId)}/provider-inputs/${canonicalId(artifactId)}`;
+}
+
+export function verifiedJobPdfObjectKey(candidateId: string, runId: string, artifactId: string): string {
+  return `${candidatePrefix(candidateId)}runs/${canonicalId(runId)}/verified-job-pdfs/${canonicalId(artifactId)}`;
+}
+
 function encryptionContext(candidateId: string, artifactId: string,
-  purpose?: "question-approval"): Record<string, string> {
+  purpose?: "question-approval" | "provider-inputs" | "verified-job-pdf"): Record<string, string> {
   return { application: "openapply", version: "1", candidateId, artifactId,
     ...(purpose ? { purpose } : {}) };
 }
 
-function aad(candidateId: string, artifactId: string, purpose?: "question-approval"): Buffer {
+function aad(candidateId: string, artifactId: string,
+  purpose?: "question-approval" | "provider-inputs" | "verified-job-pdf"): Buffer {
   return Buffer.from(`openapply:v1:${candidateId}:${artifactId}${purpose ? `:${purpose}` : ""}`, "utf8");
 }
 
@@ -128,9 +138,28 @@ export class CandidateVault {
       (id, formId) => approvedFormObjectKey(id, runId, formId));
   }
 
+  async putProviderInputs(candidateId: string, runId: string, artifactId: string,
+    plaintext: Uint8Array): Promise<void> {
+    if (plaintext.byteLength < 1 || plaintext.byteLength > 128 * 1024) {
+      throw new Error("Provider input attestation exceeds the staging size limit");
+    }
+    return this.putAtKey(candidateId, artifactId, plaintext,
+      (id, inputId) => providerInputsObjectKey(id, runId, inputId), "provider-inputs");
+  }
+
+  async putVerifiedJobPdf(candidateId: string, runId: string, artifactId: string,
+    pdf: Uint8Array): Promise<void> {
+    if (pdf.byteLength < 100 || pdf.byteLength > 2 * 1024 * 1024
+      || Buffer.from(pdf.subarray(0, 5)).toString("ascii") !== "%PDF-") {
+      throw new Error("Verified job PDF bytes unavailable");
+    }
+    return this.putAtKey(candidateId, artifactId, pdf,
+      (id, fileId) => verifiedJobPdfObjectKey(id, runId, fileId), "verified-job-pdf");
+  }
+
   private async putAtKey(candidateIdInput: string, artifactIdInput: string, plaintext: Uint8Array,
     objectKey: (candidateId: string, artifactId: string) => string,
-    purpose?: "question-approval"): Promise<void> {
+    purpose?: "question-approval" | "provider-inputs" | "verified-job-pdf"): Promise<void> {
     const candidateId = canonicalId(candidateIdInput);
     const artifactId = canonicalId(artifactIdInput);
     if (plaintext.byteLength > MAX_PLAINTEXT_BYTES) throw new Error("Artifact exceeds the staging size limit");
@@ -226,10 +255,36 @@ export class CandidateVault {
     return plaintext;
   }
 
+  /** Trusted reader only. The caller must zero the returned plaintext. */
+  async readProviderInputs(candidateId: string, runId: string, artifactId: string): Promise<Buffer> {
+    const bytes = await this.readAtKey(candidateId, artifactId,
+      (id, inputId) => providerInputsObjectKey(id, runId, inputId),
+      MAX_APPROVED_FORM_ENVELOPE_BYTES, "provider-inputs");
+    if (bytes.byteLength < 1 || bytes.byteLength > 128 * 1024) {
+      bytes.fill(0); throw new Error("Provider input attestation is oversized");
+    }
+    return bytes;
+  }
+
+  async readVerifiedJobPdf(candidateId: string, runId: string, artifactId: string,
+    expectedSha256: string): Promise<Buffer> {
+    if (!/^[a-f0-9]{64}$/.test(expectedSha256)) throw new Error("Verified job PDF digest unavailable");
+    const bytes = await this.readAtKey(candidateId, artifactId,
+      (id, fileId) => verifiedJobPdfObjectKey(id, runId, fileId),
+      3 * 1024 * 1024, "verified-job-pdf");
+    if (bytes.byteLength < 100 || bytes.byteLength > 2 * 1024 * 1024
+      || bytes.subarray(0, 5).toString("ascii") !== "%PDF-"
+      || !timingSafeEqual(createHash("sha256").update(bytes).digest(),
+        Buffer.from(expectedSha256, "hex"))) {
+      bytes.fill(0); throw new Error("Verified job PDF digest mismatch");
+    }
+    return bytes;
+  }
+
   private async readAtKey(candidateIdInput: string, artifactIdInput: string,
     objectKey: (candidateId: string, artifactId: string) => string,
     maxEnvelopeBytes = MAX_ENVELOPE_BYTES,
-    purpose?: "question-approval"): Promise<Buffer> {
+    purpose?: "question-approval" | "provider-inputs" | "verified-job-pdf"): Promise<Buffer> {
     const candidateId = canonicalId(candidateIdInput);
     const artifactId = canonicalId(artifactIdInput);
     const bytes = await this.objects.get(objectKey(candidateId, artifactId), maxEnvelopeBytes);
