@@ -93,6 +93,32 @@ describe("trusted employer POST capture contract", () => {
     expect(f.ports.sendOnce).not.toHaveBeenCalled();
   });
 
+  it("sends the exact approved snapshot when the browser mutates its request during claim", async () => {
+    const f = fixture();
+    const intercepted = request();
+    const original = Uint8Array.from(intercepted.body);
+    let sent: Uint8Array | undefined;
+    f.ports.sendOnce = vi.fn(async (_destination, body) => {
+      sent = Uint8Array.from(body);
+      return { status: 200, url,
+        body: new TextEncoder().encode("Application received for 123456") };
+    });
+    f.ports.claimOneSend = vi.fn(async () => {
+      intercepted.body.fill(0);
+      intercepted.url = "https://boards.greenhouse.io/acme/jobs/999/apply";
+      intercepted.contentType = "application/x-www-form-urlencoded; changed=yes";
+      return true;
+    });
+    expect(await captureTrustedGreenhousePost(intercepted, f.ports)).toBe("captured");
+    expect(f.ports.sendOnce).toHaveBeenCalledOnce();
+    const [destination, transmitted, contentType] = vi.mocked(f.ports.sendOnce).mock.calls[0]!;
+    expect(destination).toBe(url);
+    expect(sent).toEqual(original);
+    // The capture service zeroes its private buffer after sending.
+    expect(Uint8Array.from(transmitted)).toEqual(new Uint8Array(original.length).fill(0));
+    expect(contentType).toBe("application/x-www-form-urlencoded");
+  });
+
   it("rejects oversized form bytes and header injection before loading a run", async () => {
     const f = fixture();
     await expect(captureTrustedGreenhousePost({ ...request(),
