@@ -253,13 +253,22 @@ export async function captureTrustedGreenhouseOwner(input: {
   };
   try {
     runtime = await launchBrowser({ profileDirectory: join(stage, "profile"),
-      headless: true, serviceWorkers: "block" });
+      headless: true, serviceWorkers: "block", javaScriptEnabled: false });
     const context = runtime.context;
     assertServiceWorkersBlocked(context);
     if (context.pages().length || context.backgroundPages().length
       || context.serviceWorkers().length) {
       throw new Error("Fresh Greenhouse owner context required");
     }
+    // HTTP routing cannot intercept WebRTC ICE/STUN UDP. Verify that even a
+    // custom browser launcher cannot silently re-enable employer page scripts.
+    const probe = await context.newPage();
+    try {
+      await probe.setContent("<script>document.documentElement.dataset.openapplyJs='on'</script>");
+      if (await probe.locator("html").getAttribute("data-openapply-js") === "on") {
+        throw new Error("Greenhouse owner capture requires page JavaScript to be disabled");
+      }
+    } finally { await probe.close(); }
     await context.route("**/*", routeRequest);
     await context.routeWebSocket("**/*", socket => {
       blocked++;

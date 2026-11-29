@@ -84,7 +84,11 @@ The existing owner capture can render only the reviewed posting and derived
 embed through this signed client; it rejects all other assets, writes,
 WebSockets, and redirects. The owner material service still lacks a deployed
 task entry and exact private-read configuration, so no live form is captured
-by this change. Browser scripts, XHR, WebSockets,
+by this change. The capture browser disables page JavaScript and verifies that
+the launched context actually enforces that setting: WebRTC ICE/STUN can send
+UDP outside Playwright request routes. This limits capture to static classic
+Greenhouse forms; a form requiring JavaScript fails closed rather than getting
+an exception to the network boundary. Browser scripts, XHR, WebSockets,
 arbitrary hosts, and employer POST remain denied. A separate claimed one-send
 transport, fact-backed manifest, exact employer response fixture, and
 independent receipt verifier are required before any real application
