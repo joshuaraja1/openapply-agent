@@ -1,0 +1,142 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { execFile } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { LocalDemoWorkflow, type FixtureDriver, type FixtureReceipt } from "../src/demo/local-workflow.js";
+
+const execFileAsync = promisify(execFile);
+const roots: string[] = [];
+const servers: Server[] = [];
+afterEach(async () => {
+  for (const server of servers.splice(0)) await new Promise<void>((resolve) => server.close(() => resolve()));
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+});
+
+async function fixtureServer() {
+  const solved = new Set<string>();
+  const receipts = new Map<string, FixtureReceipt>();
+  const clicks = new Map<string, number>();
+  let loseResponseFor: string | undefined;
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    const jobId = decodeURIComponent(url.pathname.split("/")[2] ?? "");
+    response.setHeader("content-type", "application/json");
+    if (url.pathname.startsWith("/state/")) response.end(JSON.stringify({ solved: solved.has(jobId) }));
+    else if (url.pathname.startsWith("/receipt/")) {
+      const receipt = receipts.get(jobId);
+      response.statusCode = receipt ? 200 : 404;
+      response.end(JSON.stringify(receipt ?? {}));
+    } else if (url.pathname === "/submit" && request.method === "POST") {
+      let body = "";
+      for await (const chunk of request) body += String(chunk);
+      const payload = JSON.parse(body) as { jobId: string; attemptId: string };
+      clicks.set(payload.jobId, (clicks.get(payload.jobId) ?? 0) + 1);
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Fixture server has no port");
+      const receipt = { receiptId: `receipt-${payload.jobId}`, jobId: payload.jobId,
+        confirmationUrl: `http://127.0.0.1:${address.port}/confirmation/${payload.jobId}` };
+      receipts.set(payload.jobId, receipt);
+      if (loseResponseFor === payload.jobId) { response.destroy(); return; }
+      response.end(JSON.stringify(receipt));
+    } else { response.statusCode = 404; response.end("{}"); }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  servers.push(server);
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Fixture server has no port");
+  return { url: `http://127.0.0.1:${address.port}`, solved, clicks,
+    loseResponse(jobId: string) { loseResponseFor = jobId; } };
+}
+
+async function processRun(db: string, url: string, command: string, ...args: string[]) {
+  const result = await execFileAsync(process.execPath, ["--import", "tsx",
+    "test/helpers/local-demo-worker.ts", db, url, command, ...args],
+  { cwd: process.cwd(), timeout: 15_000 });
+  return JSON.parse(result.stdout) as Array<{ id: string; stage: string }>;
+}
+
+describe("local durable fixture workflow", () => {
+  it("parks A, completes B, restarts its worker, then resumes A without duplicate submits", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-durable-demo-")); roots.push(root);
+    const dbPath = join(root, "workflow.sqlite");
+    const fixture = await fixtureServer();
+    const workflow = new LocalDemoWorkflow(dbPath);
+    workflow.enqueue("fictional-user", { id: "a", jobId: "fixture-a",
+      applicant: { name: "Avery Example", email: "avery@example.invalid" }, resumePath: "/fixture/avery.pdf" });
+    workflow.enqueue("fictional-user", { id: "b", jobId: "fixture-b",
+      applicant: { name: "Avery Example", email: "avery@example.invalid" }, resumePath: "/fixture/avery.pdf" });
+    workflow.close();
+
+    expect((await processRun(dbPath, fixture.url, "run-one")).find((row) => row.id === "a")?.stage)
+      .toBe("WAITING_HUMAN");
+    expect((await processRun(dbPath, fixture.url, "run-one")).find((row) => row.id === "b")?.stage)
+      .toBe("SUBMITTED");
+    const reopened = new LocalDemoWorkflow(dbPath);
+    const intervention = reopened.get("a")!.interventionId!;
+    expect(reopened.get("b")?.receipt?.jobId).toBe("fixture-b");
+    reopened.close();
+
+    fixture.solved.add("fixture-a");
+    await processRun(dbPath, fixture.url, "resume", "a", intervention, "handoff-event-1");
+    expect((await processRun(dbPath, fixture.url, "run-one")).find((row) => row.id === "a")?.stage)
+      .toBe("SUBMITTED");
+    expect(fixture.clicks.get("fixture-a")).toBe(1);
+    expect(fixture.clicks.get("fixture-b")).toBe(1);
+  });
+
+  it("reconciles a lost submit response after restart without another click", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-durable-demo-")); roots.push(root);
+    const dbPath = join(root, "workflow.sqlite");
+    const fixture = await fixtureServer();
+    fixture.loseResponse("fixture-b");
+    const workflow = new LocalDemoWorkflow(dbPath);
+    workflow.enqueue("fictional-user", { id: "b", jobId: "fixture-b",
+      applicant: { name: "Avery Example", email: "avery@example.invalid" }, resumePath: "/fixture/avery.pdf" });
+    workflow.close();
+    expect((await processRun(dbPath, fixture.url, "run-one"))[0]?.stage).toBe("SUBMISSION_UNKNOWN");
+    expect((await processRun(dbPath, fixture.url, "run-one"))[0]?.stage).toBe("SUBMISSION_UNKNOWN");
+    expect((await processRun(dbPath, fixture.url, "reconcile", "b"))[0]?.stage).toBe("SUBMITTED");
+    expect(fixture.clicks.get("fixture-b")).toBe(1);
+  });
+
+  it("rejects a stale lease and a receipt for a different job", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-durable-demo-")); roots.push(root);
+    const workflow = new LocalDemoWorkflow(join(root, "workflow.sqlite"));
+    workflow.enqueue("fictional-user", { id: "b", jobId: "fixture-b",
+      applicant: { name: "Avery Example", email: "avery@example.invalid" }, resumePath: "/fixture/avery.pdf" });
+    const claimed = workflow.claimNext("worker-1")!;
+    const driver: FixtureDriver = { async prepare() { return { kind: "ready", checkpoint: {} }; },
+      async submit() { throw new Error("No click"); }, async findReceipt() { return null; } };
+    await expect(workflow.prepareClaimed("b", "worker-old", claimed.leaseEpoch, driver))
+      .rejects.toThrow("Stale workflow lease");
+    const ready = await workflow.prepareClaimed("b", "worker-1", claimed.leaseEpoch, driver);
+    expect(ready.stage).toBe("READY_TO_SUBMIT");
+    const unknown = await workflow.submitReady("b", driver);
+    expect(unknown.stage).toBe("SUBMISSION_UNKNOWN");
+    expect(() => workflow.confirm("b", { receiptId: "wrong", jobId: "fixture-a",
+      confirmationUrl: "http://127.0.0.1:3333/receipt" })).toThrow("Receipt does not prove");
+    workflow.close();
+  });
+
+  it("serializes active work on the same fixture account while keeping waiting work nonblocking", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-durable-demo-")); roots.push(root);
+    const workflow = new LocalDemoWorkflow(join(root, "workflow.sqlite"));
+    const applicant = { name: "Avery Example", email: "avery@example.invalid" };
+    workflow.enqueue("fictional-user", { id: "a", jobId: "fixture-a", applicant,
+      accountKey: "same-ats-account", resumePath: "/fixture/avery.pdf" });
+    workflow.enqueue("fictional-user", { id: "b", jobId: "fixture-b", applicant,
+      accountKey: "same-ats-account", resumePath: "/fixture/avery.pdf" });
+    const a = workflow.claimNext("worker-a")!;
+    expect(a.id).toBe("a");
+    expect(workflow.claimNext("worker-b")).toBeUndefined();
+    const driver: FixtureDriver = { async prepare() {
+      return { kind: "waiting-human", blocker: "Simulated challenge", checkpoint: {} };
+    }, async submit() { throw new Error("No submit"); }, async findReceipt() { return null; } };
+    await workflow.prepareClaimed(a.id, "worker-a", a.leaseEpoch, driver);
+    expect(workflow.claimNext("worker-b")?.id).toBe("b");
+    workflow.close();
+  });
+});

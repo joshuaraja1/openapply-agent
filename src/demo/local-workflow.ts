@@ -1,0 +1,245 @@
+import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+
+/** Local fixture workflow only. Production uses the cloud run ledger and browser task. */
+export type DemoStage = "QUEUED" | "PREPARING" | "WAITING_HUMAN" | "READY_TO_SUBMIT"
+  | "SUBMITTING" | "SUBMISSION_UNKNOWN" | "SUBMITTED" | "CANCELLED";
+
+export interface FixtureApplication {
+  id: string;
+  jobId: string;
+  applicant: { name: string; email: string };
+  resumePath: string;
+  accountKey?: string;
+  checkpoint?: Record<string, unknown>;
+}
+
+export interface FixtureReceipt { receiptId: string; jobId: string; confirmationUrl: string }
+
+export interface FixtureDriver {
+  prepare(application: FixtureApplication): Promise<
+    { kind: "waiting-human"; blocker: string; checkpoint: Record<string, unknown> }
+    | { kind: "ready"; checkpoint: Record<string, unknown> }
+  >;
+  submit(application: FixtureApplication, attemptId: string): Promise<FixtureReceipt>;
+  findReceipt(application: FixtureApplication): Promise<FixtureReceipt | null>;
+}
+
+export interface DemoApplicationRecord extends FixtureApplication {
+  stage: DemoStage;
+  blocker?: string;
+  interventionId?: string;
+  attemptId?: string;
+  receipt?: FixtureReceipt;
+  leaseEpoch: number;
+  leaseOwner?: string;
+  leaseExpiresAt?: number;
+  version: number;
+}
+
+interface DbApplicationRow {
+  id: string; user_id: string; job_id: string; account_key: string; applicant_json: string; resume_path: string;
+  stage: DemoStage; checkpoint_json: string; blocker: string | null; intervention_id: string | null;
+  attempt_id: string | null; receipt_json: string | null; lease_epoch: number;
+  lease_owner: string | null; lease_expires_at: number | null; version: number;
+}
+
+function parseRow(row: DbApplicationRow): DemoApplicationRecord {
+  return {
+    id: row.id, jobId: row.job_id,
+    applicant: JSON.parse(row.applicant_json) as FixtureApplication["applicant"],
+    resumePath: row.resume_path, accountKey: row.account_key,
+    checkpoint: JSON.parse(row.checkpoint_json) as Record<string, unknown>,
+    stage: row.stage, leaseEpoch: row.lease_epoch, version: row.version,
+    ...(row.blocker ? { blocker: row.blocker } : {}),
+    ...(row.intervention_id ? { interventionId: row.intervention_id } : {}),
+    ...(row.attempt_id ? { attemptId: row.attempt_id } : {}),
+    ...(row.receipt_json ? { receipt: JSON.parse(row.receipt_json) as FixtureReceipt } : {}),
+    ...(row.lease_owner ? { leaseOwner: row.lease_owner } : {}),
+    ...(row.lease_expires_at ? { leaseExpiresAt: row.lease_expires_at } : {}),
+  };
+}
+
+function asDriverInput(record: DemoApplicationRecord): FixtureApplication {
+  return { id: record.id, jobId: record.jobId, applicant: record.applicant,
+    resumePath: record.resumePath, ...(record.checkpoint ? { checkpoint: record.checkpoint } : {}) };
+}
+
+/** SQLite journal. One process may die and a new process can reopen the same database. */
+export class LocalDemoWorkflow {
+  readonly db: DatabaseSync;
+  constructor(path: string) {
+    this.db = new DatabaseSync(path);
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
+      CREATE TABLE IF NOT EXISTS demo_applications (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL, job_id TEXT NOT NULL, account_key TEXT NOT NULL,
+        applicant_json TEXT NOT NULL, resume_path TEXT NOT NULL,
+        stage TEXT NOT NULL, checkpoint_json TEXT NOT NULL DEFAULT '{}',
+        blocker TEXT, intervention_id TEXT, attempt_id TEXT, receipt_json TEXT,
+        lease_epoch INTEGER NOT NULL DEFAULT 0, lease_owner TEXT, lease_expires_at INTEGER,
+        version INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL,
+        UNIQUE(user_id, job_id)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS demo_submission_attempts (
+        id TEXT PRIMARY KEY, application_id TEXT NOT NULL UNIQUE REFERENCES demo_applications(id),
+        stage TEXT NOT NULL, started_at TEXT NOT NULL, receipt_json TEXT
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS demo_events (
+        event_id TEXT PRIMARY KEY, application_id TEXT NOT NULL REFERENCES demo_applications(id),
+        kind TEXT NOT NULL, created_at TEXT NOT NULL
+      ) STRICT;`);
+  }
+
+  close(): void { this.db.close(); }
+
+  enqueue(userId: string, application: FixtureApplication): DemoApplicationRecord {
+    if (!userId || !application.id || !application.jobId || !application.applicant.name
+      || !application.applicant.email || !application.resumePath) throw new Error("Incomplete fixture application");
+    this.db.prepare(`INSERT INTO demo_applications
+      (id,user_id,job_id,account_key,applicant_json,resume_path,stage,checkpoint_json,updated_at)
+      VALUES (?,?,?,?,?,?,'QUEUED',?,?)`).run(application.id, userId, application.jobId,
+      application.accountKey ?? `${userId}:fixture-ats`, JSON.stringify(application.applicant), application.resumePath,
+      JSON.stringify(application.checkpoint ?? {}), new Date().toISOString());
+    return this.get(application.id)!;
+  }
+
+  get(id: string): DemoApplicationRecord | undefined {
+    const row = this.db.prepare("SELECT * FROM demo_applications WHERE id=?")
+      .get(id) as unknown as DbApplicationRow | undefined;
+    return row ? parseRow(row) : undefined;
+  }
+
+  list(): DemoApplicationRecord[] {
+    return (this.db.prepare("SELECT * FROM demo_applications ORDER BY id").all() as unknown as DbApplicationRow[])
+      .map(parseRow);
+  }
+
+  /** Waiting applications are never claimed, so they cannot block runnable work. */
+  claimNext(workerId: string, now = Date.now(), leaseMs = 30_000): DemoApplicationRecord | undefined {
+    if (!workerId || leaseMs < 1000) throw new Error("Invalid worker lease");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db.prepare(`SELECT a.* FROM demo_applications a
+        WHERE (a.stage='QUEUED' OR (a.stage='PREPARING' AND a.lease_expires_at<=?))
+        AND NOT EXISTS (SELECT 1 FROM demo_applications running
+          WHERE running.account_key=a.account_key AND running.id<>a.id
+          AND running.stage IN ('PREPARING','READY_TO_SUBMIT','SUBMITTING')
+          AND running.lease_expires_at>?)
+        ORDER BY a.updated_at, a.id LIMIT 1`).get(now, now) as unknown as DbApplicationRow | undefined;
+      if (!row) { this.db.exec("COMMIT"); return undefined; }
+      this.db.prepare(`UPDATE demo_applications SET stage='PREPARING', lease_epoch=lease_epoch+1,
+        lease_owner=?, lease_expires_at=?, version=version+1,updated_at=? WHERE id=?`)
+        .run(workerId, now + leaseMs, new Date(now).toISOString(), row.id);
+      this.db.exec("COMMIT");
+      return this.get(row.id);
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
+  private assertLease(id: string, owner: string, epoch: number): DemoApplicationRecord {
+    const record = this.get(id);
+    if (!record || record.leaseOwner !== owner || record.leaseEpoch !== epoch
+      || (record.leaseExpiresAt ?? 0) <= Date.now()) throw new Error("Stale workflow lease");
+    return record;
+  }
+
+  /** A prepare step may be retried after a crash because it cannot submit externally. */
+  async prepareClaimed(id: string, owner: string, epoch: number, driver: FixtureDriver): Promise<DemoApplicationRecord> {
+    const record = this.assertLease(id, owner, epoch);
+    if (record.stage !== "PREPARING") throw new Error("Application is not preparing");
+    const outcome = await driver.prepare(asDriverInput(record));
+    this.assertLease(id, owner, epoch);
+    const stage = outcome.kind === "waiting-human" ? "WAITING_HUMAN" : "READY_TO_SUBMIT";
+    const interventionId = outcome.kind === "waiting-human" ? randomUUID() : null;
+    this.db.prepare(`UPDATE demo_applications SET stage=?, checkpoint_json=?, blocker=?, intervention_id=?,
+      lease_owner=NULL,lease_expires_at=NULL,version=version+1,updated_at=?
+      WHERE id=? AND lease_owner=? AND lease_epoch=? AND stage='PREPARING'`)
+      .run(stage, JSON.stringify(outcome.checkpoint), outcome.kind === "waiting-human" ? outcome.blocker : null,
+        interventionId, new Date().toISOString(), id, owner, epoch);
+    return this.get(id)!;
+  }
+
+  /** Idempotent event ID and exact intervention identity protect late handoff events. */
+  resumeHuman(id: string, interventionId: string, eventId: string): DemoApplicationRecord {
+    const record = this.get(id);
+    const priorEvent = this.db.prepare(`SELECT application_id FROM demo_events WHERE event_id=? AND kind='handoff-complete'`)
+      .get(eventId) as { application_id: string } | undefined;
+    if (priorEvent) {
+      if (priorEvent.application_id !== id) throw new Error("Handoff event belongs to a different application");
+      return record!;
+    }
+    if (!record || record.stage !== "WAITING_HUMAN" || record.interventionId !== interventionId)
+      throw new Error("No matching human intervention");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const inserted = this.db.prepare(`INSERT OR IGNORE INTO demo_events(event_id,application_id,kind,created_at)
+        VALUES (?,?,?,?)`).run(eventId, id, "handoff-complete", new Date().toISOString());
+      if (inserted.changes === 1) this.db.prepare(`UPDATE demo_applications SET stage='QUEUED',
+        blocker=NULL,intervention_id=NULL,version=version+1,updated_at=? WHERE id=? AND stage='WAITING_HUMAN'`)
+        .run(new Date().toISOString(), id);
+      this.db.exec("COMMIT");
+      return this.get(id)!;
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
+  /** The attempt is committed before any external click; an interrupted call is never retried blindly. */
+  async submitReady(id: string, driver: FixtureDriver): Promise<DemoApplicationRecord> {
+    this.db.exec("BEGIN IMMEDIATE");
+    let record: DemoApplicationRecord;
+    let attemptId: string;
+    try {
+      record = this.get(id)!;
+      if (!record || record.stage !== "READY_TO_SUBMIT" || record.attemptId)
+        throw new Error("Application is not ready for its first submit attempt");
+      attemptId = randomUUID();
+      this.db.prepare(`INSERT INTO demo_submission_attempts(id,application_id,stage,started_at)
+        VALUES (?,?,'started',?)`).run(attemptId, id, new Date().toISOString());
+      this.db.prepare(`UPDATE demo_applications SET stage='SUBMITTING',attempt_id=?,
+        lease_owner=NULL,lease_expires_at=NULL,version=version+1,updated_at=? WHERE id=?`)
+        .run(attemptId, new Date().toISOString(), id);
+      this.db.exec("COMMIT");
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    try {
+      const receipt = await driver.submit(asDriverInput(record), attemptId);
+      return this.confirm(id, receipt);
+    } catch {
+      this.db.prepare(`UPDATE demo_applications SET stage='SUBMISSION_UNKNOWN',
+        version=version+1,updated_at=? WHERE id=? AND stage='SUBMITTING'`)
+        .run(new Date().toISOString(), id);
+      this.db.prepare("UPDATE demo_submission_attempts SET stage='unknown' WHERE id=?")
+        .run(attemptId);
+      return this.get(id)!;
+    }
+  }
+
+  /** A receipt must identify the exact fixture job; ambiguous evidence stays uncertain. */
+  confirm(id: string, receipt: FixtureReceipt): DemoApplicationRecord {
+    const record = this.get(id);
+    if (!record || !record.attemptId || !["SUBMITTING", "SUBMISSION_UNKNOWN"].includes(record.stage))
+      throw new Error("No pending submission attempt");
+    if (!receipt.receiptId || receipt.jobId !== record.jobId
+      || !receipt.confirmationUrl.startsWith("http://127.0.0.1:"))
+      throw new Error("Receipt does not prove this fixture job");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare(`UPDATE demo_submission_attempts SET stage='confirmed',receipt_json=? WHERE id=?`)
+        .run(JSON.stringify(receipt), record.attemptId);
+      this.db.prepare(`UPDATE demo_applications SET stage='SUBMITTED',receipt_json=?,
+        version=version+1,updated_at=? WHERE id=?`)
+        .run(JSON.stringify(receipt), new Date().toISOString(), id);
+      this.db.exec("COMMIT");
+      return this.get(id)!;
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
+  async reconcile(id: string, driver: FixtureDriver): Promise<DemoApplicationRecord> {
+    const record = this.get(id);
+    if (!record || !record.attemptId || !["SUBMITTING", "SUBMISSION_UNKNOWN"].includes(record.stage))
+      throw new Error("No uncertain submission to reconcile");
+    const receipt = await driver.findReceipt(asDriverInput(record));
+    if (receipt) return this.confirm(id, receipt);
+    this.db.prepare(`UPDATE demo_applications SET stage='SUBMISSION_UNKNOWN',
+      version=version+1,updated_at=? WHERE id=? AND stage='SUBMITTING'`)
+      .run(new Date().toISOString(), id);
+    return this.get(id)!;
+  }
+}
