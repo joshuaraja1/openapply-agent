@@ -1,6 +1,6 @@
 import { ZodError } from "zod";
 import { candidateIdForSubject } from "../cloud/hosted-run-creator.js";
-import { approveExactQuestion, revokeExactQuestion,
+import { approveExactQuestion, revokeExactQuestion, QuestionApprovalConflictError,
   type QuestionApprovalPorts } from "./question-approval.js";
 import type { VerifySubject } from "./checkout-http.js";
 
@@ -9,6 +9,35 @@ function response(status: number, body: Record<string, unknown>): Response {
     "content-type": "application/json; charset=utf-8", "cache-control": "no-store",
     "referrer-policy": "no-referrer", "content-security-policy": "default-src 'none'",
   } });
+}
+
+async function boundedJson(request: Request): Promise<{ value?: unknown; tooLarge: boolean }> {
+  if (!request.body) throw new Error("Missing request body");
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (let count = 0; count < 129; count++) {
+      const { done, value } = await reader.read();
+      if (done) {
+        const bytes = Buffer.concat(chunks, size);
+        try {
+          return { value: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
+            tooLarge: false };
+        } finally { bytes.fill(0); }
+      }
+      size += value.byteLength;
+      if (size > 4096 || count === 128) {
+        void reader.cancel().catch(() => undefined);
+        return { tooLarge: true };
+      }
+      chunks.push(value);
+    }
+    return { tooLarge: true };
+  } finally {
+    for (const chunk of chunks) chunk.fill(0);
+    reader.releaseLock();
+  }
 }
 
 /** Signed-in, exact-run answer approval contract. Deployment must supply a
@@ -42,9 +71,9 @@ export async function handleQuestionApprovalHttp(request: Request, deps: {
   }
   let input: unknown;
   try {
-    const bytes = new Uint8Array(await request.arrayBuffer());
-    if (bytes.byteLength > 4096) return response(413, { error: "Request too large" });
-    input = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    const parsed = await boundedJson(request);
+    if (parsed.tooLarge) return response(413, { error: "Request too large" });
+    input = parsed.value;
   } catch { return response(400, { error: "Invalid request" }); }
   const candidateId = candidateIdForSubject(deps.issuer, subjectId);
   try {
@@ -60,6 +89,9 @@ export async function handleQuestionApprovalHttp(request: Request, deps: {
     });
   } catch (error) {
     if (error instanceof ZodError) return response(400, { error: "Invalid request" });
+    if (error instanceof QuestionApprovalConflictError) {
+      return response(409, { error: "Question approval already differs" });
+    }
     if (error instanceof Error && error.message === "Exact question approval unavailable") {
       return response(403, { error: "Question approval unavailable" });
     }

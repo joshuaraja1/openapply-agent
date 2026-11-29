@@ -21,7 +21,8 @@ const prompt: TrustedQuestionPrompt = { candidateId, runId, subjectId: subject,
 const approval = { runId, promptId, formFingerprint: fingerprint, questionFingerprint,
   answer: "2", acknowledgement: "I reviewed this exact answer for this job" };
 
-function ports(options: { prompt?: TrustedQuestionPrompt; consent?: boolean } = {}) {
+function ports(options: { prompt?: TrustedQuestionPrompt; consent?: boolean;
+  outcome?: "created" | "identical" | "conflict" } = {}) {
   const saved: StoredQuestionApproval[] = [];
   let captured = "";
   let revoked = false;
@@ -31,7 +32,7 @@ function ports(options: { prompt?: TrustedQuestionPrompt; consent?: boolean } = 
     createApproval: async (record, answer) => {
       captured = Buffer.from(answer).toString("utf8");
       saved.push(record);
-      return "created";
+      return options.outcome ?? "created";
     },
     revokeApproval: async () => { revoked = true; return true; },
   };
@@ -83,5 +84,38 @@ describe("hosted exact-question approval", () => {
       }), deps);
     expect(revoke.status).toBe(200);
     expect(store.revoked).toBe(true);
+  });
+
+  it("distinguishes an identical retry from a conflicting persisted answer", async () => {
+    const request = () => new Request("https://app.openapplyagent.xyz/api/applications/question-approvals", {
+      method: "POST", headers: { origin: "https://app.openapplyagent.xyz",
+        authorization: "Bearer aaa.bbb.ccc", "content-type": "application/json" },
+      body: JSON.stringify(approval),
+    });
+    const base = { appOrigin: "https://app.openapplyagent.xyz", issuer,
+      verifySubject: async () => subject, nowEpoch: 150 };
+    expect((await handleQuestionApprovalHttp(request(), {
+      ...base, ports: ports({ outcome: "identical" }).value })).status).toBe(200);
+    expect((await handleQuestionApprovalHttp(request(), {
+      ...base, ports: ports({ outcome: "conflict" }).value })).status).toBe(409);
+  });
+
+  it("stops a no-length chunked body as soon as it exceeds the limit", async () => {
+    let canceled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new Uint8Array(3000)); controller.enqueue(new Uint8Array(3000)); },
+      cancel() { canceled = true; },
+    });
+    const request = new Request("https://app.openapplyagent.xyz/api/applications/question-approvals", {
+      method: "POST", headers: { origin: "https://app.openapplyagent.xyz",
+        authorization: "Bearer aaa.bbb.ccc", "content-type": "application/json" },
+      body, duplex: "half",
+    } as RequestInit);
+    const result = await handleQuestionApprovalHttp(request, {
+      appOrigin: "https://app.openapplyagent.xyz", issuer,
+      verifySubject: async () => subject, ports: ports().value, nowEpoch: 150,
+    });
+    expect(result.status).toBe(413);
+    expect(canceled).toBe(true);
   });
 });

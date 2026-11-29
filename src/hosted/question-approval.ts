@@ -48,9 +48,15 @@ export interface QuestionApprovalPorts {
   loadTrustedPrompt(candidateId: string, runId: string, promptId: string): Promise<TrustedQuestionPrompt | undefined>;
   hasCurrentConsent(candidateId: string, runId: string, version: number): Promise<boolean>;
   /** Must encrypt answer and atomically create a run/prompt pointer; no plaintext answer in ledger. */
-  createApproval(record: StoredQuestionApproval, answer: Uint8Array): Promise<"created" | "existing">;
+  /** "identical" requires equality with the persisted identity, scope, consent
+   * version, and answer digest. A different existing answer is "conflict". */
+  createApproval(record: StoredQuestionApproval, answer: Uint8Array): Promise<"created" | "identical" | "conflict">;
   /** Must tombstone the exact run/prompt approval, preventing a stale manifest read. */
   revokeApproval(candidateId: string, runId: string, promptId: string): Promise<boolean>;
+}
+
+export class QuestionApprovalConflictError extends Error {
+  constructor() { super("Question approval already differs"); }
 }
 
 /** This contract is intentionally unavailable until a trusted prompt capture
@@ -81,7 +87,9 @@ export async function approveExactQuestion(candidateId: string, subjectId: strin
       consentVersion: prompt.consentVersion, useScope: "this-run-only", version: 1,
       createdAtEpoch: nowEpoch,
     };
-    return { created: (await ports.createApproval(record, answer)) === "created", record };
+    const outcome = await ports.createApproval(record, answer);
+    if (outcome === "conflict") throw new QuestionApprovalConflictError();
+    return { created: outcome === "created", record };
   } finally {
     answer.fill(0);
   }
