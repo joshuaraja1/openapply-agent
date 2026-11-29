@@ -84,7 +84,7 @@ Resources:
     Properties:
       Name: openapply-synthetic-owner-dns-association
       FirewallRuleGroupId: !Ref OwnerDnsFirewallRuleGroup
-      Priority: 100
+      Priority: 101
       VpcId: !Ref OwnerVpc
 
 Outputs:
