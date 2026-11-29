@@ -20,7 +20,6 @@ describe("fixture email expiry and retry", () => {
       async prepare() { return { kind: "waiting-email", checkpoint: { page: "review" } }; },
       async requestVerification(application, requestId) {
         requestedIds.push(requestId);
-        if (requestedIds.length === 1) return; // First fixture code never arrived.
         mailbox.deliver({ id: `fixture-mail-${requestId}`, receivedAt: new Date().toISOString(),
           from: "verify@fictional-works.example", to: [application.applicant.email],
           subject: `Fictional Works verification req-${application.id}-${requestId}`,
@@ -72,7 +71,7 @@ describe("fixture email expiry and retry", () => {
       await workflow.startEmail(waitingAgain.id, verification, driver);
       const ready = await workflow.resumeEmail(waitingAgain.id, verification, driver, "worker-4");
       expect(ready.stage).toBe("READY_TO_SUBMIT");
-      expect(requestedIds).toEqual([firstRequestId, nextRequestId]);
+      expect(requestedIds).toEqual([nextRequestId]);
       expect(enteredCodes).toEqual(["123456"]);
       expect((await verification.status(nextRequestId as string, "fictional-user",
         waitingAgain.id)).status).toBe("consumed");

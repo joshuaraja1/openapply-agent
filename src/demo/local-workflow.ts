@@ -185,6 +185,7 @@ export class LocalDemoWorkflow {
       portalHost: "fictional-works.example", purpose: "application email verification",
       requestedAt, expiresAt: new Date(Date.parse(requestedAt) + 300_000).toISOString(),
       allowedSenderDomains: ["fictional-works.example"], correlationTag: `req-${id}-${requestId}` });
+    if (Date.parse(requestedAt) + 300_000 < Date.now()) return;
     await driver.requestVerification(asDriverInput(record), requestId);
   }
 
