@@ -37,9 +37,9 @@ function exactBase64(raw: string): Buffer | null {
   return decoded;
 }
 
-/** This adapter has no Lambda export or deployed route. A dedicated owner
- * gateway must bind it to a PRIVATE AWS_IAM method, separate from the browser
- * task, after a consented exact-job response parser and egress review exist. */
+/** The dedicated Lambda and PRIVATE AWS_IAM route template are disabled by
+ * default. A consented exact-job fixture and egress review remain required
+ * before this adapter can send to an employer. */
 export async function handlePrivateGreenhousePost(event: PrivatePostEvent,
   db: Pick<DynamoDBDocumentClient, "send">, config: PrivateReadConfig,
   ports: TrustedEmployerPostPorts): Promise<PrivatePostResponse> {
