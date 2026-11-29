@@ -45,6 +45,8 @@ docker compose -f compose.demo.yaml run --rm fictional-demo
 
 The Compose definition was syntax checked and built and run on 2026-11-29 using Docker Desktop. The container produced two exact fixture receipts and one Submit request per application. The first build downloads a pinned Node base image, dependencies and Chromium.
 
+For routine pull requests, `.github/workflows/fictional-demo.yml` runs the fictional browser recovery suite and the Compose container on a GitHub-hosted runner. Docker Desktop is not needed on a contributor's Mac to run those CI checks. The Mac run above was a one-time local validation, and Docker Desktop was stopped afterward.
+
 ## What this proves
 
 The fixture demonstrates real Playwright field entry, PDF upload display, a multi-step review, a parked simulated challenge, another application completing, a new worker process resuming the parked application, a durable submit attempt, and exact-job receipt reconciliation after a lost response. The separate session-manager test proves owner-scoped control, a human handoff lock, stale-controller fencing, a parked-session cap, and TTL cleanup. The managed browser test uses real Chromium while the manager retains the session across a new adapter/controller.

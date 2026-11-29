@@ -1,0 +1,63 @@
+name: Fictional application acceptance
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/fictional-demo.yml"
+      - "compose.demo.yaml"
+      - "Dockerfile.demo"
+      - "package.json"
+      - "package-lock.json"
+      - "src/demo/**"
+      - "src/auth/verification-service.ts"
+      - "src/auth/gmail-watch*.ts"
+      - "src/storage/**"
+      - "test/*demo*"
+      - "test/fixture-browser.e2e.test.ts"
+      - "test/gmail-watch.test.ts"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/fictional-demo.yml"
+      - "compose.demo.yaml"
+      - "Dockerfile.demo"
+      - "package.json"
+      - "package-lock.json"
+      - "src/demo/**"
+      - "src/auth/verification-service.ts"
+      - "src/auth/gmail-watch*.ts"
+      - "src/storage/**"
+      - "test/*demo*"
+      - "test/fixture-browser.e2e.test.ts"
+      - "test/gmail-watch.test.ts"
+
+permissions:
+  contents: read
+
+jobs:
+  fictional-browser:
+    name: Fictional browser recovery and container
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install chromium
+      - run: npm run demo:local
+      - run: >-
+          npx vitest run
+          test/demo-browser-owner-rpc.e2e.test.ts
+          test/local-demo-email.e2e.test.ts
+          test/local-demo-browser-restart.e2e.test.ts
+          test/fixture-browser.e2e.test.ts
+          test/local-demo-workflow.test.ts
+          test/local-demo-email-retry.test.ts
+          test/gmail-watch.test.ts
+        env:
+          OPENAPPLY_BROWSER_E2E: "1"
+      - run: docker compose -f compose.demo.yaml build
+      - run: docker compose -f compose.demo.yaml run --rm fictional-demo
