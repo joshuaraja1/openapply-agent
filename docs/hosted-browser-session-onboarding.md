@@ -46,7 +46,7 @@ primitive; it does not make old local sessions available in the cloud.
    supported provider.
 
 This is a proposed product flow, not an enabled endpoint. It needs an
-authenticated live browser connection, a site-scoped session vault object,
+authenticated live browser connection, site-session vault wiring,
 revocation and deletion wiring, and provider-specific login tests. Do not
 reuse the run-scoped handoff object as an unbounded account-wide cookie jar.
 Do not collect the entire Neo profile or copy its raw cookie database to the
