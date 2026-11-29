@@ -58,3 +58,13 @@ verifier invocation, and controlled AWS crash tests. See issue #314.
 The disabled NAT-free staging isolation slice and its required deployment
 proof are in `docs/aws-reviewed-browser-isolation.md`. It cannot browse an
 employer site until a trusted gateway/owner is built.
+
+`trusted-greenhouse-transport.ts` now provides a **standalone, unwired**
+one-request HTTPS transport. It rejects other hosts and malformed headers,
+sets a 15-second abort signal, disables redirects, caps request and streamed
+response bytes, and never retries. The capture contract still owns the durable
+claim and treats every timeout or redirect as needing reconciliation. This
+transport does not itself authorize a form, parse an employer confirmation,
+or grant a browser task access to send. The exact provider response parser
+requires a consented real-site fixture; a generic “thank you” page cannot be
+turned into a verified exact-job receipt by assumption.
