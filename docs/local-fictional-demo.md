@@ -12,7 +12,7 @@ npx playwright install chromium
 npm run demo:local
 ```
 
-The command creates a fictional PDF and a SQLite workflow journal in the printed temporary directory. It starts a loopback fixture site, queues applications A and B, starts and exits separate browser worker processes, parks A at a simulated challenge, finishes B, performs an explicit fake-human action, starts a new worker, and finishes A. It exits with an error unless both exact-job receipts exist and each fixture Submit endpoint was called once. The fixture HTTP server shuts down at the end; its confirmation URLs in the journal identify fixture evidence and are not persistent live pages.
+The command saves a structured fictional profile, two different job-bound PDFs, and a SQLite workflow journal in the printed temporary directory. It starts a loopback fixture site, queues applications A and B, starts and exits separate browser worker processes, parks A at a simulated challenge, finishes B, performs an explicit fake-human action, starts a new worker, and finishes A. It exits with an error unless both exact-job receipts exist and each fixture Submit endpoint was called once. The fixture HTTP server shuts down at the end; its confirmation URLs in the journal identify fixture evidence and are not persistent live pages.
 
 For a manual walkthrough with a local dashboard:
 
@@ -20,7 +20,7 @@ For a manual walkthrough with a local dashboard:
 npm run demo:interactive
 ```
 
-The terminal prints a loopback URL and a one-time Basic Auth password for user `demo`. Open the URL, inspect A waiting and B submitted, open the fixture challenge link, click its simulated human control, then return to the dashboard and click **Resume application A**. Refresh to see A's exact fixture receipt and download the fictional PDF. Press Ctrl-C to stop. This dashboard is only a local fictional demonstration; it has no production sign-in, remote browser stream, or real applicant data.
+The terminal prints a loopback URL and a one-time Basic Auth password for user `demo`. Open the URL, inspect A waiting and B submitted, open the fixture challenge link, click its simulated human control, then return to the dashboard and click **Resume application A**. Refresh to see A's exact fixture receipt and download both fictional job-bound PDFs. Press Ctrl-C to stop. This dashboard is only a local fictional demonstration; it has no production sign-in, remote browser stream, or real applicant data.
 
 To run the focused recovery and verification acceptance tests:
 

@@ -5,11 +5,11 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { PDFDocument, StandardFonts } from "pdf-lib";
 import { StoredFakeVerificationMailbox, VerificationService, type VerificationRequest }
   from "../auth/verification-service.js";
 import { EncryptedApplicationStateStore } from "../storage/encrypted-state.js";
 import { FixtureBrowserAdapter, startFixtureAtsServer } from "./fixture-browser.js";
+import { fictionalProfile, renderFictionalResume } from "./fictional-profile.js";
 import { LocalDemoWorkflow } from "./local-workflow.js";
 
 const execFileAsync = promisify(execFile);
@@ -20,7 +20,8 @@ function equalSecret(received: string | undefined, expected: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-async function serveInteractiveDashboard(databasePath: string, resumePath: string, fixtureUrl: string,
+async function serveInteractiveDashboard(databasePath: string, resumeAPath: string,
+  resumeBPath: string, fixtureUrl: string,
   worker: (command: string, ...args: string[]) => Promise<unknown>): Promise<void> {
   const password = randomBytes(18).toString("base64url");
   const csrf = randomBytes(18).toString("base64url");
@@ -32,10 +33,12 @@ async function serveInteractiveDashboard(databasePath: string, resumePath: strin
         "cache-control": "no-store" }); res.end("Authentication required"); return;
     }
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    if (req.method === "GET" && url.pathname === "/resume.pdf") {
+    if (req.method === "GET" && ["/resume-a.pdf", "/resume-b.pdf"].includes(url.pathname)) {
+      const selectedPath = url.pathname === "/resume-a.pdf" ? resumeAPath : resumeBPath;
+      const filename = url.pathname === "/resume-a.pdf" ? "avery-fixture-a.pdf" : "avery-fixture-b.pdf";
       res.writeHead(200, { "content-type": "application/pdf", "cache-control": "no-store",
-        "content-disposition": 'attachment; filename="avery-example-resume.pdf"' });
-      res.end(await readFile(resumePath)); return;
+        "content-disposition": `attachment; filename="${filename}"` });
+      res.end(await readFile(selectedPath)); return;
     }
     if (req.method === "POST" && url.pathname === "/resume") {
       if (busy) { res.writeHead(409); res.end("Resume already running"); return; }
@@ -75,7 +78,8 @@ async function serveInteractiveDashboard(databasePath: string, resumePath: strin
     res.end(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Fictional OpenApply demo</title>
       <main style="font:16px system-ui;max-width:680px;margin:3rem auto;line-height:1.6">
       <h1>Fictional OpenApply demo</h1><p>Simulated applications only. No employer was contacted.</p>
-      <ul>${rows}</ul><p><a href="/resume.pdf">Download fictional résumé PDF</a></p>
+      <ul>${rows}</ul><p><a href="/resume-a.pdf">Download A's fictional résumé</a> ·
+      <a href="/resume-b.pdf">Download B's fictional résumé</a></p>
       ${a?.stage === "WAITING_HUMAN" ? `<p>Application A needs a manual simulated challenge.
       <a href="${challengeUrl}" target="_blank" rel="noreferrer">Open the fixture challenge</a>, click its button,
       then return here and resume.</p><form action="/resume" method="post"><input type="hidden" name="csrf" value="${csrf}">
@@ -136,23 +140,21 @@ async function main(): Promise<void> {
   await mkdir(outputParent, { recursive: true, mode: 0o700 });
   const outputDirectory = await mkdtemp(join(outputParent, "openapply-fictional-demo-"));
   const databasePath = join(outputDirectory, "workflow.sqlite");
-  const resumePath = join(outputDirectory, "avery-example-resume.pdf");
-  const pdf = await PDFDocument.create();
-  const page = pdf.addPage([612, 792]);
-  const font = await pdf.embedFont(StandardFonts.Helvetica);
-  page.drawText("Avery Example", { x: 48, y: 730, font, size: 20 });
-  page.drawText("Fictional applicant - fixture demonstration only", { x: 48, y: 700, font, size: 11 });
-  page.drawText("Example experience: classroom project at Fictional University", { x: 48, y: 670, font, size: 11 });
-  await writeFile(resumePath, await pdf.save(), { mode: 0o600 });
+  await writeFile(join(outputDirectory, "fictional-profile.json"),
+    JSON.stringify(fictionalProfile, null, 2), { mode: 0o600 });
+  const resumeAPath = join(outputDirectory, "avery-fixture-a.pdf");
+  const resumeBPath = join(outputDirectory, "avery-fixture-b.pdf");
+  const renderedA = await renderFictionalResume(fictionalProfile, "fixture-a", ["course-project"], resumeAPath);
+  const renderedB = await renderFictionalResume(fictionalProfile, "fixture-b", ["web-form"], resumeBPath);
   const server = await startFixtureAtsServer();
   const applicationA = "application-a";
   const applicationB = "application-b";
   let humanBrowser: FixtureBrowserAdapter | undefined;
   try {
     const workflow = new LocalDemoWorkflow(databasePath);
-    const applicant = { name: "Avery Example", email: "avery@example.invalid" };
-    workflow.enqueue("fictional-user", { id: applicationA, jobId: "fixture-a", applicant, resumePath });
-    workflow.enqueue("fictional-user", { id: applicationB, jobId: "fixture-b", applicant, resumePath });
+    const applicant = { name: fictionalProfile.name, email: fictionalProfile.email };
+    workflow.enqueue("fictional-user", { id: applicationA, jobId: "fixture-a", applicant, resumePath: resumeAPath });
+    workflow.enqueue("fictional-user", { id: applicationB, jobId: "fixture-b", applicant, resumePath: resumeBPath });
     workflow.close();
     const worker = async (command: string, ...args: string[]) => {
       const { stdout } = await execFileAsync(process.execPath, ["--import", "tsx", "src/demo/worker-cli.ts",
@@ -173,7 +175,7 @@ async function main(): Promise<void> {
     await demonstrateFakeMailbox(outputDirectory);
     if (process.argv.includes("--interactive")) {
       process.stdout.write(`Fictional demo files: ${outputDirectory}\n`);
-      await serveInteractiveDashboard(databasePath, resumePath, server.baseUrl, worker);
+      await serveInteractiveDashboard(databasePath, resumeAPath, resumeBPath, server.baseUrl, worker);
       return;
     }
 
@@ -196,6 +198,8 @@ async function main(): Promise<void> {
       throw new Error("Fixture did not produce one exact-job submission per application");
     }
     process.stdout.write(`${JSON.stringify({ mode: "fictional-local-fixture", outputDirectory,
+      resumes: { applicationA: { path: resumeAPath, ...renderedA },
+        applicationB: { path: resumeBPath, ...renderedB } },
       applicationA: { stage: a.stage, jobId: a.jobId, receipt: a.receipt },
       applicationB: { stage: b.stage, jobId: b.jobId, receipt: b.receipt },
       submitRequests: Object.fromEntries(server.submissionRequests) }, null, 2)}\n`);
