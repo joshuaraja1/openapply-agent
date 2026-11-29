@@ -25,13 +25,15 @@ On November 29, 2026, a disposable two-table DynamoDB drill in staging used
 synthetic rows only. Revocation of the selected entitlement before claim
 returned false with no send row. Restoring that exact row allowed one claim;
 a repeat claim returned false and left one send row. The drill made no employer
-request, and both temporary tables were deleted afterward.
+request, and both temporary tables were deleted afterward. This drill predates
+the subject revision condition and must be repeated before deployment.
 
-The claim checks the exact selected row, not an aggregate account-access
-projection. A newly inserted or malformed *different* entitlement row after
-preflight is not fenced by this row condition; reconciler invariants and a
-subject-level projection should be reviewed before production wiring. This
-remains unwired, along with enforced browser egress,
+The claim now checks the exact selected paid row **and** the reconciler's
+subject revision; a paid replacement of a different row advances that
+revision. The reader fails closed without a stable revision. Free grants are
+not accepted for real sending until a trusted grant writer participates in
+this revision protocol. See `docs/subject-entitlement-fence.md`. This remains
+unwired, along with enforced browser egress,
 trusted form-data comparison, a provider response parser, and controlled AWS
 crash tests. The current path must remain disabled.
 

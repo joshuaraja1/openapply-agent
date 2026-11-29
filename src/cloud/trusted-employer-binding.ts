@@ -143,18 +143,22 @@ export class DynamoTrustedEmployerBinding {
       || intent.data.ownerToken !== leaseToken
       || intent.data.consentVersion !== identity.consentVersion) return null;
     let entitlement: CanonicalEntitlementRow | undefined;
+    let entitlementRevision: string | undefined;
     try {
       if (officialLeadReviewFingerprint(leadRaw) !== permit.data.reviewedLeadFingerprint) return null;
-      const rows = await new DynamoCandidatePlanStatus(this.db, this.entitlementTable)
-        .loadCanonicalEntitlementRows(identity.subjectId);
+      const snapshot = await new DynamoCandidatePlanStatus(this.db, this.entitlementTable)
+        .loadStablePaidRows(identity.subjectId);
+      if (!snapshot) return null;
+      const rows = snapshot.rows.filter(row => row.record.kind !== "free-grant");
       const access = requireHostedAccess(identity.subjectId,
         rows.map(row => row.record), new Date(nowMs));
       const selected = rows.filter(row => row.sk ===
         `ENTITLEMENT#${access.kind}#${access.sourceId}`);
       if (selected.length !== 1) return null;
       entitlement = selected[0];
+      entitlementRevision = snapshot.revision;
     } catch { return null; }
-    if (!entitlement) return null;
+    if (!entitlement || !entitlementRevision) return null;
     // A deletion or row change after these reads is fenced by claimOneSend's
     // transaction. Do not turn this snapshot into a sender without that fence.
     return { candidateId, runId, subjectId: identity.subjectId,
@@ -168,6 +172,6 @@ export class DynamoTrustedEmployerBinding {
       formActionApprovedBy: action.data.approvedBy,
       formActionReviewedAtEpoch: action.data.reviewedAtEpoch,
       postUrl: action.data.postUrl, receiptArtifactId: intent.data.receiptArtifactId,
-      entitlement };
+      entitlement, entitlementRevision };
   }
 }
