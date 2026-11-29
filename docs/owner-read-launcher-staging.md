@@ -48,7 +48,11 @@ ambiguous, the slot remains fenced. Disabling new launches does not disable
 stop/reconciliation. The scheduled sweep checks current admission and task
 expiry, requests stop on revocation/expiry, and retries until the slot can be
 released. The operator-only `stop-candidate` action is the explicit deletion
-barrier; a `pending` result must block deletion and be retried. The existing
+barrier; set the `DELETED` reservation fence first, then call it. The one
+global active slot identifies the only task that can still run. Historical
+stopped `OWNER_TASK` rows remain as relaunch tombstones and are never scanned
+by the deletion barrier. A `pending` result must block deletion and be
+retried. The existing
 deletion service is not wired to this new action yet, so this template must
 remain unprovisioned until that integration is reviewed. No job seeker data
 may be erased while an owner task is running or its launch outcome remains
