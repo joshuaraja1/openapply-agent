@@ -1,0 +1,98 @@
+import { describe, expect, it, vi } from "vitest";
+import { authenticatePrivateReadCaller, handlePrivateGreenhouseRead,
+  type PrivateReadConfig, type PrivateReadEvent } from
+  "../src/cloud/trusted-greenhouse-read-http.js";
+import type { TrustedGreenhouseReadBinding } from "../src/cloud/trusted-greenhouse-read.js";
+
+const candidateId = "11111111-1111-4111-8111-111111111111";
+const runId = "22222222-2222-4222-8222-222222222222";
+const leaseToken = "33333333-3333-4333-8333-333333333333";
+const taskId = "a".repeat(32);
+const taskDefinitionArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-reviewed:7";
+const taskArn = `arn:aws:ecs:us-east-1:123456789012:task/browser-cluster/${taskId}`;
+const clusterArn = "arn:aws:ecs:us-east-1:123456789012:cluster/browser-cluster";
+const roleArn = "arn:aws:iam::123456789012:role/openapply-reviewed-task";
+const config: PrivateReadConfig = { ledgerTable: "openapply-staging-run-ledger",
+  reviewedTaskRoleArn: roleArn, reviewedTaskDefinitionArn: taskDefinitionArn,
+  reviewedClusterArn: clusterArn,
+  privateVpceId: "vpce-1234abcd" };
+const event: PrivateReadEvent = { httpMethod: "GET",
+  pathParameters: { candidateId, runId }, queryStringParameters: { leaseToken },
+  requestContext: { identity: { vpceId: config.privateVpceId,
+    userArn: `arn:aws:sts::123456789012:assumed-role/openapply-reviewed-task/${taskId}` } } };
+const task = { candidateId, runId, taskArn, taskDefinitionArn, state: "started",
+  realSubmission: true };
+const db = { send: vi.fn(async (_command: unknown) => ({ Item: task })) };
+const binding: TrustedGreenhouseReadBinding = { candidateId, runId, leaseToken,
+  taskArn, taskDefinitionArn, subjectId: "subject", jobKey: `JOB#${"f".repeat(64)}`,
+  leadId: "44444444-4444-4444-8444-444444444444",
+  postingUrl: "https://boards.greenhouse.io/acme/jobs/12345",
+  reviewedLeadFingerprint: "e".repeat(64), leadVerifiedAtEpoch: 1,
+  permitApprovedAtEpoch: 1, consentVersion: 1,
+  entitlementSk: "ENTITLEMENT#monthly#paid", entitlementRevision: "1" };
+
+function htmlResponse() {
+  const response = new Response("<html>job</html>", { status: 200,
+    headers: { "content-type": "text/html" } });
+  Object.defineProperty(response, "url", { value: binding.postingUrl });
+  return response;
+}
+
+describe("private Greenhouse read adapter", () => {
+  it("binds the AWS_IAM task session and private endpoint to the persisted exact task", async () => {
+    expect(await authenticatePrivateReadCaller(event, candidateId, runId, db, config))
+      .toEqual({ candidateId, runId, taskArn, taskDefinitionArn });
+    expect((db.send.mock.calls.at(-1)?.[0] as { input: unknown }).input).toMatchObject({
+      TableName: config.ledgerTable, ConsistentRead: true,
+      Key: { pk: `CANDIDATE#${candidateId}`, sk: `TASK#${runId}` } });
+  });
+
+  it.each([
+    ["wrong endpoint", { ...event, requestContext: { identity: { ...event.requestContext?.identity,
+      vpceId: "vpce-bad" } } }, task],
+    ["wrong role", { ...event, requestContext: { identity: { ...event.requestContext?.identity,
+      userArn: `arn:aws:sts::123456789012:assumed-role/other/${taskId}` } } }, task],
+    ["different task", { ...event, requestContext: { identity: { ...event.requestContext?.identity,
+      userArn: `arn:aws:sts::123456789012:assumed-role/openapply-reviewed-task/${"b".repeat(32)}` } } }, task],
+    ["different cluster", event, { ...task,
+      taskArn: `arn:aws:ecs:us-east-1:123456789012:task/other-cluster/${taskId}` }],
+    ["wrong definition", event, { ...task, taskDefinitionArn: taskDefinitionArn.replace(":7", ":8") }],
+    ["not started", event, { ...task, state: "stopped" }],
+  ])("rejects %s", async (_name, attempted, stored) => {
+    expect(await authenticatePrivateReadCaller(attempted, candidateId, runId,
+      { send: async () => ({ Item: stored }) } as unknown as typeof db, config)).toBeNull();
+  });
+
+  it("serves only a bounded trusted GET/HEAD response and never accepts POST", async () => {
+    const fetchOnce = vi.fn(async () => htmlResponse());
+    const loadBinding = vi.fn(async () => binding);
+    const result = await handlePrivateGreenhouseRead(event, db, config, loadBinding, fetchOnce);
+    expect(result.statusCode).toBe(200);
+    expect(Buffer.from(result.body, "base64").toString()).toBe("<html>job</html>");
+    expect(fetchOnce).toHaveBeenCalledWith(binding.postingUrl,
+      expect.objectContaining({ method: "GET", redirect: "manual",
+        headers: { accept: "text/html" } }));
+    expect(loadBinding).toHaveBeenCalledTimes(2);
+    fetchOnce.mockClear();
+    expect((await handlePrivateGreenhouseRead({ ...event, httpMethod: "POST" }, db,
+      config, loadBinding, fetchOnce)).statusCode).toBe(405);
+    expect(fetchOnce).not.toHaveBeenCalled();
+    const head = await handlePrivateGreenhouseRead({ ...event, httpMethod: "HEAD" },
+      db, config, loadBinding, fetchOnce);
+    expect(head.statusCode).toBe(200);
+    expect(head.body).toBe("");
+  });
+
+  it("fails closed on spoofed headers, missing IAM context, body, or revoked binding", async () => {
+    const fetchOnce = vi.fn(async () => htmlResponse());
+    const loadBinding = vi.fn().mockResolvedValueOnce(binding).mockResolvedValueOnce(null);
+    const spoofed = { ...event, headers: { "x-task-arn": taskArn },
+      requestContext: { identity: { vpceId: config.privateVpceId } } };
+    expect((await handlePrivateGreenhouseRead(spoofed, db, config,
+      async () => binding, fetchOnce)).statusCode).toBe(403);
+    expect((await handlePrivateGreenhouseRead({ ...event, body: "{}" }, db, config,
+      async () => binding, fetchOnce)).statusCode).toBe(400);
+    expect((await handlePrivateGreenhouseRead(event, db, config,
+      loadBinding, fetchOnce)).statusCode).toBe(403);
+  });
+});
