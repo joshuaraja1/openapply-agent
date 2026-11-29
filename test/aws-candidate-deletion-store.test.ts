@@ -146,6 +146,46 @@ describe("candidate deletion Dynamo boundary", () => {
     expect(await store.hasActiveWriters(candidateId, 3000)).toBe(false);
   });
 
+  it("holds deletion across a late trusted receipt write and fails closed on malformed expiry", async () => {
+    let expiry: unknown = 1960;
+    const send = vi.fn(async (command: unknown) => command instanceof GetCommand
+      ? { Item: undefined } : command instanceof QueryCommand
+        ? { Items: command.input.ExpressionAttributeValues?.[":prefix"] === "RECEIPT_WRITE#"
+          ? [{ pk, sk: "RECEIPT_WRITE#run", expiresAt: expiry }] : [] } : {});
+    const store = new DynamoCandidateDeletionStore({ send } as unknown as
+      Pick<DynamoDBDocumentClient, "send">, "ledger", "attestations");
+    expect(await store.hasActiveWriters(candidateId, 1200)).toBe(true);
+    expiry = undefined;
+    expect(await store.hasActiveWriters(candidateId, 2000)).toBe(true);
+    expiry = 1960;
+    expect(await store.hasActiveWriters(candidateId, 2000)).toBe(false);
+    const queries = send.mock.calls.map(([command]) => command).filter(command =>
+      command instanceof QueryCommand) as QueryCommand[];
+    expect(queries.some(query => query.input.ConsistentRead === true
+      && query.input.TableName === "attestations"
+      && query.input.ExpressionAttributeValues?.[":prefix"] === "RECEIPT_WRITE#")).toBe(true);
+  });
+
+  it("purges all exact candidate attestation and reservation rows before deletion completes", async () => {
+    const rows = new Set(["RECEIPT_WRITE#run-one", "RUN#run-one#RECEIPT#digest"]);
+    const deleted: string[] = [];
+    const send = vi.fn(async (command: unknown): Promise<unknown> => {
+      if (command instanceof QueryCommand) return { Items: [...rows].map(sk => ({ pk, sk })) };
+      if (command instanceof DeleteCommand) {
+        expect(command.input.TableName).toBe("attestations");
+        const sk = String(command.input.Key?.sk);
+        deleted.push(sk);
+        rows.delete(sk);
+      }
+      return {};
+    });
+    const store = new DynamoCandidateDeletionStore({ send } as unknown as
+      Pick<DynamoDBDocumentClient, "send">, "ledger", "attestations");
+    expect(await store.purgeAttestations(candidateId)).toBe(true);
+    expect(deleted).toEqual(["RECEIPT_WRITE#run-one", "RUN#run-one#RECEIPT#digest"]);
+    expect(rows.size).toBe(0);
+  });
+
   it("requires every candidate task registry row to report stopped before purge", async () => {
     let taskState = "started";
     const send = vi.fn(async (command: unknown) => command instanceof QueryCommand

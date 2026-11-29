@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { InvokeCommand } from "@aws-sdk/client-lambda";
-import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
+import { TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
-import { AwsTrustedPostEvidence } from "../src/cloud/aws-trusted-post-evidence.js";
+import { AwsTrustedPostEvidence, RECEIPT_WRITE_HOLD_SECONDS }
+  from "../src/cloud/aws-trusted-post-evidence.js";
 import type { CandidateVault } from "../src/cloud/candidate-vault.js";
 import { officialJobKey } from "../src/cloud/durable-journal.js";
 import type { TrustedPostBinding } from "../src/cloud/trusted-employer-post.js";
@@ -28,12 +29,6 @@ function fixture() {
     readReceipt: vi.fn(async () => { lastRead = Buffer.from(saved ?? receipt()); return lastRead; }),
   };
   const db = { send: vi.fn(async (command: unknown): Promise<Record<string, unknown>> => {
-    if (command instanceof GetCommand) {
-      if (command.input.Key?.sk === "DELETED") return {};
-      return { Item: { state: "claimed", candidateId,
-        runId, jobKey: officialJobKey(job), postUrl, leaseToken,
-        receiptArtifactId: artifactId } };
-    }
     if (command instanceof TransactWriteCommand) return {};
     throw new Error("Unexpected Dynamo command");
   }) };
@@ -53,13 +48,27 @@ describe("trusted capture receipt evidence adapter", () => {
     await f.adapter.writeReceiptCreateOnly(binding, bytes);
     expect(f.vault.putReceipt).toHaveBeenCalledWith(candidateId, runId, artifactId, bytes);
     expect(f.saved()).toEqual(bytes);
+    const reservation = f.db.send.mock.calls[0]?.[0] as TransactWriteCommand;
+    expect(reservation.input.TransactItems).toHaveLength(3);
+    expect(reservation.input.TransactItems?.[0]?.ConditionCheck?.Key)
+      .toEqual({ pk: `CANDIDATE#${candidateId}`, sk: "DELETED" });
+    expect(reservation.input.TransactItems?.[2]?.Put?.Item).toMatchObject({
+      pk: `CANDIDATE#${candidateId}`, sk: `RECEIPT_WRITE#${runId}`,
+      candidateId, runId, artifactId, leaseToken,
+    });
+    expect(reservation.input.TransactItems?.[2]?.Put?.TableName).toBe("attestations");
+    expect((reservation.input.TransactItems?.[2]?.Put?.Item?.expiresAt as number)
+      - Math.floor(Date.now() / 1000)).toBe(RECEIPT_WRITE_HOLD_SECONDS);
+    expect(reservation.input.TransactItems?.[2]?.Put?.ConditionExpression)
+      .toBe("attribute_not_exists(pk)");
     await f.adapter.attestCreateOnly(binding, sha256, 200);
     expect(f.lastRead()).toEqual(Buffer.alloc(bytes.length));
     const transaction = f.db.send.mock.calls.find(([command]) =>
-      command instanceof TransactWriteCommand)?.[0] as TransactWriteCommand;
+      command instanceof TransactWriteCommand && command.input.TransactItems?.length === 5)
+      ?.[0] as TransactWriteCommand;
     expect(transaction).toBeDefined();
     const entries = transaction.input.TransactItems!;
-    expect(entries).toHaveLength(4);
+    expect(entries).toHaveLength(5);
     expect(entries[0]?.ConditionCheck?.Key).toEqual({ pk: `CANDIDATE#${candidateId}`, sk: "DELETED" });
     expect(entries[1]?.ConditionCheck?.Key).toEqual({ pk: `CANDIDATE#${candidateId}`,
       sk: `EMPLOYER_SEND#${runId}` });
@@ -67,14 +76,18 @@ describe("trusted capture receipt evidence adapter", () => {
       ":lease": leaseToken, ":artifact": artifactId, ":url": postUrl,
     });
     expect(entries[2]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
+      ":run": runId, ":artifact": artifactId, ":lease": leaseToken,
+    });
+    expect(entries[2]?.ConditionCheck?.TableName).toBe("attestations");
+    expect(entries[3]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
       ":run": runId, ":artifact": artifactId,
     });
-    expect(entries[3]?.Put?.Item).toEqual({
-      pk: `CANDIDATE#${candidateId}#RUN#${runId}`, sk: `RECEIPT#${sha256}`,
+    expect(entries[4]?.Put?.Item).toEqual({
+      pk: `CANDIDATE#${candidateId}`, sk: `RUN#${runId}#RECEIPT#${sha256}`,
       source: "first-party-greenhouse", statusCode: 200, exactJobConfirmed: true,
       receiptSha256: sha256, job,
     });
-    expect(entries[3]?.Put?.ConditionExpression).toBe("attribute_not_exists(pk)");
+    expect(entries[4]?.Put?.ConditionExpression).toBe("attribute_not_exists(pk)");
     await f.adapter.triggerVerifier(candidateId, runId);
     const invocation = f.lambda.send.mock.calls[0]?.[0];
     expect(invocation).toBeInstanceOf(InvokeCommand);
@@ -87,28 +100,26 @@ describe("trusted capture receipt evidence adapter", () => {
 
   it("rejects a missing or mismatched durable send claim before S3 write", async () => {
     const f = fixture();
-    f.db.send.mockResolvedValueOnce({ Item: undefined });
+    f.db.send.mockRejectedValueOnce(new Error("TransactionCanceledException"));
     await expect(f.adapter.writeReceiptCreateOnly(binding, receipt()))
-      .rejects.toThrow("Durable employer send claim");
-    f.db.send.mockResolvedValueOnce({ Item: { state: "claimed", candidateId,
-      runId, jobKey: officialJobKey(job), postUrl, leaseToken: "other",
-      receiptArtifactId: artifactId } });
-    await expect(f.adapter.writeReceiptCreateOnly(binding, receipt()))
-      .rejects.toThrow("Durable employer send claim");
+      .rejects.toThrow("TransactionCanceledException");
+    const transaction = f.db.send.mock.calls[0]?.[0] as TransactWriteCommand;
+    expect(transaction.input.TransactItems?.[1]?.ConditionCheck?.ExpressionAttributeValues)
+      .toMatchObject({ ":job": officialJobKey(job), ":lease": leaseToken,
+        ":artifact": artifactId, ":url": postUrl });
     expect(f.vault.putReceipt).not.toHaveBeenCalled();
   });
 
   it("does not write a receipt after the deletion fence appears", async () => {
     const f = fixture();
-    f.db.send.mockImplementation(async (command: unknown) => {
-      if (command instanceof GetCommand && command.input.Key?.sk === "DELETED") {
-        return { Item: { pk: `CANDIDATE#${candidateId}`, sk: "DELETED" } };
-      }
-      return { Item: { state: "claimed", candidateId, runId,
-        jobKey: officialJobKey(job), postUrl, leaseToken, receiptArtifactId: artifactId } };
-    });
+    f.db.send.mockRejectedValueOnce(new Error("TransactionCanceledException"));
     await expect(f.adapter.writeReceiptCreateOnly(binding, receipt()))
-      .rejects.toThrow("deletion is in progress");
+      .rejects.toThrow("TransactionCanceledException");
+    const transaction = f.db.send.mock.calls[0]?.[0] as TransactWriteCommand;
+    expect(transaction.input.TransactItems?.[0]?.ConditionCheck).toMatchObject({
+      Key: { pk: `CANDIDATE#${candidateId}`, sk: "DELETED" },
+      ConditionExpression: "attribute_not_exists(pk)",
+    });
     expect(f.vault.putReceipt).not.toHaveBeenCalled();
   });
 
@@ -127,6 +138,46 @@ describe("trusted capture receipt evidence adapter", () => {
     expect(f.vault.putReceipt).not.toHaveBeenCalled();
   });
 
+  it("leaves a durable reservation when deletion races a delayed S3 write", async () => {
+    const f = fixture();
+    let finishWrite!: () => void;
+    const delayed = new Promise<void>(resolve => { finishWrite = resolve; });
+    f.vault.putReceipt.mockImplementationOnce(async () => { await delayed; });
+    const writing = f.adapter.writeReceiptCreateOnly(binding, receipt());
+    // The reservation is committed before the S3 put begins. A concurrent
+    // tombstone cannot permit the later attestation transaction.
+    await vi.waitFor(() => expect(f.vault.putReceipt).toHaveBeenCalledOnce());
+    const reserve = f.db.send.mock.calls[0]?.[0] as TransactWriteCommand;
+    expect(reserve.input.TransactItems?.[2]?.Put?.Item?.sk)
+      .toBe(`RECEIPT_WRITE#${runId}`);
+    finishWrite();
+    await writing;
+    f.db.send.mockRejectedValueOnce(new Error("TransactionCanceledException"));
+    await expect(f.adapter.attestCreateOnly(binding,
+      createHash("sha256").update(receipt()).digest("hex"), 200))
+      .rejects.toThrow("TransactionCanceledException");
+    const attest = f.db.send.mock.calls.at(-1)?.[0] as TransactWriteCommand;
+    expect(attest.input.TransactItems?.[0]?.ConditionCheck?.Key)
+      .toEqual({ pk: `CANDIDATE#${candidateId}`, sk: "DELETED" });
+    expect(f.lambda.send).not.toHaveBeenCalled();
+    expect(f.vault.putReceipt).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the reservation after S3 failure and refuses a second write", async () => {
+    const f = fixture();
+    f.vault.putReceipt.mockRejectedValueOnce(new Error("S3 timeout"));
+    await expect(f.adapter.writeReceiptCreateOnly(binding, receipt()))
+      .rejects.toThrow("S3 timeout");
+    const first = f.db.send.mock.calls[0]?.[0] as TransactWriteCommand;
+    expect(first.input.TransactItems?.[2]?.Put?.ConditionExpression)
+      .toBe("attribute_not_exists(pk)");
+    f.db.send.mockRejectedValueOnce(new Error("TransactionCanceledException"));
+    await expect(f.adapter.writeReceiptCreateOnly(binding, receipt()))
+      .rejects.toThrow("TransactionCanceledException");
+    expect(f.vault.putReceipt).toHaveBeenCalledOnce();
+    expect(f.lambda.send).not.toHaveBeenCalled();
+  });
+
   it("rejects digest mismatch and invalid employer status without writing attestation", async () => {
     const f = fixture();
     await f.adapter.writeReceiptCreateOnly(binding, receipt());
@@ -135,8 +186,8 @@ describe("trusted capture receipt evidence adapter", () => {
     await expect(f.adapter.attestCreateOnly(binding,
       createHash("sha256").update(receipt()).digest("hex"), 302))
       .rejects.toThrow("Employer response is not successful");
-    expect(f.db.send.mock.calls.some(([command]) => command instanceof TransactWriteCommand))
-      .toBe(false);
+    expect(f.db.send.mock.calls.filter(([command]) => command instanceof TransactWriteCommand))
+      .toHaveLength(1); // the pre-write reservation only
   });
 
   it("does not turn a verifier error into a successful capture", async () => {

@@ -122,7 +122,7 @@ Resources:
                 Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem]
                 Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerTableName}'
               - Effect: Allow
-                Action: dynamodb:PutItem
+                Action: [dynamodb:PutItem, dynamodb:ConditionCheckItem]
                 Resource: !GetAtt EmployerAttestationTable.Arn
               - Effect: Allow
                 Action: [s3:GetObject, s3:PutObject]

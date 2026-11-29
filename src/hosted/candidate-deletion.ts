@@ -24,6 +24,8 @@ export interface CandidateDeletionStore {
   releasePurge(candidateId: string, subjectId: string, owner: string): Promise<void>;
   /** Delete candidate ledger rows in bounded batches, retaining DELETED. */
   purgeMetadata(candidateId: string): Promise<boolean>;
+  /** Delete exact candidate attestation and write-reservation rows. */
+  purgeAttestations(candidateId: string): Promise<boolean>;
   markComplete(candidateId: string, subjectId: string): Promise<void>;
 }
 
@@ -86,6 +88,7 @@ export async function deleteCandidateAccount(subjectId: string, deps: CandidateD
     if (await deps.store.hasUnstoppedTasks(candidateId)
       || await deps.store.hasActiveWriters(candidateId, nowEpoch)) return { state: "pending" };
     await deps.vault.deleteCandidate(candidateId);
+    if (!await deps.store.purgeAttestations(candidateId)) return { state: "pending" };
     if (!await deps.store.purgeMetadata(candidateId)) return { state: "pending" };
     await deps.store.markComplete(candidateId, subjectId);
     return { state: "complete" };

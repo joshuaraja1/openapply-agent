@@ -58,12 +58,16 @@ Parameters:
     Type: String
   RunLedgerTableName:
     Type: String
+  EmployerAttestationTableName:
+    Type: String
+    Default: openapply-staging-employer-attestations
   EntitlementTableName:
     Type: String
   PrivateArtifactBucketName:
     Type: String
 
 Conditions:
+  AttestationPurgeEnabled: !Not [!Equals [!Ref EmployerAttestationTableName, '']]
   OnboardingEnabled: !Equals [!Ref EnableOnboarding, 'true']
   JobDiscoveryEnabled: !And
     - !Condition OnboardingEnabled
@@ -255,6 +259,12 @@ Resources:
           - Effect: Allow
             Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:Query]
             Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerTableName}'
+          - !If
+            - AttestationPurgeEnabled
+            - Effect: Allow
+              Action: [dynamodb:Query, dynamodb:DeleteItem]
+              Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EmployerAttestationTableName}'
+            - !Ref 'AWS::NoValue'
           - Effect: Allow
             Action: sts:AssumeRole
             Resource: !GetAtt CandidatePurgeRole.Arn
@@ -315,6 +325,7 @@ Resources:
           COGNITO_JWKS_URL: !Ref CognitoJwksUrl
           CANDIDATE_KMS_KEY_ARN: !GetAtt CandidateDataKey.Arn
           RUN_LEDGER_TABLE_NAME: !Ref RunLedgerTableName
+          EMPLOYER_ATTESTATION_TABLE_NAME: !Ref EmployerAttestationTableName
           ENTITLEMENT_TABLE_NAME: !Ref EntitlementTableName
           PRIVATE_ARTIFACT_BUCKET: !Ref PrivateArtifactBucketName
 
@@ -520,6 +531,7 @@ Resources:
           COGNITO_JWKS_URL: !Ref CognitoJwksUrl
           CANDIDATE_KMS_KEY_ARN: !GetAtt CandidateDataKey.Arn
           RUN_LEDGER_TABLE_NAME: !Ref RunLedgerTableName
+          EMPLOYER_ATTESTATION_TABLE_NAME: !Ref EmployerAttestationTableName
           ENTITLEMENT_TABLE_NAME: !Ref EntitlementTableName
           PRIVATE_ARTIFACT_BUCKET: !Ref PrivateArtifactBucketName
 
