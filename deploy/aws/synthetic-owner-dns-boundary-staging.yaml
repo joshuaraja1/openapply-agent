@@ -52,12 +52,27 @@ Resources:
       Name: openapply-synthetic-owner-block-all
       Domains: ['*']
 
+  PrivateServiceDomains:
+    Type: AWS::Route53Resolver::FirewallDomainList
+    Condition: Enabled
+    Properties:
+      Name: openapply-synthetic-owner-private-services
+      Domains:
+        - !Sub 'api.ecr.${AWS::Region}.amazonaws.com'
+        - !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com'
+        - !Sub 'logs.${AWS::Region}.amazonaws.com'
+        - !Sub 'prod-${AWS::Region}-starport-layer-bucket.s3.${AWS::Region}.amazonaws.com'
+
   OwnerDnsFirewallRuleGroup:
     Type: AWS::Route53Resolver::FirewallRuleGroup
     Condition: Enabled
     Properties:
       Name: openapply-synthetic-owner-dns-deny
       FirewallRules:
+        - Action: ALLOW
+          FirewallDomainListId: !GetAtt PrivateServiceDomains.Id
+          FirewallDomainRedirectionAction: TRUST_REDIRECTION_DOMAIN
+          Priority: 10
         - Action: BLOCK
           BlockResponse: NODATA
           FirewallDomainListId: !GetAtt BlockAllDomains.Id
@@ -76,15 +91,24 @@ Outputs:
   OwnerVpcId:
     Condition: Enabled
     Value: !Ref OwnerVpc
+    Export: { Name: openapply-staging-owner-vpc-id }
   OwnerPrivateSubnetId:
     Condition: Enabled
     Value: !Ref OwnerPrivateSubnet
+    Export: { Name: openapply-staging-owner-private-subnet-id }
+  OwnerPrivateRouteTableId:
+    Condition: Enabled
+    Value: !Ref OwnerRouteTable
+    Export: { Name: openapply-staging-owner-private-route-table-id }
   OwnerDnsFirewallRuleGroupId:
     Condition: Enabled
     Value: !Ref OwnerDnsFirewallRuleGroup
   OwnerDnsFirewallDomainListId:
     Condition: Enabled
     Value: !GetAtt BlockAllDomains.Id
+  OwnerPrivateServiceDomainListId:
+    Condition: Enabled
+    Value: !GetAtt PrivateServiceDomains.Id
   OwnerDnsFirewallAssociationId:
     Condition: Enabled
     Value: !Ref OwnerDnsFirewallAssociation
