@@ -20,7 +20,7 @@ export async function handler(event: PrivateReadEvent) {
     || !reviewers?.length) throw new Error("Private Greenhouse reader unavailable");
   const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
   const binding = new DynamoTrustedGreenhouseReadBinding(db, ledger, entitlements,
-    taskDefinitionArn, reviewers);
+    taskDefinitionArn, taskRoleArn, reviewers);
   return handlePrivateGreenhouseRead(event, db, { ledgerTable: ledger,
     reviewedTaskRoleArn: taskRoleArn, reviewedTaskDefinitionArn: taskDefinitionArn,
     reviewedClusterArn: clusterArn,

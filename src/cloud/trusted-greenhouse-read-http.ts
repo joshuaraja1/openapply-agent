@@ -15,7 +15,8 @@ const clusterArn = z.string().regex(
   /^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:cluster\/[A-Za-z0-9_-]+$/);
 const taskRow = z.object({ candidateId: uuid, runId: uuid,
   state: z.literal("started"), purpose: z.literal("provider-read"),
-  taskArn, taskDefinitionArn });
+  taskArn, taskDefinitionArn, taskRoleArn: roleArn,
+  expiresAt: z.number().int().positive() });
 const browserTaskRow = z.object({ candidateId: uuid, runId: uuid,
   state: z.literal("started"), realSubmission: z.literal(true),
   taskArn, taskDefinitionArn });
@@ -79,6 +80,8 @@ async function authenticatePrivateTaskCaller(event: PrivateReadEvent,
     if (!task.success || task.data.candidateId !== candidateId.data
       || task.data.runId !== runId.data
       || task.data.taskDefinitionArn !== config.reviewedTaskDefinitionArn
+      || (kind === "owner-read" && "taskRoleArn" in task.data
+        && task.data.taskRoleArn !== config.reviewedTaskRoleArn)
       || task.data.taskArn !== expectedTaskArn) return null;
     return { candidateId: task.data.candidateId, runId: task.data.runId,
       taskDefinitionArn: task.data.taskDefinitionArn, taskArn: task.data.taskArn };

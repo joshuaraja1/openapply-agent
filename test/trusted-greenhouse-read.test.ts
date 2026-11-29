@@ -15,6 +15,7 @@ const taskArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-st
 const taskInstanceArn = "arn:aws:ecs:us-east-1:123456789012:task/openapply-staging-browser/1234";
 const ownerTaskDefinitionArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-owner-read:2";
 const ownerTaskInstanceArn = "arn:aws:ecs:us-east-1:123456789012:task/openapply-staging-browser/5678";
+const ownerTaskRoleArn = "arn:aws:iam::123456789012:role/openapply-owner-read";
 const reviewer = "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh";
 const job = { provider: "greenhouse" as const, employerId: "acme", requisitionId: "123456" };
 const jobKey = officialJobKey(job);
@@ -42,7 +43,9 @@ function ledgerFixture() {
     realSubmission: true, taskDefinitionArn: taskArn, taskArn: taskInstanceArn });
   put({ pk, sk: `OWNER_TASK#${runId}`, candidateId, runId, state: "started",
     purpose: "provider-read", taskDefinitionArn: ownerTaskDefinitionArn,
-    taskArn: ownerTaskInstanceArn });
+    taskRoleArn: ownerTaskRoleArn, taskArn: ownerTaskInstanceArn,
+    leaseToken, jobKey, leadId, consentVersion: 1,
+    expiresAt: nowEpoch + 120 });
   put({ pk, sk: `CONSENT#${runId}`, runId, version: 1, state: "granted" });
   put({ pk, sk: `DISPATCH#${runId}`, candidateId, runId, state: "launched" });
   put({ pk, sk: "LEASE", ownerToken: leaseToken, runId, expiresAt: nowEpoch + 120 });
@@ -69,7 +72,7 @@ function ledgerFixture() {
   const reader = new DynamoTrustedGreenhouseReadBinding(
     { send } as unknown as DynamoDBDocumentClient,
     "openapply-staging-run-ledger", "openapply-staging-entitlements",
-    ownerTaskDefinitionArn, [reviewer], () => nowEpoch * 1000);
+    ownerTaskDefinitionArn, ownerTaskRoleArn, [reviewer], () => nowEpoch * 1000);
   const load = () => reader.load(candidateId, runId, leaseToken, ownerTaskInstanceArn);
   const patch = (rowPk: string, sk: string, values: Record<string, unknown>) => {
     const old = rows.get(`${rowPk}|${sk}`);
@@ -98,6 +101,9 @@ describe("trusted Greenhouse posting read binding", () => {
     ["browser task impersonates owner", `TASK#${runId}`, { taskArn: ownerTaskInstanceArn }],
     ["wrong owner task purpose", `OWNER_TASK#${runId}`, { purpose: "preview" }],
     ["wrong owner task revision", `OWNER_TASK#${runId}`, { taskDefinitionArn: taskArn }],
+    ["wrong owner task role", `OWNER_TASK#${runId}`, { taskRoleArn: "arn:aws:iam::123456789012:role/other" }],
+    ["wrong owner lease", `OWNER_TASK#${runId}`, { leaseToken: runId }],
+    ["expired owner task", `OWNER_TASK#${runId}`, { expiresAt: nowEpoch }],
     ["wrong owner task instance", `OWNER_TASK#${runId}`, { taskArn: taskInstanceArn }],
     ["expired permit", `REAL_SUBMISSION_PERMIT#${runId}`, { expiresAtEpoch: nowEpoch }],
     ["changed permit job", `REAL_SUBMISSION_PERMIT#${runId}`, { jobKey: `JOB#${"f".repeat(64)}` }],
