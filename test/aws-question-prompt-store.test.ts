@@ -1,6 +1,7 @@
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
+import { officialLeadReviewFingerprint } from "../src/cloud/real-submission-permit.js";
 import { officialJobKey } from "../src/cloud/durable-journal.js";
 import { canonicalQuestionPromptPayload, questionSnapshotDigest, DynamoQuestionPromptStore } from "../src/hosted/aws-question-prompt-store.js";
 
@@ -8,6 +9,8 @@ const candidateId = "00000000-0000-4000-8000-000000000001";
 const runId = "00000000-0000-4000-8000-000000000002";
 const promptId = "00000000-0000-4000-8000-000000000003";
 const leaseToken = "00000000-0000-4000-8000-000000000004";
+const leadId = "00000000-0000-4000-8000-000000000005";
+const taskArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply:1";
 const reviewer = "arn:aws:iam::123456789012:user/prompt-reviewer";
 const job = { provider: "greenhouse" as const, employerId: "example",
   requisitionId: "12345" };
@@ -43,15 +46,32 @@ function signed(payload: typeof base = base) {
   return { payload, signatureBase64: sign(null, canonicalQuestionPromptPayload(payload),
     privateKey).toString("base64") };
 }
-function fixture(overrides: { deleted?: boolean; action?: Record<string, unknown>;
+const lead = { status: "open", leadId, jobKey,
+  canonicalUrl: "https://boards.greenhouse.io/example/jobs/12345",
+  sourceKey: `SOURCE#${"f".repeat(64)}`, embeddedApplicationUrl: undefined,
+  expiresAt: 1_800_000_900, verifiedAtEpoch: 1_800_000_000,
+  provenance: { kind: "official-ats-api", provider: "greenhouse",
+    sourceUrl: "https://boards-api.greenhouse.io/v1/boards/example/jobs/12345",
+    title: "Engineer", company: "Example", location: null,
+    descriptionText: "Build things", sourcePublishedAt: null } };
+const leadFingerprint = officialLeadReviewFingerprint(lead);
+function fixture(overrides: { deleted?: boolean; dispatch?: Record<string, unknown>;
   consent?: Record<string, unknown>; prompt?: Record<string, unknown>;
-  lease?: Record<string, unknown>; now?: number } = {}) {
-  const run = { candidateId, runId, subjectId: base.subjectId, jobKey,
+  lease?: Record<string, unknown>; permit?: Record<string, unknown>;
+  intent?: boolean; collision?: boolean; now?: number } = {}) {
+  const run = { candidateId, runId, subjectId: base.subjectId, leadId, jobKey,
     consentVersion: 1, job };
-  const action = overrides.action ?? { state: "reviewed", candidateId, runId,
-    jobKey, ownerToken: leaseToken, postUrl: base.postUrl, consentVersion: 1,
-    reviewedAtEpoch: 1_800_000_000, expiresAtEpoch: 1_800_000_900 };
+  const launched = { state: "launched", candidateId, runId };
+  const task = { candidateId, runId, state: "started", realSubmission: true,
+    taskDefinitionArn: taskArn };
+  const permit = overrides.permit ?? { candidateId, runId, state: "approved", jobKey,
+    leadId, consentVersion: 1, taskDefinitionArn: taskArn,
+    reviewedLeadFingerprint: leadFingerprint,
+    reviewedPostingUrl: lead.canonicalUrl, expiresAtEpoch: 1_800_000_900 };
   const send = vi.fn(async (command: GetCommand | TransactWriteCommand): Promise<unknown> => {
+    if (command instanceof TransactWriteCommand && overrides.collision) {
+      throw Object.assign(new Error("collision"), { name: "TransactionCanceledException" });
+    }
     if (command instanceof GetCommand) {
       const sk = command.input.Key?.sk;
       if (sk === "DELETED") return { Item: overrides.deleted ? { pk: "deleted" } : undefined };
@@ -61,16 +81,31 @@ function fixture(overrides: { deleted?: boolean; action?: Record<string, unknown
       if (sk === `CONSENT#${runId}`) return { Item: overrides.consent ?? {
         runId, version: 1, state: "granted", scope: "apply-one-job" } };
       if (sk === `QUESTION_PROMPT#${runId}#${promptId}`) return { Item: overrides.prompt };
-      if (sk === `REVIEWED_FORM_ACTION#${runId}`) return { Item: action };
+      if (sk === `DISPATCH#${runId}`) return { Item: overrides.dispatch ?? launched };
+      if (sk === `TASK#${runId}`) return { Item: task };
+      if (sk === `REAL_SUBMISSION_PERMIT#${runId}`) return { Item: permit };
+      if (sk === "VERIFIED") return { Item: lead };
+      if (sk === jobKey) return { Item: overrides.intent ? { state: "submit_intent" } : undefined };
       return { Item: undefined };
     }
     return {};
   });
+  const access = { kind: "subscription" as const, subjectId: base.subjectId,
+    subscriptionId: "sub_test", status: "active" as const,
+    startsAt: new Date((base.capturedAtEpoch - 3600) * 1000).toISOString(),
+    endsAt: new Date((base.capturedAtEpoch + 86400) * 1000).toISOString(),
+    settledInvoiceId: "in_test",
+    paidThrough: new Date((base.capturedAtEpoch + 86400) * 1000).toISOString() };
+  const paidRows = { loadStablePaidRows: vi.fn(async () => ({
+    revision: "00000000-0000-4000-8000-000000000011",
+    rows: [{ pk: `SUBJECT#${base.subjectId}`, sk: "ENTITLEMENT#subscription#sub_test",
+      record: access }],
+  })) };
   const store = new DynamoQuestionPromptStore({ send } as unknown as
     Pick<DynamoDBDocumentClient, "send">, "ledger", new Map([
       [reviewer, publicKey.export({ type: "spki", format: "pem" }).toString()],
-    ]), () => overrides.now ?? 1_800_000_100);
-  return { store, send };
+    ]), paidRows, "entitlements", () => overrides.now ?? 1_800_000_100);
+  return { store, send, paidRows };
 }
 
 describe("trusted question prompt ledger", () => {
@@ -80,11 +115,13 @@ describe("trusted question prompt ledger", () => {
     const tx = send.mock.calls.find(([command]) => command instanceof TransactWriteCommand)?.[0] as TransactWriteCommand;
     expect(tx.input.TransactItems?.map(part => part.ConditionCheck?.Key?.sk
       ?? part.Put?.Item?.sk)).toEqual(["DELETED", `RUN#${runId}`,
-      `CONSENT#${runId}`, "LEASE", `REVIEWED_FORM_ACTION#${runId}`,
+      `CONSENT#${runId}`, "LEASE", `DISPATCH#${runId}`,
+      `TASK#${runId}`, `REAL_SUBMISSION_PERMIT#${runId}`, "VERIFIED", jobKey,
+      "ENTITLEMENT#subscription#sub_test", "ACCESS_STATE",
       `QUESTION_PROMPT#${runId}#${promptId}`]);
-    expect(tx.input.TransactItems?.[5]?.Put?.ConditionExpression)
+    expect(tx.input.TransactItems?.[11]?.Put?.ConditionExpression)
       .toBe("attribute_not_exists(pk)");
-    expect(tx.input.TransactItems?.[5]?.Put?.Item).toMatchObject({
+    expect(tx.input.TransactItems?.[11]?.Put?.Item).toMatchObject({
       candidateId, runId, subjectId: base.subjectId, promptId, jobKey,
       questionText: question.question, attestedBy: reviewer,
       state: "needs_human" });
@@ -96,7 +133,7 @@ describe("trusted question prompt ledger", () => {
     const cases: unknown[] = [base, altered, signed({ ...base,
       questionFingerprint: "c".repeat(64) }), signed({ ...base,
       snapshotSha256: "d".repeat(64) }), signed({ ...base,
-      expiresAtEpoch: base.capturedAtEpoch + 3601 })];
+      expiresAtEpoch: base.capturedAtEpoch + 7 * 24 * 60 * 60 + 1 })];
     for (const item of cases) {
       const { store, send } = fixture();
       await expect(store.createSignedPrompt(item)).rejects.toThrow();
@@ -104,8 +141,10 @@ describe("trusted question prompt ledger", () => {
     }
   });
 
-  it("rejects deletion and changed reviewed form action", async () => {
-    for (const options of [{ deleted: true }, { action: { state: "revoked" } }]) {
+  it("rejects deletion, submit intent, lost dispatch, and expired permit", async () => {
+    for (const options of [{ deleted: true }, { intent: true },
+      { dispatch: { state: "needs_human" } },
+      { permit: { expiresAtEpoch: base.capturedAtEpoch } }]) {
       const { store, send } = fixture(options);
       await expect(store.createSignedPrompt(signed())).rejects.toThrow();
       expect(send.mock.calls.some(([command]) => command instanceof TransactWriteCommand)).toBe(false);
@@ -114,6 +153,13 @@ describe("trusted question prompt ledger", () => {
 
 
 
+
+  it("rejects paid access revocation at capture", async () => {
+    const { store, send, paidRows } = fixture();
+    paidRows.loadStablePaidRows.mockResolvedValueOnce(null as never);
+    await expect(store.createSignedPrompt(signed())).rejects.toThrow("Current paid access unavailable");
+    expect(send.mock.calls.some(([command]) => command instanceof TransactWriteCommand)).toBe(false);
+  });
 
   it("uses canonical signing bytes across property order changes", async () => {
     const attestation = signed();
@@ -150,18 +196,28 @@ describe("trusted question prompt ledger", () => {
       questionFingerprint: base.questionFingerprint, questionText: question.question,
       capturedAtEpoch: base.capturedAtEpoch, expiresAtEpoch: base.expiresAtEpoch,
       consentVersion: 1, state: "needs_human", attestedBy: reviewer,
-      snapshotSha256: base.snapshotSha256, leaseToken,
-      reviewedFormActionEpoch: base.capturedAtEpoch };
-    const active = fixture({ prompt });
+      snapshotSha256: base.snapshotSha256, leaseToken, leadId,
+      reviewedLeadFingerprint: leadFingerprint };
+    const handoff = { state: "needs_human", candidateId, runId,
+      handoffLeaseToken: leaseToken, handoffArtifactId: promptId,
+      handoffSha256: "a".repeat(64) };
+    const active = fixture({ prompt, dispatch: handoff });
     expect(await active.store.loadTrustedPrompt(candidateId, runId, promptId))
       .toMatchObject({ candidateId, runId, promptId, questionText: question.question });
+    const delayed = fixture({ prompt: { ...prompt,
+      expiresAtEpoch: base.capturedAtEpoch + 86400 }, dispatch: handoff,
+      now: base.capturedAtEpoch + 3600 });
+    expect(await delayed.store.loadTrustedPrompt(candidateId, runId, promptId))
+      .toMatchObject({ promptId });
     for (const options of [
-      { prompt, deleted: true },
-      { prompt, consent: { runId, version: 1, state: "revoked", scope: "apply-one-job" } },
-      { prompt: { ...prompt, questionText: "" } },
-      { prompt, now: base.expiresAtEpoch },
-      { prompt, lease: { ownerToken: promptId, runId, expiresAt: base.expiresAtEpoch } },
-      { prompt, lease: { ownerToken: leaseToken, runId, expiresAt: base.capturedAtEpoch } },
+      { prompt, dispatch: handoff, deleted: true },
+      { prompt, dispatch: handoff, consent: { runId, version: 1, state: "revoked", scope: "apply-one-job" } },
+      { prompt: { ...prompt, questionText: "" }, dispatch: handoff },
+      { prompt, dispatch: handoff, now: base.expiresAtEpoch },
+      { prompt, dispatch: { ...handoff, handoffLeaseToken: promptId } },
+      { prompt, dispatch: { ...handoff, state: "launched" } },
+      { prompt, dispatch: { ...handoff, reviewedRetryRunId: promptId } },
+      { prompt, dispatch: handoff, intent: true },
     ]) {
       const { store } = fixture(options);
       expect(await store.loadTrustedPrompt(candidateId, runId, promptId)).toBeUndefined();
@@ -169,19 +225,7 @@ describe("trusted question prompt ledger", () => {
   });
 
   it("does not retry a changed or duplicate prompt after a conditional collision", async () => {
-    const { store, send } = fixture();
-    send.mockImplementation(async command => {
-      if (command instanceof TransactWriteCommand) throw Object.assign(new Error("collision"),
-        { name: "TransactionCanceledException" });
-      const sk = (command as GetCommand).input.Key?.sk;
-      if (sk === `RUN#${runId}`) return { Item: { candidateId, runId,
-        subjectId: base.subjectId, jobKey, consentVersion: 1, job } };
-      if (sk === `REVIEWED_FORM_ACTION#${runId}`) return { Item: {
-        state: "reviewed", candidateId, runId, jobKey, ownerToken: leaseToken,
-        postUrl: base.postUrl, consentVersion: 1, reviewedAtEpoch: base.capturedAtEpoch,
-        expiresAtEpoch: base.expiresAtEpoch } };
-      return { Item: undefined };
-    });
+    const { store, send } = fixture({ collision: true });
     await expect(store.createSignedPrompt(signed())).rejects.toThrow("collision");
     expect(send.mock.calls.filter(([command]) => command instanceof TransactWriteCommand))
       .toHaveLength(1);

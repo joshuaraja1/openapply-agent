@@ -1,46 +1,42 @@
 # Trusted exact-question prompt ledger
 
-`DynamoQuestionPromptStore` is an **unwired, create-only contract** for the
-`QUESTION_PROMPT#<run>#<prompt>` row consumed by the hosted exact-question
-approval flow. It does not expose an HTTP route, grant browser-task IAM, deploy
-an attester, or enable an employer submission.
+`DynamoQuestionPromptStore` is an unwired, create-only contract for
+`QUESTION_PROMPT#<run>#<prompt>`. It exposes no HTTP route, grants no browser-task
+ledger permission, and does not enable an employer submission.
 
-The input is an Ed25519-signed, bounded capture of one question from a
-#334-style Greenhouse snapshot. `canonicalQuestionPromptPayload` exports the v1 signing bytes: parse the strict
-payload schema, recursively sort object keys, retain array order, JSON encode,
-and sign the UTF-8 bytes. `questionSnapshotDigest` gives the matching
-canonical digest for the complete snapshot. The signature covers the job seeker, signed-in
-subject, exact run and job, prompt ID, lease token, consent version, embed and
-reviewed POST URLs, form and question fingerprints, full selected question and complete #334 snapshot,
-full-snapshot digest, capture and expiry times, and reviewer ARN. The writer
-accepts only keys configured for an independently trusted reviewer. A browser
-task's unsigned JSON is rejected. The trusted reviewer **must independently
-read the live employer frame and verify the complete snapshot** before signing;
-signing data merely forwarded from the browser task would defeat this boundary.
-The private key must never be supplied to a browser task or frontend.
+A separately trusted browser owner must independently acquire the complete
+#334 Greenhouse question snapshot, then sign the capture with an Ed25519 key
+unavailable to browser tasks. `canonicalQuestionPromptPayload` exports the
+exact v1 signing bytes; `questionSnapshotDigest` exports the canonical snapshot
+digest. The signature binds the job seeker and subject, exact run and job,
+original owner lease token, consent version, embed and POST URLs, full form
+snapshot, selected question, capture time, seven-day maximum expiry, and
+reviewer identity. Hidden field names are signed; hidden values are never
+captured. The writer recomputes the #334 form and question fingerprints and
+rejects changed or duplicate fields.
 
-The writer also recomputes the #334 form fingerprint from the signed
-`hiddenNames` and raw questions, the snapshot digest, and every question
-fingerprint. It rejects changed hidden fields, duplicate field names, and
-duplicate question fingerprints. #334 must expose its sorted `hiddenNames`
-in the snapshot result before this contract can be wired. After signature
-verification, the writer reads the run and reviewed form action
-consistently. It verifies the Greenhouse embed and POST URL against the run's
-official job identity. Its DynamoDB transaction checks the deletion marker,
-run and signed-in subject, current consent, current lease, and reviewed action
-before creating the prompt row. The Put requires the key not to exist. A
-changed or duplicate prompt fails instead of silently replacing an earlier
-question. The reader rejects malformed or expired rows and suppresses prompts
-after deletion, consent withdrawal, run replacement, or form-action revocation.
-The downstream approval transaction also checks the active lease, current
-consent, and exact prompt in one DynamoDB transaction. A stale read cannot
-authorize a stored answer after lease loss.
+Prompt creation happens **before submit intent**, while the cloud task owns a
+live lease and the dispatch is launched. The writer consistently reads the
+exact run, task, operator permit, official lead, and current paid entitlement.
+A single DynamoDB transaction fences those rows, consent, deletion, the live
+lease, the absence of submit intent, and the entitlement row and reconciler
+revision before a create-only prompt Put. A changed or duplicate prompt cannot
+replace an earlier capture.
 
-**Remaining production work:** build and isolate the trusted browser owner
-that acquires the complete #334 snapshot itself, computes its digest, signs the
-capture, and calls this writer with restricted ledger rights. Add its IAM
-policy, key custody and rotation, replay monitoring, browser isolation, and a
-consented end-to-end test. The answer approval and future form manifest must
-recheck current consent, exact question, and current action at submission time.
-No current browser container should receive the reviewer private key or a
-`QUESTION_PROMPT` Put permission.
+The owner then saves the encrypted handoff checkpoint and marks the dispatch
+`needs_human`. The job seeker can review the immutable prompt after the task's
+lease and short operator permit expire. The reader requires the exact terminal
+handoff, its original lease token, current run and consent, no deletion or
+submit intent, and no reviewed retry already linked to that handoff. It does
+not require a live browser lease. Answer storage rechecks the same terminal
+handoff, current paid entitlement and revision, consent, deletion, exact prompt,
+and absence of submit intent in one transaction. An approval remains attached
+to the original run; it is not silently rebound to a retry run. A later retry
+must obtain fresh employer lead, permit, form action, and one-send claim.
+
+Remaining work: deploy an isolated trusted browser owner, protect and rotate
+its signing key, grant narrowly scoped prompt Put rights, wire a signed-in
+question UI and answer reader, and run a consented end-to-end handoff/retry
+exercise. The new-run manifest issuer must verify an immutable two-way link to
+the original `needs_human` run before using an old-run approval. No current
+browser container should receive the signing key or `QUESTION_PROMPT` Put.

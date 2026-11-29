@@ -9,7 +9,9 @@ The response does not include the answer.
 An implementation of `QuestionApprovalPorts` must load a trusted browser-owner
 question capture, not a prompt written by the browser client. The capture must
 bind the run, job, form fingerprint, question fingerprint, question text,
-consent version, expiry, and job seeker's subject. The API derives candidate
+consent version, original capture lease token, expiry, and job seeker's
+subject. Approval is allowed after the browser lease expires only while the
+original dispatch is in durable `needs_human` state and has no linked retry. The API derives candidate
 identity from a verified OIDC subject and refuses mismatches, expired prompts,
 or revoked consent.
 
