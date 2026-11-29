@@ -1,7 +1,8 @@
-import type { BrowserContext, ElementHandle, Page } from "playwright";
+import type { BrowserContext, ElementHandle, Frame, Page } from "playwright";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
+import { isExactGreenhouseEmbed } from "./greenhouse-frame.js";
 
 export interface BrowserControl {
   ref: string;
@@ -21,11 +22,34 @@ export interface BrowserSnapshot {
   visibleText?: string;
 }
 
+async function usableApplicationFrame(handle: ElementHandle<HTMLIFrameElement>): Promise<boolean> {
+  try {
+    if (!await handle.isVisible()) return false;
+    return await handle.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      if (bounds.width < 100 || bounds.height < 100) return false;
+      for (let node: Element | null = element; node; node = node.parentElement) {
+        if (node.hasAttribute("hidden") || node.hasAttribute("inert")
+          || node.getAttribute("aria-hidden") === "true") return false;
+        const style = getComputedStyle(node);
+        if (style.display === "none" || style.visibility !== "visible"
+          || Number(style.opacity) < 0.1) return false;
+      }
+      return true;
+    });
+  } catch { return false; }
+}
+
 export class AgentBrowser {
   private page: Page | undefined;
   private routingReady = false;
+  private frameReadOnlyArmed = false;
+  private blockedFrameWrites = 0;
   private generation = 0;
   private controls = new Map<string, ElementHandle<HTMLElement>>();
+  private selectedFrame: { frame: Frame; iframe: ElementHandle<HTMLIFrameElement>;
+    url: string; parentUrl: string;
+    boardToken: string; requisitionId: string } | undefined;
 
   constructor(
     private readonly context: BrowserContext,
@@ -37,12 +61,38 @@ export class AgentBrowser {
     return this.requirePage().url();
   }
 
+  /** Arm a one-way network write fence before loading an employer page. A
+   * frame cannot be selected without this fence, since even a harmless-looking
+   * button or field change can issue a script POST. The owned context must also
+   * be created with serviceWorkers: "block". */
+  async armReadOnlyFrameActions(): Promise<void> {
+    if (this.frameReadOnlyArmed) return;
+    if (this.page || this.context.pages().some(page => page.url() !== "about:blank")
+      || this.context.serviceWorkers().length) {
+      throw new Error("Read-only frame fence must be armed before navigation in a fresh context");
+    }
+    await this.context.routeWebSocket("**/*", socket => {
+      this.blockedFrameWrites++;
+      socket.close({ code: 1008, reason: "Read-only application frame" });
+    });
+    await this.context.route("**/*", async route => {
+      if (this.selectedFrame || !["GET", "HEAD"].includes(route.request().method().toUpperCase())) {
+        this.blockedFrameWrites++;
+        await route.abort("blockedbyclient");
+        return;
+      }
+      await route.fallback();
+    });
+    this.frameReadOnlyArmed = true;
+  }
+
   async navigate(url: string): Promise<BrowserSnapshot> {
     const destination = new URL(url);
     if (destination.protocol !== "https:" || !this.allowedHosts.has(destination.hostname.toLowerCase())) {
       throw new Error("Navigation destination is outside the approved employer domain");
     }
     this.controls.clear();
+    this.selectedFrame = undefined;
     this.generation += 1;
     if (!this.routingReady) {
       await this.context.route("**/*", async (route) => {
@@ -64,18 +114,55 @@ export class AgentBrowser {
     return this.snapshot();
   }
 
+  /** Select exactly one visible Greenhouse application iframe after the caller
+   * has bound its board and requisition to an official API posting. This only
+   * enables read/fill actions; final submission needs a separate reviewed path. */
+  async selectVerifiedGreenhouseFrame(expected: { boardToken: string;
+    requisitionId: string }): Promise<BrowserSnapshot> {
+    if (!this.frameReadOnlyArmed) throw new Error("Read-only frame fence was not armed");
+    const page = this.requirePage();
+    this.assertAllowedPage();
+    this.controls.clear();
+    this.selectedFrame = undefined;
+    this.generation += 1;
+    if (!this.allowedHosts.has("job-boards.greenhouse.io")) {
+      throw new Error("Greenhouse frame host is not approved");
+    }
+    const matches: Array<{ frame: Frame; iframe: ElementHandle<HTMLIFrameElement> }> = [];
+    for (const handle of await page.locator("iframe").elementHandles()) {
+      const iframe = handle as ElementHandle<HTMLIFrameElement>;
+      if (!await usableApplicationFrame(iframe)) continue;
+      const src = await handle.getAttribute("src");
+      if (!src) continue;
+      const resolved = new URL(src, page.url()).href;
+      if (!isExactGreenhouseEmbed(resolved, expected)) continue;
+      const frame = await handle.contentFrame();
+      if (!frame || frame.parentFrame() !== page.mainFrame()
+        || frame.url() !== resolved || !isExactGreenhouseEmbed(frame.url(), expected)) continue;
+      matches.push({ frame, iframe });
+    }
+    if (matches.length !== 1) throw new Error("Verified Greenhouse frame is missing or ambiguous");
+    this.selectedFrame = { ...matches[0]!, url: matches[0]!.frame.url(), parentUrl: page.url(),
+      boardToken: expected.boardToken, requisitionId: expected.requisitionId };
+    return this.snapshot();
+  }
+
   async snapshot(): Promise<BrowserSnapshot> {
     const page = this.requirePage();
     this.assertAllowedPage();
     this.controls.clear();
     this.generation += 1;
-    const pageText = await page.evaluate(() => {
+    if (this.frameReadOnlyArmed && this.blockedFrameWrites) {
+      throw new Error("Application page attempted network activity in read-only frame mode");
+    }
+    const surface = this.selectedFrame ? await this.assertSelectedFrame() : page;
+    const pageText = await surface.evaluate(() => {
       const text = document.body?.innerText ?? "";
       return { text: text.slice(0, 50_000), overflow: text.length > 50_000 };
     });
     if (pageText.overflow) throw new Error("Application page text exceeds the safe snapshot limit");
     const visibleText = pageText.text;
-    const handles = await page.locator("a, button, input, textarea, select, [role=button]").elementHandles();
+    const handles = await surface.locator("a, button, input, textarea, select, [role=button]").elementHandles();
     const controls: BrowserControl[] = [];
     for (const handle of handles) {
       if (!(await handle.isVisible())) continue;
@@ -104,11 +191,12 @@ export class AgentBrowser {
       controls.push({ ref, tag, role, name: name.trim(), type, value,
         required: metadata.required, options: metadata.options });
     }
-    return { url: page.url(), title: await page.title(), controls, visibleText };
+    return { url: this.selectedFrame?.url ?? page.url(), title: await page.title(), controls, visibleText };
   }
 
   async act(ref: string, action: "click" | "fill" | "select" | "upload", value?: string): Promise<BrowserSnapshot> {
     const page = this.requirePage();
+    if (this.selectedFrame) await this.assertSelectedFrame();
     const handle = this.controls.get(ref);
     if (!handle || !ref.startsWith(`${this.generation}:`)) throw new Error("Stale browser control reference");
     this.controls.clear();
@@ -142,8 +230,15 @@ export class AgentBrowser {
     else throw new Error("This browser action requires a value");
     const pages = this.context.pages();
     const popup = pages.find((candidate) => !existingPages.has(candidate) && !candidate.isClosed());
-    if (popup) this.page = popup;
+    if (popup) {
+      if (this.selectedFrame) {
+        await popup.close();
+        throw new Error("Embedded form opened another page");
+      }
+      this.page = popup;
+    }
     this.assertAllowedPage();
+    if (this.selectedFrame) await this.assertSelectedFrame();
     return this.snapshot();
   }
 
@@ -203,6 +298,7 @@ export class AgentBrowser {
   }
 
   private async submitAccountForm(kind: "login" | "registration", email: string, password: string) {
+    if (this.selectedFrame) throw new Error("Embedded frame authentication requires human review");
     if (!email || !password) throw new Error("Portal credentials are unavailable");
     let snapshot = await this.snapshot();
     const initial = this.accountForm(snapshot, kind);
@@ -232,6 +328,7 @@ export class AgentBrowser {
   }
 
   async submit(ref: string, expectedConfirmation: string): Promise<string> {
+    if (this.selectedFrame) throw new Error("Embedded frame submission requires a reviewed adapter");
     if (!expectedConfirmation.trim()) throw new Error("Expected employer confirmation is required");
     const page = this.requirePage();
     const handle = this.controls.get(ref);
@@ -259,6 +356,7 @@ export class AgentBrowser {
   }
 
   async receiptContext(): Promise<string> {
+    if (this.selectedFrame) throw new Error("Embedded frame receipt requires a reviewed adapter");
     this.assertAllowedPage();
     const text = await this.requirePage().evaluate(() => document.body?.innerText ?? "");
     if (text.length > 8_000) throw new Error("Employer receipt text exceeds the verification limit");
@@ -267,6 +365,7 @@ export class AgentBrowser {
 
   /** Owner-only final-click preparation. The caller must persist its intent first. */
   async prepareFinalClick(ref: string): Promise<{ page: Page; click: (timeoutMs?: number) => Promise<void> }> {
+    if (this.selectedFrame) throw new Error("Embedded frame submission requires a reviewed adapter");
     const page = this.requirePage();
     const handle = this.controls.get(ref);
     if (!handle || !ref.startsWith(`${this.generation}:`)) throw new Error("Stale browser control reference");
@@ -298,5 +397,28 @@ export class AgentBrowser {
     if (current.protocol !== "https:" || !this.allowedHosts.has(current.hostname.toLowerCase())) {
       throw new Error("Browser left the approved employer domain");
     }
+  }
+
+  private async assertSelectedFrame(): Promise<Frame> {
+    const selected = this.selectedFrame;
+    const page = this.requirePage();
+    let source: string | null = null;
+    let visible = false;
+    try {
+      source = selected ? await selected.iframe.getAttribute("src") : null;
+      visible = selected ? await usableApplicationFrame(selected.iframe) : false;
+    } catch { /* A detached iframe is no longer trusted. */ }
+    let resolved: string | undefined;
+    try { resolved = source ? new URL(source, page.url()).href : undefined; }
+    catch { /* A malformed iframe source is no longer trusted. */ }
+    if (!selected || !visible || resolved !== selected.url || page.url() !== selected.parentUrl
+      || selected.frame.parentFrame() !== page.mainFrame()
+      || selected.frame.url() !== selected.url
+      || !isExactGreenhouseEmbed(selected.frame.url(), selected)) {
+      this.controls.clear();
+      this.generation += 1;
+      throw new Error("Verified Greenhouse frame changed");
+    }
+    return selected.frame;
   }
 }
