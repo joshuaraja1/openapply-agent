@@ -14,8 +14,9 @@ const taskDefinitionArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/op
 const reviewer = "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh";
 const postUrl = "https://boards.greenhouse.io/acme/jobs/123456/apply";
 const now = 1_800_000_000;
-const entitlement = { kind: "free-grant" as const, subjectId: "user-1",
-  grantId: "fixture", approvedBy: "staging", startsAt: "2020-01-01T00:00:00Z",
+const entitlement = { kind: "semester" as const, subjectId: "user-1",
+  checkoutSessionId: "cs_fixture", paymentIntentId: "pi_fixture",
+  startsAt: "2020-01-01T00:00:00Z",
   endsAt: "2099-01-01T00:00:00Z", revokedAt: null };
 const lead = { status: "open", leadId, job, jobKey: officialJobKey(job),
   canonicalUrl: "https://boards.greenhouse.io/acme/jobs/123456",
@@ -31,8 +32,8 @@ const binding = { candidateId, runId, subjectId: "user-1", leaseToken,
   permitApprovedBy: reviewer, formActionApprovedBy: reviewer,
   permitReviewedPostingUrl: lead.canonicalUrl, permitApprovedAtEpoch: now - 60,
   formActionReviewedAtEpoch: now - 30,
-  entitlement: { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#free-grant#fixture",
-    record: entitlement } };
+  entitlement: { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#semester#cs_fixture",
+    record: entitlement }, entitlementRevision: "00000000-0000-4000-8000-000000000006" };
 
 function canceled() {
   const error = new Error("Claim exists") as Error & {
@@ -45,6 +46,7 @@ function canceled() {
 function fixture(currentLead: unknown = lead, taskChanged = false, dispatchChanged = false) {
   let claimed = false;
   let storedEntitlement: unknown = entitlement;
+  let storedRevision = binding.entitlementRevision;
   const commands: unknown[] = [];
   const send = vi.fn(async (command: unknown) => {
     commands.push(command);
@@ -54,6 +56,9 @@ function fixture(currentLead: unknown = lead, taskChanged = false, dispatchChang
       item.ConditionCheck?.TableName === "entitlement-table")?.ConditionCheck;
     if (JSON.stringify(entitlementCheck?.ExpressionAttributeValues?.[":approvedRecord"])
       !== JSON.stringify(storedEntitlement)) throw canceled();
+    const stateCheck = command.input.TransactItems?.find(item =>
+      item.ConditionCheck?.Key?.sk === "ACCESS_STATE")?.ConditionCheck;
+    if (stateCheck?.ExpressionAttributeValues?.[":revision"] !== storedRevision) throw canceled();
     if (taskChanged || dispatchChanged) throw canceled();
     if (claimed) throw canceled();
     claimed = true;
@@ -65,7 +70,8 @@ function fixture(currentLead: unknown = lead, taskChanged = false, dispatchChang
     () => now * 1000);
   return { claim, commands, send, claimed: () => claimed,
     revokeEntitlement: () => { storedEntitlement = { ...entitlement,
-      revokedAt: "2026-11-29T00:00:00Z" }; } };
+      revokedAt: "2026-11-29T00:00:00Z" }; storedRevision = "00000000-0000-4000-8000-000000000007"; },
+    replaceAnotherEntitlement: () => { storedRevision = "00000000-0000-4000-8000-000000000008"; } };
 }
 
 describe("trusted durable employer send claim", () => {
@@ -104,7 +110,8 @@ describe("trusted durable employer send claim", () => {
       { pk: `CANDIDATE#${candidateId}`, sk: `REVIEWED_FORM_ACTION#${runId}` },
       { pk: `LEAD#${leadId}`, sk: "VERIFIED" },
       { pk: `CANDIDATE#${candidateId}`, sk: officialJobKey(job) },
-      { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#free-grant#fixture" },
+      { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#semester#cs_fixture" },
+      { pk: "SUBJECT#user-1", sk: "ACCESS_STATE" },
     ]);
     const expressions = checks.map(item => item.ConditionCheck?.ConditionExpression ?? "").join(" ");
     for (const field of ["consentVersion", "ownerToken", "receiptArtifactId",
@@ -133,6 +140,8 @@ describe("trusted durable employer send claim", () => {
       .toEqual({ "#record": "record" });
     expect(checks[10]?.ConditionCheck?.ExpressionAttributeValues)
       .toMatchObject({ ":approvedRecord": entitlement });
+    expect(checks[11]?.ConditionCheck?.ExpressionAttributeValues)
+      .toMatchObject({ ":revision": binding.entitlementRevision });
   });
 
   it("rejects a changed or embedded lead before any claim", async () => {
@@ -195,6 +204,24 @@ describe("trusted durable employer send claim", () => {
     expect(await f.claim.claimOneSend(binding)).toBe(false);
     expect(f.claimed()).toBe(false);
     expect(f.commands.some(command => command instanceof TransactWriteCommand)).toBe(true);
+  });
+
+  it("rejects a different paid entitlement replacement after preflight", async () => {
+    const f = fixture();
+    f.replaceAnotherEntitlement();
+    expect(await f.claim.claimOneSend(binding)).toBe(false);
+    expect(f.claimed()).toBe(false);
+  });
+
+  it("does not authorize real sending from an unfenced free grant", async () => {
+    const f = fixture();
+    const free = { kind: "free-grant" as const, subjectId: "user-1",
+      grantId: "beta", approvedBy: "staging", startsAt: "2020-01-01T00:00:00Z",
+      endsAt: "2099-01-01T00:00:00Z", revokedAt: null };
+    expect(await f.claim.claimOneSend({ ...binding,
+      entitlement: { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#free-grant#beta",
+        record: free } })).toBe(false);
+    expect(f.commands.some(command => command instanceof TransactWriteCommand)).toBe(false);
   });
 
   it("rejects a borrowed or expired entitlement before a claim transaction", async () => {

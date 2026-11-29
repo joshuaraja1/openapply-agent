@@ -25,9 +25,11 @@ const lead = { pk: `LEAD#${leadId}`, sk: "VERIFIED", status: "open", leadId, job
     title: "Engineer", company: "Acme", location: "Remote",
     descriptionText: "Build services", sourcePublishedAt: null } };
 const reviewedLeadFingerprint = officialLeadReviewFingerprint(lead);
-const entitlement = { kind: "free-grant" as const, subjectId: "user-1",
-  grantId: "fixture", approvedBy: "staging", startsAt: "2020-01-01T00:00:00Z",
+const entitlement = { kind: "semester" as const, subjectId: "user-1",
+  checkoutSessionId: "cs_fixture", paymentIntentId: "pi_fixture",
+  startsAt: "2020-01-01T00:00:00Z",
   endsAt: "2099-01-01T00:00:00Z", revokedAt: null };
+const revision = "00000000-0000-4000-8000-000000000006";
 
 function fixture() {
   const rows = new Map<string, Record<string, unknown>>();
@@ -49,16 +51,27 @@ function fixture() {
     reviewedAtEpoch: nowEpoch - 30, expiresAtEpoch: nowEpoch + 300 });
   put({ pk, sk: jobKey, state: "submit_intent", runId, ownerToken: leaseToken,
     consentVersion: 1, receiptArtifactId });
+  put({ pk: "SUBJECT#user-1", sk: "ACCESS_STATE", revision });
   let eligible = true;
-  let entitlementSk = "ENTITLEMENT#free-grant#fixture";
+  let includeFreeGrant = false;
+  let entitlementSk = "ENTITLEMENT#semester#cs_fixture";
+  let changeDuringQuery = false;
   const send = vi.fn(async (command: unknown) => {
     if (command instanceof GetCommand) {
       expect(command.input.ConsistentRead).toBe(true);
       const key = command.input.Key as { pk: string; sk: string };
       return { Item: rows.get(`${key.pk}|${key.sk}`) };
     }
-    if (command instanceof QueryCommand) return { Items: eligible ? [{ pk: "SUBJECT#user-1",
-      sk: entitlementSk, record: entitlement }] : [] };
+    if (command instanceof QueryCommand) {
+      if (changeDuringQuery) put({ pk: "SUBJECT#user-1", sk: "ACCESS_STATE",
+        revision: "00000000-0000-4000-8000-000000000007" });
+      return { Items: eligible ? [{ pk: "SUBJECT#user-1",
+        sk: entitlementSk, record: entitlement },
+      ...(includeFreeGrant ? [{ pk: "SUBJECT#user-1", sk: "ENTITLEMENT#free-grant#beta",
+        record: { kind: "free-grant", subjectId: "user-1", grantId: "beta",
+          approvedBy: "admin", startsAt: "2020-01-01T00:00:00Z",
+          endsAt: "2100-01-01T00:00:00Z", revokedAt: null } }] : [])] : [] };
+    }
     throw new Error("Unexpected ledger mutation");
   });
   const reader = new DynamoTrustedEmployerBinding(
@@ -71,7 +84,9 @@ function fixture() {
     put({ ...current, ...values });
   };
   return { rows, put, patch, load, send, revokeEntitlement: () => { eligible = false; },
-    setEntitlementKey: (value: string) => { entitlementSk = value; } };
+    setEntitlementKey: (value: string) => { entitlementSk = value; },
+    changeRevisionDuringQuery: () => { changeDuringQuery = true; },
+    addFreeGrant: () => { includeFreeGrant = true; } };
 }
 
 describe("trusted employer POST binding", () => {
@@ -83,8 +98,8 @@ describe("trusted employer POST binding", () => {
       reviewedLeadFingerprint, consentVersion: 1,
       permitReviewedPostingUrl: canonicalUrl, permitApprovedAtEpoch: nowEpoch - 60,
       taskDefinitionArn: taskArn, postUrl, receiptArtifactId,
-      entitlement: { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#free-grant#fixture",
-        record: entitlement } });
+      entitlement: { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#semester#cs_fixture",
+        record: entitlement }, entitlementRevision: revision });
     expect(f.send.mock.calls.some(([command]) => command instanceof QueryCommand)).toBe(true);
   });
 
@@ -137,5 +152,26 @@ describe("trusted employer POST binding", () => {
     const f = fixture();
     f.setEntitlementKey("ENTITLEMENT#grant");
     await expect(f.load()).resolves.toBeNull();
+  });
+
+  it("rejects a paid replacement during the paginated entitlement read", async () => {
+    const f = fixture();
+    f.changeRevisionDuringQuery();
+    await expect(f.load()).resolves.toBeNull();
+  });
+
+  it("fails closed when the reconciler revision row is absent", async () => {
+    const f = fixture();
+    f.rows.delete("SUBJECT#user-1|ACCESS_STATE");
+    await expect(f.load()).resolves.toBeNull();
+  });
+
+  it("uses paid access when a longer free grant also exists", async () => {
+    const f = fixture();
+    f.addFreeGrant();
+    await expect(f.load()).resolves.toMatchObject({
+      entitlement: { sk: "ENTITLEMENT#semester#cs_fixture" },
+      entitlementRevision: revision,
+    });
   });
 });
