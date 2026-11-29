@@ -131,7 +131,7 @@ export class DynamoCandidateDeletionStore implements CandidateDeletionStore {
       Key: { pk, sk: "LEASE" }, ConsistentRead: true }));
     if (worker.Item && (!Number.isSafeInteger(worker.Item.expiresAt)
       || worker.Item.expiresAt >= nowEpoch)) return true;
-    for (const prefix of ["UPLOAD#", "GRANT#"]) {
+    for (const prefix of ["UPLOAD#", "GRANT#", "RECEIPT_WRITE#"]) {
       let cursor: Record<string, unknown> | undefined;
       for (let page = 0; page < 100; page++) {
         const result = await this.db.send(new QueryCommand({ TableName: this.tableName,

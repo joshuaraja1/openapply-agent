@@ -28,7 +28,16 @@ own.
 
 `AwsTrustedPostEvidence` implements the capture contract's receipt and
 attestation ports but is **unwired**. It requires the durable one-send claim
-before writing the reserved receipt through the envelope-encrypted vault. It
+before writing the reserved receipt through the envelope-encrypted vault. A
+transaction also creates one `RECEIPT_WRITE#<runId>` row with a 960-second
+hold, conditioned on the absent deletion fence and exact claimed send. The
+scheduled deletion worker treats that row as an active writer. A deletion
+that races the S3 write therefore waits until the bounded capture execution
+has ended, then removes **all object versions** under the job seeker's S3
+prefix before removing metadata. An absent or malformed expiry holds deletion
+for repair. The capture role must retain a hard runtime of at most 900 seconds
+and must never be granted to a long-lived container; this timing invariant
+needs an AWS crash and delayed-S3 drill before enabling capture. It
 then re-reads that exact object, compares its plaintext SHA-256, and atomically
 condition-checks the claimed send, reserved submit intent, and deletion fence
 while creating the independent attestation row. It invokes only the exact
@@ -38,9 +47,10 @@ capture contract reports `captured` only when the verifier invocation returns
 the exact JSON string `"confirmed"`. A successful Lambda transport response
 with an empty, malformed, or `"needs_reconciliation"` payload remains
 `needs_reconciliation` and cannot authorize another send. The
-pre-write claim and deletion-fence reads cannot make S3 and DynamoDB atomic,
-so a sender/deletion race and orphan cleanup require a separate staging drill
-before deployment.
+durable write reservation closes the pre-write read/purge race but does not
+make S3 and DynamoDB atomic. A crash after the write leaves evidence for
+reconciliation; deletion eventually purges it after the hold. No failure
+clears the one-send claim or retries the employer POST.
 
 Before enabling this path for real applications:
 

@@ -146,6 +146,25 @@ describe("candidate deletion Dynamo boundary", () => {
     expect(await store.hasActiveWriters(candidateId, 3000)).toBe(false);
   });
 
+  it("holds deletion across a late trusted receipt write and fails closed on malformed expiry", async () => {
+    let expiry: unknown = 1960;
+    const send = vi.fn(async (command: unknown) => command instanceof GetCommand
+      ? { Item: undefined } : command instanceof QueryCommand
+        ? { Items: command.input.ExpressionAttributeValues?.[":prefix"] === "RECEIPT_WRITE#"
+          ? [{ pk, sk: "RECEIPT_WRITE#run", expiresAt: expiry }] : [] } : {});
+    const store = new DynamoCandidateDeletionStore({ send } as unknown as
+      Pick<DynamoDBDocumentClient, "send">, "ledger");
+    expect(await store.hasActiveWriters(candidateId, 1200)).toBe(true);
+    expiry = undefined;
+    expect(await store.hasActiveWriters(candidateId, 2000)).toBe(true);
+    expiry = 1960;
+    expect(await store.hasActiveWriters(candidateId, 2000)).toBe(false);
+    const queries = send.mock.calls.map(([command]) => command).filter(command =>
+      command instanceof QueryCommand) as QueryCommand[];
+    expect(queries.some(query => query.input.ConsistentRead === true
+      && query.input.ExpressionAttributeValues?.[":prefix"] === "RECEIPT_WRITE#")).toBe(true);
+  });
+
   it("requires every candidate task registry row to report stopped before purge", async () => {
     let taskState = "started";
     const send = vi.fn(async (command: unknown) => command instanceof QueryCommand
