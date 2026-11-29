@@ -63,6 +63,17 @@ revocation tombstone; active-task stop; and a recheck immediately before site
 use are still required. Deleting an S3 object alone is insufficient if a task
 has already restored its plaintext state.
 
+The separate staging site-session registry template and Dynamo adapter provide
+conditional create/reconnect, a strongly consistent active read, a durable
+revocation tombstone, and TTL only after an encrypted object's versions are
+purged. The disconnect lifecycle orders tombstone, confirmed task stop, S3
+version purge, then purge confirmation; an interrupted step leaves the
+tombstone for retry. This remains a library contract until the authenticated
+account endpoint and ECS task-stop adapter are wired and deployed. A browser
+task must recheck the active registry revision immediately before using the
+restored session. DynamoDB TTL is asynchronous and never grants or denies
+access by itself.
+
 ## Previously applied jobs
 
 Cookies and cache do not reliably say whether a job application was submitted.
