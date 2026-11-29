@@ -3,6 +3,7 @@ import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateComma
   type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { canonicalSiteHost } from "./hosted-site-session.js";
+import { parseSiteCaptureNonce, parseSiteCapturePublicKey } from "./site-capture-attestation.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const taskArn = z.string().regex(
@@ -14,7 +15,8 @@ const rowSchema = z.strictObject({ pk: z.string(), sk: z.string(),
   candidateId: uuid, handoffId: uuid, siteHost: z.string(),
   state: z.enum(["pending", "consented", "saving", "aborting", "aborted", "saved"]), createdAtEpoch: z.number().int().positive(),
   expiresAtEpoch: z.number().int().positive(), ttlEpoch: z.number().int().positive(),
-  ownerTaskArn: taskArn.optional(), consentedAtEpoch: z.number().int().positive().optional(),
+  ownerTaskArn: taskArn.optional(), capturePublicKey: z.string().optional(),
+  captureNonce: z.string().optional(), consentedAtEpoch: z.number().int().positive().optional(),
   artifactId: uuid.optional(), savedAtEpoch: z.number().int().positive().optional(),
   lifecycleState: z.literal("SAVING").optional(),
   lifecycleDueEpoch: z.number().int().positive().optional() });
@@ -69,6 +71,12 @@ export class DynamoSiteConnectIntents {
       || row.expiresAtEpoch - row.createdAtEpoch !== 600
       || row.ttlEpoch < row.expiresAtEpoch
       || (row.state === "pending" && (row.consentedAtEpoch !== undefined || row.artifactId !== undefined))
+      || (!!row.ownerTaskArn !== !!row.capturePublicKey
+        || !!row.ownerTaskArn !== !!row.captureNonce)
+      || (row.capturePublicKey !== undefined
+        && parseSiteCapturePublicKey(row.capturePublicKey) !== row.capturePublicKey)
+      || (row.captureNonce !== undefined
+        && parseSiteCaptureNonce(row.captureNonce) !== row.captureNonce)
       || (row.state !== "pending" && (!row.ownerTaskArn || row.consentedAtEpoch === undefined))
       || ((row.state === "consented" || row.state === "saving" || row.state === "aborting"
         || row.state === "aborted" || row.state === "saved")
@@ -93,17 +101,22 @@ export class DynamoSiteConnectIntents {
   /** A trusted launcher binds the exact ECS task before the job seeker can
    * consent. An unbound URL cannot become an active site session. */
   async bindOwnerTask(candidateId: string, handoffId: string, ownerTaskArn: string,
+    capturePublicKey: string, captureNonce: string,
     nowEpoch = Math.floor(Date.now() / 1000)): Promise<void> {
     const lookup = key(candidateId, handoffId);
     taskArn.parse(ownerTaskArn);
+    parseSiteCapturePublicKey(capturePublicKey);
+    parseSiteCaptureNonce(captureNonce);
     await this.db.send(new UpdateCommand({ TableName: this.table, Key: lookup,
-      UpdateExpression: "SET ownerTaskArn=:task",
+      UpdateExpression: "SET ownerTaskArn=:task, capturePublicKey=:key, captureNonce=:nonce",
       ConditionExpression: "candidateId=:candidate AND handoffId=:handoff "
         + "AND #state=:pending AND attribute_not_exists(ownerTaskArn) "
+        + "AND attribute_not_exists(capturePublicKey) AND attribute_not_exists(captureNonce) "
         + "AND createdAtEpoch<=:now AND expiresAtEpoch>:now",
       ExpressionAttributeNames: { "#state": "state" },
       ExpressionAttributeValues: { ":candidate": candidateId, ":handoff": handoffId,
-        ":pending": "pending", ":task": ownerTaskArn, ":now": nowEpoch } }));
+        ":pending": "pending", ":task": ownerTaskArn, ":key": capturePublicKey,
+        ":nonce": captureNonce, ":now": nowEpoch } }));
   }
 
   /** Called only after the signed-in job seeker explicitly clicks Save on the
@@ -118,6 +131,7 @@ export class DynamoSiteConnectIntents {
       UpdateExpression: "SET #state=:consented, consentedAtEpoch=:now",
       ConditionExpression: "candidateId=:candidate AND handoffId=:handoff AND siteHost=:host "
         + "AND #state=:pending AND attribute_exists(ownerTaskArn) "
+        + "AND attribute_exists(capturePublicKey) AND attribute_exists(captureNonce) "
         + "AND createdAtEpoch<=:now AND expiresAtEpoch>:now",
       ExpressionAttributeNames: { "#state": "state" },
       ExpressionAttributeValues: { ":candidate": candidateId, ":handoff": handoffId,
@@ -128,7 +142,8 @@ export class DynamoSiteConnectIntents {
     nowEpoch = Math.floor(Date.now() / 1000)): Promise<SiteConnectIntent> {
     const row = await this.read(candidateId, handoffId);
     if (!row || row.siteHost !== canonicalSiteHost(siteHost)
-      || row.state !== "consented" || !row.ownerTaskArn || row.expiresAtEpoch <= nowEpoch) {
+      || row.state !== "consented" || !row.ownerTaskArn || !row.capturePublicKey
+      || !row.captureNonce || row.expiresAtEpoch <= nowEpoch) {
       throw new Error("Site connection consent is unavailable");
     }
     return row;
@@ -145,6 +160,7 @@ export class DynamoSiteConnectIntents {
         + "lifecycleState=:lifecycle, lifecycleDueEpoch=expiresAtEpoch+:drain",
       ConditionExpression: "candidateId=:candidate AND handoffId=:handoff AND siteHost=:host "
         + "AND #state=:consented AND attribute_exists(ownerTaskArn) "
+        + "AND attribute_exists(capturePublicKey) AND attribute_exists(captureNonce) "
         + "AND attribute_not_exists(artifactId) AND expiresAtEpoch>:now",
       ExpressionAttributeNames: { "#state": "state" },
       ExpressionAttributeValues: { ":candidate": candidateId, ":handoff": handoffId,
@@ -155,11 +171,14 @@ export class DynamoSiteConnectIntents {
   }
 
   async requireSaving(candidateId: string, handoffId: string, siteHost: string,
-    artifactId: string, ownerTaskArn: string,
+    artifactId: string, ownerTaskArn: string, capturePublicKey: string,
+    captureNonce: string,
     nowEpoch = Math.floor(Date.now() / 1000)): Promise<SiteConnectIntent> {
     const row = await this.read(candidateId, handoffId);
     if (!row || row.siteHost !== canonicalSiteHost(siteHost) || row.state !== "saving"
       || row.artifactId !== uuid.parse(artifactId) || row.ownerTaskArn !== taskArn.parse(ownerTaskArn)
+      || row.capturePublicKey !== parseSiteCapturePublicKey(capturePublicKey)
+      || row.captureNonce !== parseSiteCaptureNonce(captureNonce)
       || row.expiresAtEpoch <= nowEpoch) throw new Error("Site save reservation is unavailable");
     return row;
   }

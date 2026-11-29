@@ -50,6 +50,14 @@ describe("site connection account composition", () => {
     expect(value.intents.begin).not.toHaveBeenCalled();
   });
 
+  it("reports an expired active row as expired until its state is purged", async () => {
+    const value = fixture();
+    value.registry.read.mockResolvedValue({ ...row, expiresAtEpoch: now });
+    expect((await value.service.list(candidate)).connections).toEqual([
+      { host: "jobs.example.com", status: "expired", expiresAt: new Date(now * 1000).toISOString() },
+    ]);
+  });
+
   it("records explicit save consent for only the pending exact handoff", async () => {
     const value = fixture();
     expect(await value.service.consentToSave(candidate, handoff, "jobs.example.com"))

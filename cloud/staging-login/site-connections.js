@@ -15,7 +15,7 @@ function validSites(payload) {
   const connected = new Set();
   for (const site of payload.connections) {
     if (!site || typeof site.host !== 'string' || !supported.has(site.host)
-      || connected.has(site.host) || !['active', 'revoking'].includes(site.status)
+      || connected.has(site.host) || !['active', 'expired', 'revoking'].includes(site.status)
       || (site.expiresAt !== undefined && (typeof site.expiresAt !== 'string'
         || !Number.isFinite(Date.parse(site.expiresAt))))) throw new Error('Invalid response');
     connected.add(site.host);
@@ -65,9 +65,10 @@ export function attachSiteConnections(auth) {
         const heading = document.createElement('h3'); heading.textContent = site.host;
         const detail = document.createElement('p');
         detail.textContent = site.status === 'revoking' ? 'Disconnect in progress.'
-          : site.expiresAt ? `Connected until ${new Date(site.expiresAt).toLocaleDateString()}.` : 'Connected.';
+          : site.status === 'expired' ? 'Session expired. Disconnect to remove its saved state.'
+            : site.expiresAt ? `Connected until ${new Date(site.expiresAt).toLocaleDateString()}.` : 'Connected.';
         row.append(heading, detail);
-        if (site.status === 'active') {
+        if (site.status === 'active' || site.status === 'expired') {
           const button = document.createElement('button'); button.type = 'button';
           button.className = 'secondary'; button.textContent = 'Disconnect';
           button.addEventListener('click', async () => {
