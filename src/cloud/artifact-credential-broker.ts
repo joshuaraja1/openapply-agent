@@ -73,24 +73,29 @@ export interface ArtifactBrokerConfiguration {
 /** The assumed role has a bucket/key ceiling of its own. This inline session
  * policy intersects that ceiling and narrows one task to its trusted run input. */
 export function candidateArtifactSessionPolicy(candidateId: string, runId: string,
-  profileArtifactId: string, config: ArtifactBrokerConfiguration): string {
+  profileArtifactId: string, config: ArtifactBrokerConfiguration,
+  handoffArtifactId?: string): string {
   const id = uuid.parse(candidateId);
-  uuid.parse(runId);
+  const run = uuid.parse(runId);
   const profileId = uuid.parse(profileArtifactId);
+  const handoffId = handoffArtifactId === undefined ? undefined : uuid.parse(handoffArtifactId);
   if (!/^[a-z0-9][a-z0-9.-]{2,62}$/.test(config.artifactBucket)
     || !/^arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:key\/[a-f0-9-]+$/.test(config.kmsKeyArn)) {
     throw new Error("Artifact broker storage configuration is invalid");
   }
   return JSON.stringify({ Version: "2012-10-17", Statement: [
     { Effect: "Allow", Action: ["s3:GetObject"],
-      Resource: `arn:aws:s3:::${config.artifactBucket}/${artifactObjectKey(id, profileId)}` },
+      Resource: [
+        `arn:aws:s3:::${config.artifactBucket}/${artifactObjectKey(id, profileId)}`,
+        ...(handoffId ? [`arn:aws:s3:::${config.artifactBucket}/${handoffObjectKey(id, run, handoffId)}`] : []),
+      ] },
     { Effect: "Allow", Action: ["kms:Decrypt"],
       Resource: config.kmsKeyArn,
       Condition: { StringEquals: {
         "kms:EncryptionContext:application": "openapply",
         "kms:EncryptionContext:version": "1",
         "kms:EncryptionContext:candidateId": id,
-        "kms:EncryptionContext:artifactId": profileId,
+        "kms:EncryptionContext:artifactId": handoffId ? [profileId, handoffId] : profileId,
       }, Null: { "kms:EncryptionContext:purpose": "true" } } },
     // The worker creates a fresh encrypted receipt or handoff before the
     // broker accepts its exact reserved object key. It never gets S3 Put.
@@ -246,7 +251,9 @@ export async function issueCandidateArtifactCredentials(token: string, leaseToke
       leaseToken: string, nowEpoch: number): Promise<void> };
     clock: () => number;
     sts: Pick<STSClient, "send">;
-  }): Promise<ScopedArtifactCredentials> {
+    handoffs?: { readNeedsHumanPointer(candidateId: string, runId: string): Promise<{
+      artifactId: string; sha256: string } | undefined> };
+  }, handoffPointer?: { artifactId: string; sha256: string }): Promise<ScopedArtifactCredentials> {
   const claims = verifyArtifactRunCapability(token, secret, nowEpoch);
   uuid.parse(leaseToken);
   if (!/^arn:aws[a-z-]*:iam::\d{12}:role\/[A-Za-z0-9+=,.@_\/-]+$/.test(config.dataRoleArn)) {
@@ -259,6 +266,19 @@ export async function issueCandidateArtifactCredentials(token: string, leaseToke
   const run = await ports.admission.loadIdentity(claims.candidateId, claims.runId);
   const profileArtifactId = uuid.parse(await ports.admission.loadProfileArtifactId(
     claims.candidateId, claims.runId));
+  const exactHandoff = async () => {
+    if (!handoffPointer) return undefined;
+    const artifactId = uuid.parse(handoffPointer.artifactId);
+    if (!/^[a-f0-9]{64}$/.test(handoffPointer.sha256)) {
+      throw new Error("Handoff pointer unavailable");
+    }
+    const stored = await ports.handoffs?.readNeedsHumanPointer(claims.candidateId, claims.runId);
+    if (stored?.artifactId !== artifactId || stored.sha256 !== handoffPointer.sha256) {
+      throw new Error("Handoff pointer unavailable");
+    }
+    return artifactId;
+  };
+  const handoffArtifactId = await exactHandoff();
   const entitlements = await ports.billing.loadEntitlements(run.subjectId);
   const finalEpoch = freshEpoch(ports.clock);
   verifyArtifactRunCapability(token, secret, finalEpoch);
@@ -269,6 +289,7 @@ export async function issueCandidateArtifactCredentials(token: string, leaseToke
   }
   if (await ports.admission.loadProfileArtifactId(claims.candidateId, claims.runId)
     !== profileArtifactId) throw new Error("Task artifact input changed");
+  if (await exactHandoff() !== handoffArtifactId) throw new Error("Handoff pointer changed");
   // Deletion observes this row before it can purge. A failed reservation must
   // never result in an STS credential, even if all prior checks succeeded.
   await ports.grantFence.reserve(claims.candidateId, claims.runId, leaseToken, finalEpoch);
@@ -277,7 +298,7 @@ export async function issueCandidateArtifactCredentials(token: string, leaseToke
     RoleSessionName: `oa-${claims.runId.slice(0, 8)}`,
     DurationSeconds: 900,
     Policy: candidateArtifactSessionPolicy(claims.candidateId, claims.runId,
-      profileArtifactId, config),
+      profileArtifactId, config, handoffArtifactId),
   }));
   const credentials = result.Credentials;
   if (!credentials?.AccessKeyId || !credentials.SecretAccessKey || !credentials.SessionToken
