@@ -97,8 +97,8 @@ function trustedGreenhouseUrl(raw: string): string {
   return url.href;
 }
 
-/** This slice is not wired to a browser task or AWS role. The capture service,
- * not the browser, owns the one upstream POST and encrypted receipt bytes. */
+/** The separately gated capture service, not the browser, owns the one
+ * upstream POST and encrypted receipt bytes. */
 export async function captureTrustedGreenhousePost(request: InterceptedEmployerPost,
   ports: TrustedEmployerPostPorts, callerTaskArn: string): Promise<EmployerPostOutcome> {
   const candidateId = uuid.parse(request.candidateId).toLowerCase();

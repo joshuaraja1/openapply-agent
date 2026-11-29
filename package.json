@@ -59,6 +59,7 @@
     "build:artifact-broker-lambda": "esbuild src/cloud/aws-artifact-credential-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-artifact-credential-lambda.cjs",
     "build:trusted-receipt-verifier-lambda": "esbuild src/cloud/aws-trusted-receipt-verifier-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-trusted-receipt-verifier-lambda.cjs",
     "build:trusted-greenhouse-read-lambda": "esbuild src/cloud/aws-trusted-greenhouse-read-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-trusted-greenhouse-read-lambda.cjs",
+    "build:trusted-greenhouse-post-lambda": "esbuild src/cloud/aws-trusted-greenhouse-post-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-trusted-greenhouse-post-lambda.cjs",
     "build:fargate-launcher-lambda": "esbuild src/cloud/aws-fargate-launcher-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-fargate-launcher-lambda.cjs",
     "build:official-lead-sync-lambda": "esbuild src/cloud/aws-official-lead-sync-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-official-lead-sync-lambda.cjs",
     "build:approval-recovery-lambda": "esbuild src/hosted/aws-approval-recovery-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-approval-recovery-lambda.cjs",
@@ -80,7 +81,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "npm run typecheck && npm test && node --test scripts/stripe-sandbox-smoke.test.mjs scripts/aws-reviewed-network-preflight.test.mjs scripts/aws-synthetic-gateway-preflight.test.mjs scripts/aws-approval-recovery-index-preflight.test.mjs scripts/aws-owner-dns-boundary-preflight.test.mjs scripts/aws-owner-observability-preflight.test.mjs && npm run build"
+    "check": "npm run typecheck && npm test && node --test scripts/stripe-sandbox-smoke.test.mjs scripts/aws-reviewed-network-preflight.test.mjs scripts/aws-synthetic-gateway-preflight.test.mjs scripts/aws-approval-recovery-index-preflight.test.mjs scripts/aws-owner-dns-boundary-preflight.test.mjs scripts/aws-owner-observability-preflight.test.mjs scripts/aws-trusted-post-code-preflight.test.mjs && npm run build"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1178.0",
@@ -97,6 +98,7 @@
     "@napi-rs/keyring": "^2.1.2",
     "htmlparser2": "^12.0.0",
     "jose": "^6.2.18",
+    "parse5": "^8.0.0",
     "pdfjs-dist": "^6.5.438",
     "playwright": "^1.65.1",
     "stripe": "^23.2.0",
