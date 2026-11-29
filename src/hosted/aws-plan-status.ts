@@ -1,6 +1,7 @@
-import { QueryCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, QueryCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { hostedEntitlementSchema, hostedEntitlementStorageKey,
   type HostedEntitlement } from "./entitlement.js";
+import { entitlementStateKey, entitlementStateSchema } from "./entitlement-state.js";
 
 export interface CanonicalEntitlementRow {
   pk: string;
@@ -64,5 +65,22 @@ export class DynamoCandidatePlanStatus {
       cursor = page.LastEvaluatedKey;
     } while (cursor);
     return rows;
+  }
+
+  /** A paginated query is not an atomic snapshot. Read the reconciler revision
+   * before and after it so a paid replacement during pagination fails closed. */
+  async loadStablePaidRows(subjectId: string): Promise<{
+    revision: string; rows: readonly CanonicalEntitlementRow[] } | null> {
+    const state = async () => entitlementStateSchema.safeParse((await this.db.send(
+      new GetCommand({ TableName: this.tableName,
+        Key: { pk: `SUBJECT#${subjectId}`, sk: entitlementStateKey },
+        ConsistentRead: true }))).Item);
+    const before = await state();
+    if (!before.success || before.data.pk !== `SUBJECT#${subjectId}`) return null;
+    const rows = await this.loadCanonicalEntitlementRows(subjectId);
+    const after = await state();
+    if (!after.success || after.data.pk !== before.data.pk
+      || after.data.revision !== before.data.revision) return null;
+    return { revision: before.data.revision, rows };
   }
 }

@@ -42,10 +42,12 @@ ledger write access. The one-send claim transactionally rechecks these fields,
 including `verifiedAtEpoch`; a reader preflight alone cannot prevent a race
 with revocation or lead refresh.
 
-The durable one-send claim condition-checks the exact selected billing
-entitlement row in its separate table. A different newly inserted entitlement
-row is not covered by that condition; a subject-level authorization fence
-remains a production prerequisite. The capture contract remains unwired.
+The durable one-send claim condition-checks the exact selected paid billing
+entitlement row and a subject revision advanced by every reconciler-paid
+replacement. The reader rejects a missing or unstable revision. Free grants
+cannot authorize real sending until a trusted grant writer joins the revision
+protocol. See `docs/subject-entitlement-fence.md`. The capture contract remains
+unwired.
 
 The current Fargate task has outbound network access. Moving the approved POST
 to another Lambda alone would not stop a compromised browser task from sending
