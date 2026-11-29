@@ -15,6 +15,16 @@ describe("requisition binding", () => {
       "Example Co Software Engineer application"), job)).toBe(false);
   });
 
+  it("binds the job segment when the board token repeats the requisition ID", () => {
+    const repeated = { ...job, applicationUrl: "https://boards.greenhouse.io/123456/jobs/123456" };
+    expect(isOriginalRequisition(page(repeated.applicationUrl), repeated)).toBe(true);
+    expect(isOriginalRequisition(page(`${repeated.applicationUrl}/apply`), repeated)).toBe(true);
+    expect(isOriginalRequisition(page("https://boards.greenhouse.io/123456/jobs/654321"), repeated))
+      .toBe(false);
+    expect(hasUnboundReceiptUrl(repeated.id, repeated.applicationUrl,
+      "https://boards.greenhouse.io/123456/jobs/654321/thank-you")).toBe(true);
+  });
+
   it("rejects changed generic URLs even when unrelated page text mentions the role", () => {
     const generic = { ...job, id: "test:runner:1", applicationUrl: "https://jobs.example.com/apply" };
     expect(isOriginalRequisition(page(generic.applicationUrl), generic)).toBe(false);
