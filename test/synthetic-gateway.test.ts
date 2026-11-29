@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { makeSyntheticGateway } from "../src/cloud/synthetic-gateway.mjs";
+import { runSyntheticGatewayDrill } from "../src/cloud/synthetic-gateway-client.mjs";
 
 const token = "synthetic-only-token-with-at-least-32-bytes";
 
@@ -12,6 +13,7 @@ describe("synthetic private gateway", () => {
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("No server address");
       const url = `http://127.0.0.1:${address.port}`;
+      await expect(runSyntheticGatewayDrill(`${url}/`, token)).resolves.toBeUndefined();
       expect((await fetch(`${url}/synthetic/fixture`)).status).toBe(403);
       expect((await fetch(`${url}/synthetic/fixture`, {
         headers: { "x-openapply-drill-token": "wrong" },
@@ -49,6 +51,8 @@ describe("synthetic private gateway", () => {
     expect(template).toContain("GatewayTaskRole:");
     expect(template).toContain("GatewayTaskSecurityGroup:");
     expect(template).toContain("ReviewedToGatewayEgress:");
+    expect(template).toContain("SyntheticDrillClientTaskDefinition:");
+    expect(template).toContain("OPENAPPLY_SYNTHETIC_GATEWAY_URL");
     expect(template).not.toMatch(/NatGateway|InternetGateway|CidrIp:\s*0\.0\.0\.0\/0|Action:\s*(?:s3:PutObject|dynamodb:UpdateItem)/);
   });
 });
