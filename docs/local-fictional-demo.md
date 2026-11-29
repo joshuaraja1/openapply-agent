@@ -28,7 +28,11 @@ To run the focused recovery and verification acceptance tests:
 OPENAPPLY_BROWSER_E2E=1 npx vitest run test/fixture-browser.e2e.test.ts test/local-demo-browser-restart.e2e.test.ts test/local-demo-workflow.test.ts test/demo-browser-session-manager.test.ts test/demo-managed-browser.e2e.test.ts test/demo-interactive-dashboard.e2e.test.ts test/verification-service.test.ts
 ```
 
-The fake mailbox tests use an encrypted state store and fictional messages. They cover two simultaneous requests, missed and duplicate event hints, one-time code consumption, expiry, ambiguous messages, and reopening provider state. The one-shot demo also correlates two fictional messages through that provider without printing codes. The simulated ATS form does not yet require a code. Live Gmail OAuth/watch renewal is not part of the demo.
+The fake mailbox tests use an encrypted state store and fictional messages. They cover two simultaneous requests, missed and duplicate event hints, one-time code consumption, expiry, ambiguous messages, and reopening provider state. The one-shot demo also correlates two fictional messages through that provider without printing codes. The separate `test/local-demo-email.e2e.test.ts` runs a simulated ATS code field: two applications park on separate email challenges, a third completes, and later workers reconcile and fill each code once. Live Gmail OAuth and Pub/Sub delivery are not part of the demo.
+
+The local journal's `pauseUser`, `resumeUser`, and `revokeUser` methods have durable fixture tests. They are internal test controls, not an authenticated product API. A paused user has no new dispatch; a revoked user's unstarted applications are cancelled. If revocation races with a committed submit intent, the outcome stays visible for receipt reconciliation and must not be retried blindly. A missing or ambiguous fixture receipt remains `SUBMISSION_UNKNOWN` for manual investigation. The demo does not expose a production operator command to force it to success.
+
+Stop `demo:interactive` with Ctrl-C. Its loopback fixture server and dashboard then exit. The printed temporary directory holds only fictional profile, PDFs, encrypted fake mailbox state, and the SQLite journal; delete that directory when no longer needed. The Docker Compose run is a one-shot acceptance test, not a service that needs to remain running on this Mac.
 
 ## Container definition
 
