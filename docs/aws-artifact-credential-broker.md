@@ -23,8 +23,14 @@ capability and strongly consistent run identity, per-run consent, live lease
 owner/run/expiry, and that the job is not confirmed or uncertain. It checks
 paid/free access, repeats the lease/terminal-state check, then assumes a
 dedicated data role for 900 seconds. The inline STS policy permits Get only
-under that candidate's reviewed `artifacts/*` input prefix. KMS
-GenerateDataKey/Decrypt requires the candidate's OpenApply encryption context.
+for the exact approved profile object ID in that run's trusted ledger row.
+The broker reads that ID twice across billing and lease checks and fails closed
+if it changes. The job-specific résumé PDF is generated from the profile in
+the private task directory; it is not a second stored input artifact. KMS
+Decrypt is bound to that profile artifact ID and the candidate's OpenApply
+encryption context. KMS GenerateDataKey remains candidate-scoped so the worker
+can encrypt a new receipt or browser handoff. Only the broker can write either
+envelope to S3. The worker cannot read arbitrary handoff objects.
 The data role and its session policy intersect. The worker's STS grant has **no
 S3 PutObject permission**. For a receipt, the worker encrypts evidence with
 the scoped KMS grant, then directly invokes the broker with a bounded encrypted
@@ -57,7 +63,8 @@ to CloudFormation. Its `SecretString` is a base64-encoded random 32-byte key.
 ## Threat model
 
 - A compromised candidate browser task can use its own 15-minute grant to read
-  that candidate's reviewed input artifacts and operate KMS for that candidate.
+  only the exact reviewed profile bound to its run. It can generate a KMS data
+  key for that candidate, but can decrypt only that profile artifact ID.
   It cannot Put, list, or delete S3 objects using task or STS credentials. A
   brokered receipt upload can write only the exact artifact ID reserved by the
   durable submit intent and only once. A compromised task may still fabricate
@@ -106,9 +113,13 @@ so the route stays disabled until task-stop and deletion tests pass.
 1. Deploy into a disposable staging stack and use IAM simulation to show the
    task role has no S3/KMS access, while the data role has only the intended
    bucket/key ceiling.
-2. Mint two synthetic candidates and verify that one task's temporary
-   credentials cannot Get the other's S3 input, Put to **any** S3 key, or
-   unwrap the other's KMS data key. Verify broker role can Put only receipts.
+2. Mint two synthetic candidates and two runs for one candidate. Verify that
+   one task's temporary credentials can Get only its run's approved profile,
+   cannot Get another artifact in the same candidate or another run's profile,
+   cannot Get a handoff or approved answer, cannot Put to **any** S3 key, and
+   cannot unwrap another artifact's KMS data key even for the same candidate.
+   Verify the broker role can Put only receipts and handoffs. These staging IAM
+   negative tests remain required; unit policy assertions do not replace them.
 3. Confirm the synthetic run and try to obtain a new grant with the old
    capability and lease token; it must fail. Repeat after lease expiry and
    after a stale owner token. Revoke consent and payment, then show renewal

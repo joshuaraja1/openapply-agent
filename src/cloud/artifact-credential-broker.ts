@@ -2,7 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { AssumeRoleCommand, type STSClient } from "@aws-sdk/client-sts";
 import { z } from "zod";
 import { requireHostedAccess } from "../hosted/entitlement.js";
-import { handoffObjectKey, receiptObjectKey } from "./candidate-vault.js";
+import { artifactObjectKey, handoffObjectKey, receiptObjectKey } from "./candidate-vault.js";
 import type { OfficialJobIdentity } from "./durable-journal.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
@@ -71,22 +71,30 @@ export interface ArtifactBrokerConfiguration {
 }
 
 /** The assumed role has a bucket/key ceiling of its own. This inline session
- * policy intersects that ceiling and narrows one task to one candidate. */
+ * policy intersects that ceiling and narrows one task to its trusted run input. */
 export function candidateArtifactSessionPolicy(candidateId: string, runId: string,
-  config: ArtifactBrokerConfiguration): string {
+  profileArtifactId: string, config: ArtifactBrokerConfiguration): string {
   const id = uuid.parse(candidateId);
-  const run = uuid.parse(runId);
+  uuid.parse(runId);
+  const profileId = uuid.parse(profileArtifactId);
   if (!/^[a-z0-9][a-z0-9.-]{2,62}$/.test(config.artifactBucket)
     || !/^arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:key\/[a-f0-9-]+$/.test(config.kmsKeyArn)) {
     throw new Error("Artifact broker storage configuration is invalid");
   }
   return JSON.stringify({ Version: "2012-10-17", Statement: [
     { Effect: "Allow", Action: ["s3:GetObject"],
-      Resource: [
-        `arn:aws:s3:::${config.artifactBucket}/candidates/${id}/artifacts/*`,
-        `arn:aws:s3:::${config.artifactBucket}/candidates/${id}/runs/${run}/handoffs/*`,
-      ] },
-    { Effect: "Allow", Action: ["kms:Decrypt", "kms:GenerateDataKey"],
+      Resource: `arn:aws:s3:::${config.artifactBucket}/${artifactObjectKey(id, profileId)}` },
+    { Effect: "Allow", Action: ["kms:Decrypt"],
+      Resource: config.kmsKeyArn,
+      Condition: { StringEquals: {
+        "kms:EncryptionContext:application": "openapply",
+        "kms:EncryptionContext:version": "1",
+        "kms:EncryptionContext:candidateId": id,
+        "kms:EncryptionContext:artifactId": profileId,
+      }, Null: { "kms:EncryptionContext:purpose": "true" } } },
+    // The worker creates a fresh encrypted receipt or handoff before the
+    // broker accepts its exact reserved object key. It never gets S3 Put.
+    { Effect: "Allow", Action: ["kms:GenerateDataKey"],
       Resource: config.kmsKeyArn,
       Condition: { StringEquals: {
         "kms:EncryptionContext:application": "openapply",
@@ -231,6 +239,7 @@ export async function issueCandidateArtifactCredentials(token: string, leaseToke
       hasArtifactGrantEligibility(candidateId: string, runId: string,
         leaseToken: string, nowEpoch: number): Promise<boolean>;
       loadIdentity(candidateId: string, runId: string): Promise<{ subjectId: string }>;
+      loadProfileArtifactId(candidateId: string, runId: string): Promise<string>;
     };
     billing: { loadEntitlements(subjectId: string): Promise<readonly unknown[]> };
     grantFence: { reserve(candidateId: string, runId: string,
@@ -248,6 +257,8 @@ export async function issueCandidateArtifactCredentials(token: string, leaseToke
     throw new Error("Task artifact access unavailable");
   }
   const run = await ports.admission.loadIdentity(claims.candidateId, claims.runId);
+  const profileArtifactId = uuid.parse(await ports.admission.loadProfileArtifactId(
+    claims.candidateId, claims.runId));
   const entitlements = await ports.billing.loadEntitlements(run.subjectId);
   const finalEpoch = freshEpoch(ports.clock);
   verifyArtifactRunCapability(token, secret, finalEpoch);
@@ -256,6 +267,8 @@ export async function issueCandidateArtifactCredentials(token: string, leaseToke
     leaseToken, finalEpoch)) {
     throw new Error("Task artifact access unavailable");
   }
+  if (await ports.admission.loadProfileArtifactId(claims.candidateId, claims.runId)
+    !== profileArtifactId) throw new Error("Task artifact input changed");
   // Deletion observes this row before it can purge. A failed reservation must
   // never result in an STS credential, even if all prior checks succeeded.
   await ports.grantFence.reserve(claims.candidateId, claims.runId, leaseToken, finalEpoch);
@@ -263,7 +276,8 @@ export async function issueCandidateArtifactCredentials(token: string, leaseToke
     RoleArn: config.dataRoleArn,
     RoleSessionName: `oa-${claims.runId.slice(0, 8)}`,
     DurationSeconds: 900,
-    Policy: candidateArtifactSessionPolicy(claims.candidateId, claims.runId, config),
+    Policy: candidateArtifactSessionPolicy(claims.candidateId, claims.runId,
+      profileArtifactId, config),
   }));
   const credentials = result.Credentials;
   if (!credentials?.AccessKeyId || !credentials.SecretAccessKey || !credentials.SessionToken
