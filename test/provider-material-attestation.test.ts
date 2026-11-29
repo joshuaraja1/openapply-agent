@@ -61,7 +61,7 @@ describe("trusted provider materials", () => {
     expect(issued.files).toEqual([expect.objectContaining({ name: "resume",
       sha256: pdfSha256, sizeBytes: pdf.byteLength })]);
     expect(ports.putVerifiedJobPdf).toHaveBeenCalledWith(candidateId, runId,
-      issued.files[0]!.artifactId, pdf);
+      issued.files[0]!.artifactId, expect.any(Uint8Array));
     expect(ports.commitProviderMaterials).toHaveBeenCalledWith(issued,
       expect.any(String), expect.stringMatching(/^[a-f0-9]{64}$/));
   });
@@ -104,5 +104,20 @@ describe("trusted provider materials", () => {
     payload.hiddenValues.push({ name: "extra", value: "bad" });
     await expect(issueProviderMaterialAttestation(candidateId, runId,
       trusted, ports, now)).rejects.toThrow("does not match current form");
+  });
+
+  it("uploads the validated copy when the PDF source buffer changes after verification", async () => {
+    const { ports } = fixture();
+    const mutableSource = Buffer.from(pdf);
+    ports.renderVerifiedJobPdf = vi.fn(async () => ({ candidateId, runId,
+      jobKey, leadId, profileArtifactId, filename: "resume.pdf",
+      sha256: pdfSha256, bytes: mutableSource }));
+    ports.putProviderInputs = vi.fn(async () => { mutableSource.fill(0); });
+    let uploadedDigest = "";
+    ports.putVerifiedJobPdf = vi.fn(async (_candidate, _run, _artifact, bytes) => {
+      uploadedDigest = createHash("sha256").update(bytes).digest("hex");
+    });
+    await issueProviderMaterialAttestation(candidateId, runId, trusted, ports, now);
+    expect(uploadedDigest).toBe(pdfSha256);
   });
 });

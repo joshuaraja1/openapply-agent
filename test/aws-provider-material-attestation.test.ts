@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { greenhouseFormFingerprint } from "../src/browser/greenhouse-question-snapshot.js";
 import { DynamoFactBackedManifestLedger } from "../src/cloud/aws-fact-backed-manifest-ledger.js";
 import { officialJobKey } from "../src/cloud/durable-journal.js";
+import { officialLeadReviewFingerprint } from "../src/cloud/real-submission-permit.js";
 import { canonicalProviderCapture,
   type ProviderCapturePayload } from "../src/cloud/provider-material-attestation.js";
 
@@ -26,6 +27,15 @@ const pdf = Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.alloc(200, 42)]);
 const pdfSha256 = createHash("sha256").update(pdf).digest("hex");
 const run = { candidateId, runId, subjectId: "user-1", profileArtifactId,
   leaseToken, consentVersion: 1, leadId, receiptArtifactId, job, postUrl };
+const taskDefinitionArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply:1";
+const lead = { leadId, status: "open", jobKey,
+  canonicalUrl: "https://job-boards.greenhouse.io/example/jobs/12345",
+  sourceKey: "SOURCE#" + "a".repeat(64), expiresAt: now + 100,
+  provenance: { kind: "official-ats-api", provider: "greenhouse",
+    sourceUrl: "https://boards-api.greenhouse.io/v1/boards/example/jobs/12345",
+    title: "Engineer", company: "example", location: "Remote",
+    descriptionText: "Work on software", sourcePublishedAt: null } };
+const leadFingerprint = officialLeadReviewFingerprint(lead);
 
 function fixture() {
   const snapshot = { jobKey, postUrl,
@@ -56,7 +66,7 @@ function fixture() {
     providerTokens: record.hiddenValues,
     files: record.files.map(({ name, filename, contentType, sha256 }) =>
       ({ name, filename, contentType, sha256 })) })).digest("hex");
-  const rows = new Map([
+  const rows = new Map<string, Record<string, unknown>>([
     [`PROVIDER_INPUTS_CURRENT#${runId}`, { attestationId,
       formFingerprint: snapshot.formFingerprint }],
     [`PROVIDER_INPUTS#${runId}#${attestationId}`,
@@ -65,6 +75,12 @@ function fixture() {
         capturedAtEpoch: payload.capturedAtEpoch,
         expiresAtEpoch: payload.expiresAtEpoch, materialsSha256,
         captureArtifactId, fileArtifactId, state: "attested" }],
+    [`REVIEWED_FORM_ACTION#${runId}`, { taskDefinitionArn,
+      reviewedLeadFingerprint: leadFingerprint }],
+    [`REAL_SUBMISSION_PERMIT#${runId}`, { taskDefinitionArn,
+      reviewedLeadFingerprint: leadFingerprint, reviewedPostingUrl: lead.canonicalUrl,
+      approvedAtEpoch: now - 10, expiresAtEpoch: now + 100 }],
+    ["VERIFIED", lead],
   ]);
   const send = vi.fn(async (command: GetCommand) => ({
     Item: rows.get(String(command.input.Key?.sk)) }));
@@ -76,7 +92,7 @@ function fixture() {
     vault as never, new Map([["reviewer-1", pem]]), () => now,
     new Map([["owner-1", pem]]));
   vi.spyOn(ledger, "loadCurrentRun").mockResolvedValue(run);
-  return { ledger, rows, vault, record };
+  return { ledger, rows, vault, record, send, materialsSha256 };
 }
 
 describe("provider material ledger reader", () => {
@@ -111,5 +127,33 @@ describe("provider material ledger reader", () => {
     forged.vault.readProviderInputs.mockResolvedValueOnce(Buffer.from(JSON.stringify(stored)));
     await expect(forged.ledger.loadVerifiedProviderMaterials(candidateId, runId,
       forged.record.formFingerprint)).rejects.toThrow("signature invalid");
+  });
+
+  it("rejects a signed upload silently dropped from the durable record", async () => {
+    const dropped = fixture();
+    const bytes = await dropped.vault.readProviderInputs();
+    const stored = JSON.parse(bytes.toString("utf8"));
+    stored.record.files = [];
+    const row = dropped.rows.get(`PROVIDER_INPUTS#${runId}#${attestationId}`)!;
+    delete row.fileArtifactId;
+    row.materialsSha256 = createHash("sha256").update(JSON.stringify({
+      providerTokens: stored.record.hiddenValues, files: [] })).digest("hex");
+    dropped.vault.readProviderInputs.mockResolvedValueOnce(Buffer.from(JSON.stringify(stored)));
+    expect(await dropped.ledger.loadVerifiedProviderMaterials(candidateId, runId,
+      dropped.record.formFingerprint)).toBeNull();
+  });
+
+  it("rejects a capture time mismatch before a sticky create-only pointer is committed", async () => {
+    const changed = fixture();
+    const bytes = await changed.vault.readProviderInputs();
+    const stored = JSON.parse(bytes.toString("utf8"));
+    stored.record.capturedAtEpoch += 1;
+    changed.vault.readProviderInputs.mockResolvedValueOnce(Buffer.from(JSON.stringify(stored)));
+    const altered = { ...changed.record, capturedAtEpoch: changed.record.capturedAtEpoch + 1 };
+    await expect(changed.ledger.commitProviderMaterials(altered,
+      captureArtifactId, changed.materialsSha256)).rejects.toThrow("capture artifact changed");
+    expect(changed.send).toHaveBeenCalled();
+    expect(changed.send.mock.calls.some(([command]) => !(command instanceof GetCommand)))
+      .toBe(false);
   });
 });

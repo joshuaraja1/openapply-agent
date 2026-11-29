@@ -183,11 +183,12 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
         || signed.payload.postUrl !== row.postUrl
         || signed.payload.formFingerprint !== row.formFingerprint
         || JSON.stringify(signed.payload.hiddenValues) !== JSON.stringify(record.hiddenValues)
+        || signed.payload.files.length !== record.files.length
         || Boolean(record.files[0]) !== Boolean(row.fileArtifactId)
-        || (record.files[0] && (record.files[0].artifactId !== row.fileArtifactId
-          || record.files[0].name !== signed.payload.files[0]?.name
-        || record.files[0].filename !== signed.payload.files[0]?.filename
-        || record.files[0].contentType !== signed.payload.files[0]?.contentType))) return null;
+        || record.files.some((item, index) => item.artifactId !== row.fileArtifactId
+          || item.name !== signed.payload.files[index]?.name
+          || item.filename !== signed.payload.files[index]?.filename
+          || item.contentType !== signed.payload.files[index]?.contentType)) return null;
       const materialsSha256 = createHash("sha256").update(JSON.stringify({
         providerTokens: record.hiddenValues,
         files: record.files.map(({ name, filename, contentType, sha256 }) =>
@@ -251,10 +252,22 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
       const signed = verifySignedProviderCapture(stored.signed, this.providerAttesterPems);
       assertProviderCaptureBinding(signed.payload, current, now);
       if (JSON.stringify(stored.record) !== JSON.stringify(record)
+        || signed.payload.candidateId !== record.candidateId
+        || signed.payload.runId !== record.runId
+        || signed.payload.jobKey !== record.jobKey
+        || signed.payload.leadId !== record.leadId
+        || signed.payload.leaseToken !== record.leaseToken
+        || signed.payload.consentVersion !== record.consentVersion
+        || signed.payload.postUrl !== record.postUrl
+        || signed.payload.formFingerprint !== record.formFingerprint
+        || signed.payload.capturedAtEpoch !== record.capturedAtEpoch
+        || signed.payload.expiresAtEpoch !== record.expiresAtEpoch
         || JSON.stringify(signed.payload.hiddenValues) !== JSON.stringify(record.hiddenValues)
-        || record.files.some(item => !signed.payload.files.some(source =>
-          source.name === item.name && source.filename === item.filename
-          && source.contentType === item.contentType))) {
+        || signed.payload.files.length !== record.files.length
+        || record.files.some((item, index) =>
+          item.name !== signed.payload.files[index]?.name
+          || item.filename !== signed.payload.files[index]?.filename
+          || item.contentType !== signed.payload.files[index]?.contentType)) {
         throw new Error("Provider capture artifact changed");
       }
     } finally { capture.fill(0); }

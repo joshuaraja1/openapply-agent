@@ -127,6 +127,7 @@ export async function issueProviderMaterialAttestation(candidateId: string, runI
   const snapshot = payload.snapshot as GreenhouseQuestionSnapshot;
   const files: VerifiedProviderMaterials["files"] = [];
   let pdf: VerifiedJobPdfSource | undefined;
+  let validatedPdf: Buffer | undefined;
   let pdfArtifactId: string | undefined;
   if (payload.files.length) {
     if (!ports.renderVerifiedJobPdf) throw new Error("Trusted job PDF source unavailable");
@@ -140,8 +141,10 @@ export async function issueProviderMaterialAttestation(candidateId: string, runI
       || bytes.byteLength < 100 || bytes.byteLength > 2 * 1024 * 1024
       || bytes.subarray(0, 5).toString("ascii") !== "%PDF-"
       || createHash("sha256").update(bytes).digest("hex") !== pdf.sha256) {
+      bytes.fill(0);
       throw new Error("Trusted job PDF verification failed");
     }
+    validatedPdf = bytes;
     pdfArtifactId = randomUUID();
     files.push({ ...payload.files[0]!, artifactId: pdfArtifactId,
       sha256: pdf.sha256, sizeBytes: bytes.byteLength });
@@ -161,10 +164,14 @@ export async function issueProviderMaterialAttestation(candidateId: string, runI
       ({ name, filename, contentType, sha256 })) })).digest("hex");
   const captureArtifactId = randomUUID();
   const captureBytes = Buffer.from(JSON.stringify({ record, signed }));
-  await ports.putProviderInputs(candidateId, runId, captureArtifactId, captureBytes);
-  if (pdf && pdfArtifactId) {
-    await ports.putVerifiedJobPdf(candidateId, runId, pdfArtifactId, pdf.bytes);
+  try {
+    await ports.putProviderInputs(candidateId, runId, captureArtifactId, captureBytes);
+    if (validatedPdf && pdfArtifactId) {
+      await ports.putVerifiedJobPdf(candidateId, runId, pdfArtifactId, validatedPdf);
+    }
+    await ports.commitProviderMaterials(record, captureArtifactId, materialsSha256);
+  } finally {
+    validatedPdf?.fill(0);
   }
-  await ports.commitProviderMaterials(record, captureArtifactId, materialsSha256);
   return record;
 }
