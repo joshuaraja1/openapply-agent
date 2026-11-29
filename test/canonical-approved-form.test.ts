@@ -21,7 +21,8 @@ const binding: TrustedPostBinding = { candidateId, runId, subjectId: "user-1", l
   entitlement: { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#free-grant#fixture",
     record: { kind: "free-grant", subjectId: "user-1", grantId: "fixture",
       approvedBy: "staging", startsAt: "2020-01-01T00:00:00Z",
-      endsAt: "2099-01-01T00:00:00Z", revokedAt: null } } };
+      endsAt: "2099-01-01T00:00:00Z", revokedAt: null } },
+  entitlementRevision: "00000000-0000-4000-8000-000000000006" };
 const manifest = { candidateId, runId, leaseToken, jobKey: officialJobKey(job), leadId,
   consentVersion: 7, postUrl, answers: [{ name: "first_name", value: "Taylor Smith" }],
   providerTokens: [{ name: "authenticity_token", value: "abc+123" }], files: [], cookie: "session=known" };
