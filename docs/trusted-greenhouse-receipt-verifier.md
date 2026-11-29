@@ -7,6 +7,14 @@ artifact KMS context, computes the plaintext SHA-256, checks the Greenhouse job
 and URL, and requires a matching independent first-party attestation before it
 transacts the journal state to `confirmed`.
 
+The confirmation transaction requires the original trusted `RUN` row and the
+one-run approved permit row, plus current consent and a verifier-owned lease.
+It intentionally does **not** require the permit to remain unexpired or the
+paid entitlement to remain active after the click: these authorize the final
+click before it happens. A delayed, independently verified employer response
+is still a factual result of that one authorized click. Revoked consent or a
+deletion fence continues to block confirmation.
+
 `deploy/aws/trusted-receipt-verifier.yaml` has no public endpoint or browser
 task invoke grant. It creates the attestation table with **no writer grant**.
 The independently trusted capture/reconciliation writer is not implemented or
