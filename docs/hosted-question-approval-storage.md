@@ -12,7 +12,9 @@ This prefix is outside the browser artifact broker's S3 grant. The KMS
 encryption context and authenticated data include `purpose=question-approval`;
 the browser session policy denies contexts carrying that field. Only trusted
 writers and future trusted readers should receive access to this prefix.
-A DynamoDB transaction then checks the candidate's
+A durable, run-scoped pending attempt is written before encryption so an
+ambiguous object or transaction result has a recoverable artifact ID. A DynamoDB
+transaction then checks the candidate's
 deletion marker, exact run/job and consent version, and the trusted prompt's
 candidate/run/job, form and question fingerprints, state, and expiry. It writes
 only the artifact pointer, digest, and scope to the ledger. A losing concurrent
@@ -37,6 +39,8 @@ question prompt rows. A signed-in UI must show the exact question and answer,
 and the API must bind its token to the same job seeker. A future manifest writer
 must re-read the encrypted answer under current consent and transactionally
 fence the approval version in the one-send claim. A failed or ambiguous
-transaction after object creation can leave an encrypted orphan; an operational
-sweeper and deletion drill are required. The current class deliberately exposes
-no answer-read method.
+transaction after object creation can leave an encrypted orphan. The store has
+an idempotent reconciliation method that preserves a committed artifact and
+purges a proven orphan after the attempt deadline. A trusted attempt enumerator,
+repeated scheduler, IAM review, and AWS crash/deletion drill are still required.
+The current class deliberately exposes no answer-read method.

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { GetCommand, TransactWriteCommand, UpdateCommand,
+import { DeleteCommand, GetCommand, PutCommand, TransactWriteCommand, UpdateCommand,
   type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
 import type { CandidateVault } from "../src/cloud/candidate-vault.js";
@@ -19,7 +19,7 @@ const record: StoredQuestionApproval = { candidateId, runId, promptId,
 const pk = `CANDIDATE#${candidateId}`;
 const sk = `QUESTION_APPROVAL#${runId}#${promptId}`;
 
-function fixture(send: (command: GetCommand | TransactWriteCommand | UpdateCommand) => Promise<unknown>,
+function fixture(send: (command: GetCommand | PutCommand | DeleteCommand | TransactWriteCommand | UpdateCommand) => Promise<unknown>,
   nowEpoch: () => number = () => record.createdAtEpoch + 1) {
   const putQuestionApproval = vi.fn(async (_candidateId: string, _artifactId: string, _bytes: Uint8Array) => {});
   const deleteQuestionApproval = vi.fn(async (_candidateId: string, _artifactId: string) => {});
@@ -29,9 +29,9 @@ function fixture(send: (command: GetCommand | TransactWriteCommand | UpdateComma
   return { store, put: putQuestionApproval, deleteArtifact: deleteQuestionApproval };
 }
 
-function conditionalFailure(at = 4): Error {
+function conditionalFailure(at = 5): Error {
   return Object.assign(new Error("condition"), { name: "TransactionCanceledException",
-    CancellationReasons: Array.from({ length: 5 }, (_, index) => ({
+    CancellationReasons: Array.from({ length: 6 }, (_, index) => ({
       Code: index === at ? "ConditionalCheckFailed" : "None",
     })) });
 }
@@ -39,18 +39,23 @@ function conditionalFailure(at = 4): Error {
 describe("Dynamo question approval store", () => {
   it("writes encrypted answer first, then atomically fences run, prompt, consent, and deletion", async () => {
     let item: Record<string, unknown> | undefined;
+    let attempt: Record<string, unknown> | undefined;
     let encryptedInput: Buffer | undefined;
     const { store, put } = fixture(async command => {
+      if (command instanceof PutCommand) attempt = command.input.Item as Record<string, unknown>;
       if (command instanceof TransactWriteCommand) {
         const tx = command.input.TransactItems!;
-        expect(tx.map(part => part.ConditionCheck?.Key?.sk ?? part.Put?.Item?.sk)).toEqual([
+        expect(tx.map(part => part.ConditionCheck?.Key?.sk ?? part.Delete?.Key?.sk
+          ?? part.Put?.Item?.sk)).toEqual([
           "DELETED", `RUN#${runId}`, `CONSENT#${runId}`,
-          `QUESTION_PROMPT#${runId}#${promptId}`, sk,
+          `QUESTION_PROMPT#${runId}#${promptId}`,
+          `QUESTION_APPROVAL_ATTEMPT#${runId}#${promptId}`, sk,
         ]);
         expect(tx[1]?.ConditionCheck?.ConditionExpression).toContain("jobKey=:job");
         expect(tx[2]?.ConditionCheck?.ConditionExpression).toContain("#state=:granted");
         expect(tx[3]?.ConditionCheck?.ConditionExpression).toContain("expiresAtEpoch>:now");
-        item = tx[4]?.Put?.Item as Record<string, unknown>;
+        expect(tx[4]?.Delete?.ConditionExpression).toContain("expiresAtEpoch>:now");
+        item = tx[5]?.Put?.Item as Record<string, unknown>;
         expect(item?.answer).toBeUndefined();
         expect(item?.answerSha256).toBe(record.answerSha256);
         expect(item?.state).toBe("active");
@@ -64,6 +69,105 @@ describe("Dynamo question approval store", () => {
     expect(put.mock.calls[0]?.[0]).toBe(candidateId);
     expect(encryptedInput).toEqual(answer);
     expect(item?.answerArtifactId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(attempt?.artifactId).toBe(item?.answerArtifactId);
+    expect(attempt?.state).toBe("pending");
+    expect(attempt?.expiresAtEpoch).toBe(record.createdAtEpoch + 1 + 900);
+  });
+
+  it("retains an ambiguous write attempt and later purges only its orphan object", async () => {
+    let now = record.createdAtEpoch + 1;
+    let pending: Record<string, unknown> | undefined;
+    const { store, deleteArtifact } = fixture(async command => {
+      if (command instanceof PutCommand) { pending = command.input.Item as Record<string, unknown>; return {}; }
+      if (command instanceof TransactWriteCommand) throw new Error("network timeout");
+      if (command instanceof GetCommand) {
+        if (command.input.Key?.sk?.toString().startsWith("QUESTION_APPROVAL_ATTEMPT#")) {
+          return { Item: pending };
+        }
+        return {};
+      }
+      if (command instanceof UpdateCommand) {
+        expect(command.input.ConditionExpression).toContain("expiresAtEpoch<=:now");
+        pending = { ...pending, state: "reconciling" };
+      }
+      return {};
+    }, () => now);
+    await expect(store.createApproval(record, answer)).rejects.toThrow("network timeout");
+    expect(deleteArtifact).not.toHaveBeenCalled();
+    expect(await store.reconcileApprovalArtifact(candidateId, runId, promptId)).toBe("pending");
+    now += 901;
+    expect(await store.reconcileApprovalArtifact(candidateId, runId, promptId)).toBe("purged");
+    expect(deleteArtifact).toHaveBeenCalledWith(candidateId, pending?.artifactId);
+    expect(await store.reconcileApprovalArtifact(candidateId, runId, promptId)).toBe("purged");
+    expect(deleteArtifact).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers when encrypted storage reports an ambiguous failure", async () => {
+    let now = record.createdAtEpoch + 1;
+    let pending: Record<string, unknown> | undefined;
+    const { store, put, deleteArtifact } = fixture(async command => {
+      if (command instanceof PutCommand) { pending = command.input.Item as Record<string, unknown>; }
+      if (command instanceof GetCommand) {
+        return command.input.Key?.sk?.toString().startsWith("QUESTION_APPROVAL_ATTEMPT#")
+          ? { Item: pending } : {};
+      }
+      if (command instanceof UpdateCommand) pending = { ...pending, state: "reconciling" };
+      return {};
+    }, () => now);
+    put.mockRejectedValueOnce(new Error("S3 response lost"));
+    await expect(store.createApproval(record, answer)).rejects.toThrow("S3 response lost");
+    expect(deleteArtifact).not.toHaveBeenCalled();
+    expect(pending?.artifactId).toMatch(/^[0-9a-f-]{36}$/);
+    now += 1000;
+    expect(await store.reconcileApprovalArtifact(candidateId, runId, promptId)).toBe("purged");
+    expect(deleteArtifact).toHaveBeenCalledWith(candidateId, pending?.artifactId);
+  });
+
+  it("preserves an object still referenced by a committed exact approval", async () => {
+    const artifactId = "00000000-0000-4000-8000-000000000010";
+    const pending = { pk, sk: `QUESTION_APPROVAL_ATTEMPT#${runId}#${promptId}`,
+      candidateId, runId, promptId, artifactId, state: "reconciling",
+      expiresAtEpoch: record.createdAtEpoch + 900 };
+    const { store, deleteArtifact } = fixture(async command => {
+      if (command instanceof GetCommand) {
+        return command.input.Key?.sk === pending.sk ? { Item: pending }
+          : { Item: { pk, sk, ...record, state: "active", answerArtifactId: artifactId } };
+      }
+      return {};
+    }, () => pending.expiresAtEpoch + 1);
+    expect(await store.reconcileApprovalArtifact(candidateId, runId, promptId)).toBe("preserved");
+    expect(deleteArtifact).not.toHaveBeenCalled();
+  });
+
+  it("purges an orphan after a revoke-first tombstone wins the race", async () => {
+    const artifactId = "00000000-0000-4000-8000-000000000010";
+    const pending = { pk, sk: `QUESTION_APPROVAL_ATTEMPT#${runId}#${promptId}`,
+      candidateId, runId, promptId, artifactId, state: "reconciling",
+      expiresAtEpoch: record.createdAtEpoch + 900 };
+    const tombstone = { pk, sk, candidateId, runId, promptId,
+      state: "revoked", version: 1 };
+    const { store, deleteArtifact } = fixture(async command => {
+      if (command instanceof GetCommand) {
+        return { Item: command.input.Key?.sk === pending.sk ? pending : tombstone };
+      }
+      return {};
+    }, () => pending.expiresAtEpoch + 1);
+    expect(await store.reconcileApprovalArtifact(candidateId, runId, promptId)).toBe("purged");
+    expect(deleteArtifact).toHaveBeenCalledWith(candidateId, artifactId);
+  });
+
+  it("fails closed on a mismatched attempt identity without purging an object", async () => {
+    const pending = { pk, sk: `QUESTION_APPROVAL_ATTEMPT#${runId}#${promptId}`,
+      candidateId: "00000000-0000-4000-8000-000000000099", runId, promptId,
+      artifactId: "00000000-0000-4000-8000-000000000010", state: "pending",
+      expiresAtEpoch: record.createdAtEpoch + 900 };
+    const { store, deleteArtifact } = fixture(async command => {
+      if (command instanceof GetCommand) return { Item: pending };
+      return {};
+    }, () => pending.expiresAtEpoch + 1);
+    await expect(store.reconcileApprovalArtifact(candidateId, runId, promptId))
+      .rejects.toThrow("identity mismatch");
+    expect(deleteArtifact).not.toHaveBeenCalled();
   });
 
   it("purges a losing object and treats only an identical active approval as a retry", async () => {

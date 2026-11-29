@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { GetCommand, TransactWriteCommand, UpdateCommand,
+import { DeleteCommand, GetCommand, PutCommand, TransactWriteCommand, UpdateCommand,
   type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import type { CandidateVault } from "../cloud/candidate-vault.js";
@@ -19,6 +19,12 @@ const rowSchema = recordSchema.extend({
   pk: z.string(), sk: z.string(), state: z.enum(["active", "revoked"]),
   answerArtifactId: uuid, version: z.number().int().positive(),
 });
+const attemptSchema = z.strictObject({
+  pk: z.string(), sk: z.string(), candidateId: uuid, runId: uuid, promptId: uuid,
+  artifactId: uuid, state: z.enum(["pending", "reconciling"]),
+  expiresAtEpoch: z.number().int().positive(),
+});
+const ATTEMPT_SECONDS = 15 * 60;
 const tombstoneSchema = z.object({ pk: z.string(), sk: z.string(),
   candidateId: uuid, runId: uuid, promptId: uuid,
   state: z.literal("revoked"), version: z.number().int().positive(),
@@ -38,14 +44,19 @@ function conditional(error: unknown): boolean {
 function approvalPutCollisionOnly(error: unknown): boolean {
   const value = error as { name?: string; CancellationReasons?: { Code?: string }[] } | null;
   const reasons = value?.CancellationReasons;
-  return value?.name === "TransactionCanceledException" && reasons?.length === 5
-    && reasons.slice(0, 4).every(reason => reason.Code === "None")
-    && reasons[4]?.Code === "ConditionalCheckFailed";
+  return value?.name === "TransactionCanceledException" && reasons?.length === 6
+    && reasons.slice(0, 5).every(reason => reason.Code === "None")
+    && reasons[5]?.Code === "ConditionalCheckFailed";
 }
 
 function keys(candidateId: string, runId: string, promptId: string) {
   const pk = `CANDIDATE#${uuid.parse(candidateId)}`;
   return { pk, sk: `QUESTION_APPROVAL#${uuid.parse(runId)}#${uuid.parse(promptId)}` };
+}
+
+function attemptKey(candidateId: string, runId: string, promptId: string) {
+  const key = keys(candidateId, runId, promptId);
+  return { pk: key.pk, sk: `QUESTION_APPROVAL_ATTEMPT#${uuid.parse(runId)}#${uuid.parse(promptId)}` };
 }
 
 /** Encrypted answer storage for a future trusted question-capture service.
@@ -69,8 +80,24 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
       throw new Error("Question approval answer mismatch");
     }
     const key = keys(record.candidateId, record.runId, record.promptId);
+    const pendingKey = attemptKey(record.candidateId, record.runId, record.promptId);
     const artifactId = randomUUID();
     try {
+      const startedAtEpoch = this.nowEpoch();
+      if (!Number.isSafeInteger(startedAtEpoch) || startedAtEpoch < record.createdAtEpoch
+        || startedAtEpoch > Number.MAX_SAFE_INTEGER - ATTEMPT_SECONDS) {
+        throw new Error("Question approval clock unavailable");
+      }
+      try {
+        await this.db.send(new PutCommand({ TableName: this.table,
+          Item: { ...pendingKey, candidateId: record.candidateId, runId: record.runId,
+            promptId: record.promptId, artifactId, state: "pending",
+            expiresAtEpoch: startedAtEpoch + ATTEMPT_SECONDS },
+          ConditionExpression: "attribute_not_exists(pk)" }));
+      } catch (error) {
+        if (conditional(error)) throw new Error("Question approval already in progress");
+        throw error;
+      }
       await this.vault.putQuestionApproval(record.candidateId, artifactId, answer);
       try {
         // Capture time here, after potentially slow S3/KMS writes. A prompt
@@ -78,7 +105,6 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
         const transactionEpoch = this.nowEpoch();
         if (!Number.isSafeInteger(transactionEpoch)
           || transactionEpoch < record.createdAtEpoch) {
-          await this.vault.deleteQuestionApproval(record.candidateId, artifactId);
           throw new Error("Question approval clock unavailable");
         }
         await this.db.send(new TransactWriteCommand({ TransactItems: [
@@ -109,16 +135,30 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
               ":question": record.questionFingerprint,
               ":version": record.consentVersion, ":human": "needs_human",
               ":now": transactionEpoch } } },
+          { Delete: { TableName: this.table, Key: pendingKey,
+            ConditionExpression: "artifactId=:artifact AND #state=:pending AND expiresAtEpoch>:now",
+            ExpressionAttributeNames: { "#state": "state" },
+            ExpressionAttributeValues: { ":artifact": artifactId,
+              ":pending": "pending", ":now": transactionEpoch } } },
           { Put: { TableName: this.table,
             Item: { ...key, ...record, state: "active", answerArtifactId: artifactId },
             ConditionExpression: "attribute_not_exists(pk)" } },
         ] }));
         return "created";
       } catch (error) {
-        if (!conditional(error)) throw error;
-        // A failed condition means this transaction did not commit. Remove its
-        // private object; an identical winner owns a different artifact ID.
+        if (!conditional(error) && (error as Error)?.message !== "Question approval clock unavailable") {
+          // A network error after TransactWrite may mean it committed. The
+          // pending row and object stay discoverable for reconciliation.
+          throw error;
+        }
+        // A definite condition failure means the transaction did not commit.
+        // Remove the private object before forgetting its durable pointer.
         await this.vault.deleteQuestionApproval(record.candidateId, artifactId);
+        await this.db.send(new DeleteCommand({ TableName: this.table,
+          Key: pendingKey, ConditionExpression: "artifactId=:artifact AND #state=:pending",
+          ExpressionAttributeNames: { "#state": "state" },
+          ExpressionAttributeValues: { ":artifact": artifactId, ":pending": "pending" } }));
+        if (!conditional(error)) throw error;
         if (!approvalPutCollisionOnly(error)) {
           throw new Error("Question approval unavailable");
         }
@@ -135,6 +175,65 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
         throw new Error("Question approval unavailable");
       }
     } finally { answer.fill(0); }
+  }
+
+  /** Recover a write whose Dynamo result was unknown. Call only from a
+   * trusted scheduler after its 15-minute attempt deadline. Claiming the
+   * attempt before inspecting the approval row prevents a late writer from
+   * committing while its encrypted object is being considered for deletion.
+   * The attempt stays as a tombstone: repeated sweeps remove an object that
+   * might arrive late after an ambiguous S3 write. */
+  async reconcileApprovalArtifact(candidateId: string, runId: string, promptId: string):
+    Promise<"none" | "pending" | "preserved" | "purged"> {
+    const key = keys(candidateId, runId, promptId);
+    const pendingKey = attemptKey(candidateId, runId, promptId);
+    const result = await this.db.send(new GetCommand({ TableName: this.table,
+      Key: pendingKey, ConsistentRead: true }));
+    if (!result.Item) return "none";
+    const attempt = attemptSchema.parse(result.Item);
+    if (attempt.pk !== pendingKey.pk || attempt.sk !== pendingKey.sk
+      || attempt.candidateId !== candidateId || attempt.runId !== runId
+      || attempt.promptId !== promptId) throw new Error("Question approval attempt identity mismatch");
+    const now = this.nowEpoch();
+    if (!Number.isSafeInteger(now)) throw new Error("Question approval clock unavailable");
+    if (attempt.state === "pending") {
+      if (attempt.expiresAtEpoch > now) return "pending";
+      try {
+        await this.db.send(new UpdateCommand({ TableName: this.table, Key: pendingKey,
+          UpdateExpression: "SET #state=:reconciling",
+          ConditionExpression: "artifactId=:artifact AND #state=:pending AND expiresAtEpoch<=:now",
+          ExpressionAttributeNames: { "#state": "state" },
+          ExpressionAttributeValues: { ":artifact": attempt.artifactId,
+            ":pending": "pending", ":reconciling": "reconciling", ":now": now } }));
+      } catch (error) {
+        if (!conditional(error)) throw error;
+        const latest = await this.db.send(new GetCommand({ TableName: this.table,
+          Key: pendingKey, ConsistentRead: true }));
+        if (!latest.Item) return "none";
+        const parsed = attemptSchema.parse(latest.Item);
+        if (parsed.artifactId !== attempt.artifactId || parsed.state !== "reconciling") {
+          return "pending";
+        }
+      }
+    }
+    const approval = await this.db.send(new GetCommand({ TableName: this.table,
+      Key: key, ConsistentRead: true }));
+    let preserve = false;
+    if (approval.Item) {
+      const activeRow = rowSchema.safeParse(approval.Item);
+      const revokedRow = tombstoneSchema.safeParse(approval.Item);
+      const row = activeRow.success ? activeRow.data
+        : revokedRow.success ? revokedRow.data : undefined;
+      if (!row || row.pk !== key.pk || row.sk !== key.sk
+        || row.candidateId !== candidateId || row.runId !== runId
+        || row.promptId !== promptId) {
+        throw new Error("Question approval row identity mismatch");
+      }
+      preserve = activeRow.success && activeRow.data.state === "active"
+        && activeRow.data.answerArtifactId === attempt.artifactId;
+    }
+    if (!preserve) await this.vault.deleteQuestionApproval(candidateId, attempt.artifactId);
+    return preserve ? "preserved" : "purged";
   }
 
   async revokeApproval(candidateId: string, runId: string, promptId: string): Promise<boolean> {
