@@ -46,6 +46,10 @@ describe("durable fake mailbox verification", () => {
     expect(await restartedWorker.reconcile("2026-11-29T12:00:35.000Z")).toEqual([
       { requestId: "request-a", status: "ready" }, { requestId: "request-b", status: "ready" },
     ]);
+    expect(await restartedWorker.readyCode("request-a", "fictional-user", "application-a"))
+      .toBe("123456");
+    await expect(restartedWorker.readyCode("request-a", "fictional-user", "application-b"))
+      .rejects.toThrow("unavailable");
     await expect(restartedWorker.consume("request-a", "fictional-user", "application-b"))
       .rejects.toThrow("unavailable");
     expect(await restartedWorker.consume("request-b", "fictional-user", "application-b"))
@@ -53,6 +57,8 @@ describe("durable fake mailbox verification", () => {
     expect(await restartedWorker.consume("request-a", "fictional-user", "application-a"))
       .toBe("123456");
     expect(await restartedWorker.consume("request-a", "fictional-user", "application-a"))
+      .toBeUndefined();
+    expect(await restartedWorker.readyCode("request-a", "fictional-user", "application-a"))
       .toBeUndefined();
     expect(await restartedWorker.status("request-a", "fictional-user", "application-a"))
       .not.toHaveProperty("code");

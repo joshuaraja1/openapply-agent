@@ -21,6 +21,7 @@ export interface FixtureReceipt {
 
 export type FixturePreparation =
   | { kind: "waiting-human"; blocker: string; checkpoint: Record<string, unknown> }
+  | { kind: "waiting-email"; checkpoint: Record<string, unknown> }
   | { kind: "ready"; checkpoint: Record<string, unknown> };
 
 interface Draft { jobId: string; name: string; email: string; resumeName: string; resumeSha256: string }
@@ -31,6 +32,11 @@ export interface FixtureAtsServer {
   close(): Promise<void>;
   submissions: ReadonlyMap<string, Submission>;
   submissionRequests: ReadonlyMap<string, number>;
+  verifiedEmail: ReadonlySet<string>;
+}
+
+export interface FixtureVerificationMail {
+  id: string; receivedAt: string; from: string; to: string[]; subject: string; bodyText: string;
 }
 
 function htmlEscape(value: string): string {
@@ -65,9 +71,13 @@ async function readJson(req: import("node:http").IncomingMessage): Promise<Recor
 }
 
 /** The challenge is a visible manual control, never solved by the agent adapter. */
-export async function startFixtureAtsServer(): Promise<FixtureAtsServer> {
+export async function startFixtureAtsServer(options: {
+  deliverVerification?: (message: FixtureVerificationMail) => Promise<void>;
+} = {}): Promise<FixtureAtsServer> {
   const drafts = new Map<string, Draft>();
   const solved = new Set<string>();
+  const verifiedEmail = new Set<string>();
+  const sentCodes = new Map<string, string>();
   const submissions = new Map<string, Submission>();
   const submissionRequests = new Map<string, number>();
   let baseUrl = "";
@@ -105,17 +115,28 @@ export async function startFixtureAtsServer(): Promise<FixtureAtsServer> {
             </script>`;
         } else if (stage === "review" && draft?.jobId === jobId) {
           const challenge = jobId.endsWith("-a") && !solved.has(applicationId);
+          const emailChallenge = jobId.endsWith("-email") && !verifiedEmail.has(applicationId);
           body = `<p>Review simulated application for ${htmlEscape(draft.name)}.</p>
             <p>Resume uploaded: <strong id="resume-name">${htmlEscape(draft.resumeName)}</strong></p>
             ${challenge ? `<section id="challenge"><h2>Simulated CAPTCHA</h2>
               <p>Human action required. The agent must park this application.</p>
               <button id="solve" type="button">I completed the simulated challenge</button></section>` : ""}
-            <button id="submit" type="button" ${challenge ? "disabled" : ""}>Submit simulated application</button>
+            ${emailChallenge ? `<section id="email-challenge"><h2>Email verification required</h2>
+              <label>Verification code<input id="verification-code" inputmode="numeric" autocomplete="one-time-code"></label>
+              <button id="verify-email" type="button">Verify email</button></section>` : ""}
+            <button id="submit" type="button" ${challenge || emailChallenge ? "disabled" : ""}>Submit simulated application</button>
             <p id="error" role="alert"></p><script>
               ${challenge ? `document.getElementById('solve').onclick = async () => {
                 const response = await fetch('/api/challenge', {method:'POST',headers:{'content-type':'application/json'},
                   body:JSON.stringify({applicationId:'${applicationId}',jobId:'${jobId}'})});
                 if(response.ok) location.reload();
+              };` : ""}
+              ${emailChallenge ? `document.getElementById('verify-email').onclick = async () => {
+                const code = document.getElementById('verification-code').value.trim();
+                const response = await fetch('/api/verify-code', {method:'POST',headers:{'content-type':'application/json'},
+                  body:JSON.stringify({applicationId:'${applicationId}',jobId:'${jobId}',code})});
+                if (!response.ok) {document.getElementById('error').textContent='Code rejected';return;}
+                location.reload();
               };` : ""}
               document.getElementById('submit').onclick = async () => {
                 const attemptId = document.getElementById('attempt-id').value;
@@ -139,7 +160,8 @@ export async function startFixtureAtsServer(): Promise<FixtureAtsServer> {
         const receipt = submissions.get(applicationId)?.receipt;
         return sendJson(res, 200, { receipt: receipt && receipt.jobId === url.searchParams.get("jobId") ? receipt : null });
       }
-      if (req.method === "POST" && ["/api/draft", "/api/challenge", "/api/submit"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/draft", "/api/challenge", "/api/request-code",
+        "/api/verify-code", "/api/submit"].includes(url.pathname)) {
         const body = await readJson(req);
         const id = body.applicationId;
         const jobId = body.jobId;
@@ -165,8 +187,31 @@ export async function startFixtureAtsServer(): Promise<FixtureAtsServer> {
           solved.add(id);
           return sendJson(res, 200, { solved: true });
         }
+        if (url.pathname === "/api/request-code") {
+          if (!jobId.endsWith("-email") || !options.deliverVerification)
+            return sendJson(res, 400, { error: "email fixture unavailable" });
+          if (!sentCodes.has(id)) {
+            const code = String(100000 + (Number.parseInt(createHash("sha256")
+              .update(`${id}:${jobId}`).digest("hex").slice(0, 8), 16) % 900000));
+            const draft = drafts.get(id)!;
+            await options.deliverVerification({ id: `fixture-mail-${id}`, receivedAt: new Date().toISOString(),
+              from: "verify@fictional-works.example", to: [draft.email],
+              subject: `Fictional Works verification req-${id}`,
+              bodyText: `Your verification code is ${code}.` });
+            sentCodes.set(id, code);
+          }
+          return sendJson(res, 200, { requested: true });
+        }
+        if (url.pathname === "/api/verify-code") {
+          if (!jobId.endsWith("-email") || typeof body.code !== "string"
+            || body.code !== sentCodes.get(id)) return sendJson(res, 403, { error: "invalid code" });
+          verifiedEmail.add(id);
+          return sendJson(res, 200, { verified: true });
+        }
         submissionRequests.set(id, (submissionRequests.get(id) ?? 0) + 1);
         if (jobId.endsWith("-a") && !solved.has(id)) return sendJson(res, 409, { error: "challenge unresolved" });
+        if (jobId.endsWith("-email") && !verifiedEmail.has(id))
+          return sendJson(res, 409, { error: "email unverified" });
         if (typeof body.attemptId !== "string" || !validId(body.attemptId))
           return sendJson(res, 400, { error: "invalid attempt ID" });
         if (typeof body.resumeSha256 !== "string"
@@ -191,7 +236,7 @@ export async function startFixtureAtsServer(): Promise<FixtureAtsServer> {
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("fixture server did not bind TCP");
   baseUrl = `http://127.0.0.1:${address.port}`;
-  return { baseUrl, submissions, submissionRequests,
+  return { baseUrl, submissions, submissionRequests, verifiedEmail,
     close: () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) };
 }
 
@@ -254,9 +299,31 @@ export class FixtureBrowserAdapter {
       resumeSha256: createHash("sha256").update(bytes).digest("hex") };
     if (await page.locator("#challenge").isVisible().catch(() => false))
       return { kind: "waiting-human", blocker: "Simulated CAPTCHA requires human action", checkpoint };
+    if (await page.locator("#email-challenge").isVisible().catch(() => false))
+      return { kind: "waiting-email", checkpoint };
     if (!await page.getByRole("button", { name: "Submit simulated application" }).isEnabled())
       throw new Error("Fixture submission control is unavailable");
     return { kind: "ready", checkpoint };
+  }
+
+  async requestVerification(application: FixtureApplication): Promise<void> {
+    const response = await fetch(`${this.baseUrl}/api/request-code`, { method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ applicationId: application.id, jobId: application.jobId }) });
+    if (!response.ok) throw new Error(`Fixture email request failed: ${response.status}`);
+  }
+
+  async completeVerification(application: FixtureApplication, code: string): Promise<void> {
+    if (!/^\d{6}$/.test(code)) throw new Error("Invalid fixture verification code");
+    const page = await this.page(application);
+    await page.goto(`${this.baseUrl}/apply/${application.jobId}/review?applicationId=${application.id}`);
+    if (await page.locator("#email-challenge").isVisible()) {
+      await page.getByLabel("Verification code").fill(code);
+      await page.getByRole("button", { name: "Verify email" }).click();
+      await page.locator("#email-challenge").waitFor({ state: "detached" });
+    }
+    if (!await page.getByRole("button", { name: "Submit simulated application" }).isEnabled())
+      throw new Error("Fixture email verification did not unlock submission");
   }
 
   /** For manual handoff tests only. The agent never invokes this in prepare or submit. */

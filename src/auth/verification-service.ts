@@ -179,6 +179,15 @@ export class VerificationService {
     });
   }
 
+  /** Read before form entry; acknowledge only after the browser confirms verification. */
+  async readyCode(requestId: string, tenantId: string, applicationId: string): Promise<string | undefined> {
+    const record = (await this.store.read(STATE_KEY))?.state.requests.find((entry) => entry.id === requestId);
+    if (!record || record.tenantId !== tenantId || record.applicationId !== applicationId)
+      throw new Error("Verification request is unavailable");
+    return record.status === "ready" && requireDate(record.expiresAt) >= this.now()
+      ? record.code : undefined;
+  }
+
   async status(requestId: string, tenantId: string, applicationId: string): Promise<VerificationRecord> {
     const record = (await this.store.read(STATE_KEY))?.state.requests.find((entry) => entry.id === requestId);
     if (!record || record.tenantId !== tenantId || record.applicationId !== applicationId)

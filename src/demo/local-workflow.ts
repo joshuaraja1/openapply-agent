@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import type { VerificationService } from "../auth/verification-service.js";
 
 /** Local fixture workflow only. Production uses the cloud run ledger and browser task. */
-export type DemoStage = "QUEUED" | "PREPARING" | "WAITING_HUMAN" | "READY_TO_SUBMIT"
+export type DemoStage = "QUEUED" | "PREPARING" | "WAITING_HUMAN" | "WAITING_EMAIL" | "READY_TO_SUBMIT"
   | "SUBMITTING" | "SUBMISSION_UNKNOWN" | "SUBMITTED" | "CANCELLED";
 
 export interface FixtureApplication {
@@ -19,13 +20,17 @@ export interface FixtureReceipt { receiptId: string; jobId: string; confirmation
 export interface FixtureDriver {
   prepare(application: FixtureApplication): Promise<
     { kind: "waiting-human"; blocker: string; checkpoint: Record<string, unknown> }
+    | { kind: "waiting-email"; checkpoint: Record<string, unknown> }
     | { kind: "ready"; checkpoint: Record<string, unknown> }
   >;
+  requestVerification?(application: FixtureApplication): Promise<void>;
+  completeVerification?(application: FixtureApplication, code: string): Promise<void>;
   submit(application: FixtureApplication, attemptId: string): Promise<FixtureReceipt>;
   findReceipt(application: FixtureApplication): Promise<FixtureReceipt | null>;
 }
 
 export interface DemoApplicationRecord extends FixtureApplication {
+  userId: string;
   stage: DemoStage;
   blocker?: string;
   interventionId?: string;
@@ -46,7 +51,7 @@ interface DbApplicationRow {
 
 function parseRow(row: DbApplicationRow): DemoApplicationRecord {
   return {
-    id: row.id, jobId: row.job_id,
+    id: row.id, userId: row.user_id, jobId: row.job_id,
     applicant: JSON.parse(row.applicant_json) as FixtureApplication["applicant"],
     resumePath: row.resume_path, accountKey: row.account_key,
     checkpoint: JSON.parse(row.checkpoint_json) as Record<string, unknown>,
@@ -124,7 +129,8 @@ export class LocalDemoWorkflow {
           AND (a.lease_expires_at IS NULL OR a.lease_expires_at<=?)))
         AND NOT EXISTS (SELECT 1 FROM demo_applications running
           WHERE running.account_key=a.account_key AND running.id<>a.id
-          AND ((running.stage IN ('PREPARING','READY_TO_SUBMIT') AND running.lease_expires_at>?)
+          AND ((running.stage IN ('PREPARING','READY_TO_SUBMIT','WAITING_EMAIL')
+            AND running.lease_expires_at>?)
             OR running.stage='SUBMITTING'))
         ORDER BY a.updated_at, a.id LIMIT 1`).get(now, now) as unknown as DbApplicationRow | undefined;
       if (!row) { this.db.exec("COMMIT"); return undefined; }
@@ -150,16 +156,88 @@ export class LocalDemoWorkflow {
     if (record.stage !== "PREPARING") throw new Error("Application is not preparing");
     const outcome = await driver.prepare(asDriverInput(record));
     this.assertLease(id, owner, epoch);
-    const stage = outcome.kind === "waiting-human" ? "WAITING_HUMAN" : "READY_TO_SUBMIT";
+    const stage = outcome.kind === "waiting-human" ? "WAITING_HUMAN"
+      : outcome.kind === "waiting-email" ? "WAITING_EMAIL" : "READY_TO_SUBMIT";
     const interventionId = outcome.kind === "waiting-human" ? randomUUID() : null;
+    const checkpoint = outcome.kind === "waiting-email"
+      ? { ...outcome.checkpoint, emailRequestedAt: new Date().toISOString(),
+        emailRequestId: `${id}-verification` } : outcome.checkpoint;
     this.db.prepare(`UPDATE demo_applications SET stage=?, checkpoint_json=?, blocker=?, intervention_id=?,
-      lease_owner=CASE WHEN ?='WAITING_HUMAN' THEN NULL ELSE lease_owner END,
-      lease_expires_at=CASE WHEN ?='WAITING_HUMAN' THEN NULL ELSE lease_expires_at END,
+      lease_owner=CASE WHEN ? IN ('WAITING_HUMAN','WAITING_EMAIL') THEN NULL ELSE lease_owner END,
+      lease_expires_at=CASE WHEN ? IN ('WAITING_HUMAN','WAITING_EMAIL') THEN NULL ELSE lease_expires_at END,
       version=version+1,updated_at=?
       WHERE id=? AND lease_owner=? AND lease_epoch=? AND stage='PREPARING'`)
-      .run(stage, JSON.stringify(outcome.checkpoint), outcome.kind === "waiting-human" ? outcome.blocker : null,
+      .run(stage, JSON.stringify(checkpoint), outcome.kind === "waiting-human" ? outcome.blocker : null,
         interventionId, stage, stage, new Date().toISOString(), id, owner, epoch);
     return this.get(id)!;
+  }
+
+  /** Idempotent recovery step: registry entry exists before the fixture sends the message. */
+  async startEmail(id: string, verification: VerificationService, driver: FixtureDriver): Promise<void> {
+    const record = this.get(id);
+    if (!record || record.stage !== "WAITING_EMAIL") return;
+    const requestedAt = record.checkpoint?.emailRequestedAt;
+    const requestId = record.checkpoint?.emailRequestId;
+    if (typeof requestedAt !== "string" || typeof requestId !== "string"
+      || !driver.requestVerification) throw new Error("Fixture email checkpoint is incomplete");
+    await verification.register({ id: requestId, tenantId: record.userId,
+      applicationId: id, accountEmail: record.applicant.email, company: "Fictional Works",
+      portalHost: "fictional-works.example", purpose: "application email verification",
+      requestedAt, expiresAt: new Date(Date.parse(requestedAt) + 300_000).toISOString(),
+      allowedSenderDomains: ["fictional-works.example"], correlationTag: `req-${id}` });
+    await driver.requestVerification(asDriverInput(record));
+  }
+
+  /** Polling a mailbox does not hold a worker lease. A ready code gets a fenced lease. */
+  async resumeEmail(id: string, verification: VerificationService, driver: FixtureDriver,
+    owner: string): Promise<DemoApplicationRecord> {
+    const initial = this.get(id);
+    if (!initial || initial.stage !== "WAITING_EMAIL") throw new Error("No waiting email application");
+    const requestId = initial.checkpoint?.emailRequestId;
+    if (typeof requestId !== "string" || !driver.completeVerification)
+      throw new Error("Fixture email checkpoint is incomplete");
+    await verification.reconcile(new Date().toISOString());
+    const request = await verification.status(requestId, initial.userId, id);
+    if (request.status === "expired" || request.status === "ambiguous") {
+      this.db.prepare(`UPDATE demo_applications SET stage='WAITING_HUMAN',blocker=?,intervention_id=?,
+        version=version+1,updated_at=? WHERE id=? AND stage='WAITING_EMAIL'`)
+        .run(request.status === "expired" ? "Email code expired" : "Ambiguous email verification",
+          randomUUID(), new Date().toISOString(), id);
+      return this.get(id)!;
+    }
+    if (request.status !== "ready") return initial;
+    const claimed = this.claimEmail(id, owner);
+    if (!claimed) return this.get(id)!;
+    const code = await verification.readyCode(requestId, claimed.userId, id);
+    if (!code) throw new Error("Ready verification code expired");
+    await driver.completeVerification(asDriverInput(claimed), code);
+    this.assertLease(id, owner, claimed.leaseEpoch);
+    this.db.prepare(`UPDATE demo_applications SET stage='READY_TO_SUBMIT',blocker=NULL,
+      version=version+1,updated_at=? WHERE id=? AND stage='WAITING_EMAIL'
+      AND lease_owner=? AND lease_epoch=?`).run(new Date().toISOString(), id, owner, claimed.leaseEpoch);
+    // The browser may accept the code before this worker dies. Persist the
+    // verified step first; the mailbox claim stays restricted to this request.
+    // A missed consumption is cleared by mailbox expiry reconciliation.
+    await verification.consume(requestId, claimed.userId, id);
+    return this.get(id)!;
+  }
+
+  private claimEmail(id: string, owner: string, now = Date.now()): DemoApplicationRecord | undefined {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const record = this.get(id);
+      if (!record || record.stage !== "WAITING_EMAIL"
+        || (record.leaseExpiresAt ?? 0) > now) { this.db.exec("COMMIT"); return undefined; }
+      const conflict = this.db.prepare(`SELECT 1 FROM demo_applications WHERE id<>? AND account_key=?
+        AND (stage='SUBMITTING' OR (stage IN ('PREPARING','READY_TO_SUBMIT','WAITING_EMAIL')
+          AND lease_expires_at>?)) LIMIT 1`).get(id, record.accountKey!, now);
+      if (conflict) { this.db.exec("COMMIT"); return undefined; }
+      this.db.prepare(`UPDATE demo_applications SET lease_owner=?,lease_epoch=lease_epoch+1,
+        lease_expires_at=?,version=version+1,updated_at=? WHERE id=? AND stage='WAITING_EMAIL'`)
+        .run(owner, now + 30_000, new Date(now).toISOString(), id);
+      this.db.exec("COMMIT");
+      return this.get(id);
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
 
   /** Idempotent event ID and exact intervention identity protect late handoff events. */
