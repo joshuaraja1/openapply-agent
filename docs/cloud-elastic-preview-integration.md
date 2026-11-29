@@ -56,19 +56,23 @@ Staging evidence on November 27:
   `pending`, and ECS then reached `STOPPED`. After the 240-second safety hold,
   the one-minute retry marked storage cleanup `complete`, removed the task row,
   and freed the capacity slot. The authenticated UI reported completion.
-- The staging launcher is deployed with a capacity ceiling of **one**. A live
+- The staging launcher was deployed with a capacity ceiling of **one**. A live
   empty-queue sweep returned `dispatch: ["empty"]` and started no ECS task.
-  Two-job-seeker queue dispatch and scale-out have not been tested. The test
-  did not submit an application.
+  Two-job-seeker dispatch had not been tested at this November 27 snapshot;
+  the synthetic backlog and crash drills were completed on November 29. This
+  test did not submit an application.
 
-Deployment order:
+Staging deployment sequence, completed by November 29:
 
 1. Build the combined browser image and publish it to ECR by immutable digest.
 2. Deploy the exact-run broker and verify cross-tenant denial with two test
    identities. Confirm the hosted deletion stop gate waits for ECS `STOPPED`.
 3. Deploy the preview task definition with that image and broker ARN.
-4. Run a consented, synthetic two-job-seeker backlog and crash drill through
-   the deployed one-slot launcher. Then raise the ceiling gradually.
+4. Run the synthetic two-job-seeker backlog and crash drills, temporarily
+   raising the ceiling to two and restoring it to one afterward. These drills
+   passed on November 29; see [backlog](aws-two-seeker-drill-evidence-2026-11-29.md)
+   and [crash](aws-synthetic-crash-evidence-2026-11-29.md) evidence. Raise the
+   operational ceiling further only after measured load, cost, and failure tests.
 
 See [preview task](cloud-preview-task.md) and
 [launcher](aws-fargate-launcher-staging.md) for the detailed contracts.
