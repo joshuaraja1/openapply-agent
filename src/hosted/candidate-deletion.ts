@@ -75,8 +75,8 @@ export async function deleteCandidateAccount(subjectId: string, deps: CandidateD
   // Stop every registered browser task as soon as the tombstone is durable.
   // An absent stop integration cannot turn a live task into purge permission.
   const stops = await Promise.allSettled([
-    deps.stopCandidateTasks?.(candidateId) ?? Promise.resolve("stopped"),
-    deps.stopCandidateOwnerTasks?.(candidateId) ?? Promise.resolve("stopped"),
+    Promise.resolve().then(() => deps.stopCandidateTasks?.(candidateId) ?? "stopped"),
+    Promise.resolve().then(() => deps.stopCandidateOwnerTasks?.(candidateId) ?? "stopped"),
   ]);
   if (stops.some(result => result.status === "rejected")) {
     throw new Error("Candidate task stop unavailable");
