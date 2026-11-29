@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { officialJobKey, type OfficialJobIdentity } from "./durable-journal.js";
+import type { HostedEntitlement } from "../hosted/entitlement.js";
 
 const MAX_FORM_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 32 * 1024;
@@ -10,6 +11,7 @@ const uuid = z.uuid();
 export interface TrustedPostBinding {
   candidateId: string;
   runId: string;
+  subjectId: string;
   leaseToken: string;
   job: OfficialJobIdentity;
   leadId: string;
@@ -19,12 +21,17 @@ export interface TrustedPostBinding {
   consentVersion: number;
   taskDefinitionArn: string;
   permitApprovedBy: string;
+  permitReviewedPostingUrl: string;
+  permitApprovedAtEpoch: number;
   formActionApprovedBy: string;
   formActionReviewedAtEpoch: number;
   /** Loaded from a reviewed provider adapter, never from the browser request. */
   postUrl: string;
   /** Reserved by the durable submit intent before this service is called. */
   receiptArtifactId: string;
+  /** Canonical row observed by the trusted reader; the one-send transaction
+   * must condition-check its complete record in the entitlement table. */
+  entitlement: { pk: string; sk: string; record: HostedEntitlement };
 }
 
 export interface InterceptedEmployerPost {

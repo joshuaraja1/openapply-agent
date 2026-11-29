@@ -10,14 +10,20 @@ const leaseToken = "00000000-0000-4000-8000-000000000004";
 const leadId = "00000000-0000-4000-8000-000000000005";
 const job = { provider: "greenhouse", employerId: "acme", requisitionId: "123456" };
 const url = "https://boards.greenhouse.io/acme/jobs/123456/apply";
-const binding = { candidateId, runId, leaseToken, job, leadId,
+const binding = { candidateId, runId, subjectId: "user-1", leaseToken, job, leadId,
   leadVerifiedAtEpoch: 1_800_000_000,
   reviewedLeadFingerprint: "a".repeat(64), consentVersion: 1,
   taskDefinitionArn: "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-staging-greenhouse:7",
   permitApprovedBy: "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh",
+  permitReviewedPostingUrl: "https://boards.greenhouse.io/acme/jobs/123456",
+  permitApprovedAtEpoch: 1_799_999_940,
   formActionApprovedBy: "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh",
   formActionReviewedAtEpoch: 1_800_000_000,
-  postUrl: url, receiptArtifactId: artifactId };
+  postUrl: url, receiptArtifactId: artifactId,
+  entitlement: { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#free-grant#fixture",
+    record: { kind: "free-grant" as const, subjectId: "user-1", grantId: "fixture",
+      approvedBy: "staging", startsAt: "2020-01-01T00:00:00Z",
+      endsAt: "2099-01-01T00:00:00Z", revokedAt: null } } };
 const request = () => ({ candidateId, runId, leaseToken, url, contentType: "application/x-www-form-urlencoded",
   body: new TextEncoder().encode("first_name=Taylor") });
 
