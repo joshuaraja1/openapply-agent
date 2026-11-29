@@ -1,0 +1,110 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disabled short-lived DNS query and subnet flow logging for the dedicated synthetic owner VPC.
+
+Parameters:
+  EnableSyntheticOwnerObservability:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+
+Conditions:
+  Enabled: !Equals [!Ref EnableSyntheticOwnerObservability, 'true']
+
+Resources:
+  OwnerDnsQueryLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: Enabled
+    Properties:
+      LogGroupName: !Sub '/openapply/staging/synthetic-owner/dns-${AWS::StackName}'
+      RetentionInDays: 3
+
+  OwnerVpcFlowLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: Enabled
+    Properties:
+      LogGroupName: !Sub '/openapply/staging/synthetic-owner/flow-${AWS::StackName}'
+      RetentionInDays: 3
+
+  # Resolver creates and uses its AWSServiceRoleForRoute53Resolver service-linked
+  # role for CloudWatch log delivery. Do not grant a second, account-wide writer.
+  OwnerResolverQueryLogConfig:
+    Type: AWS::Route53Resolver::ResolverQueryLoggingConfig
+    Condition: Enabled
+    Properties:
+      Name: !Sub 'owner-dns-${AWS::StackName}'
+      DestinationArn: !GetAtt OwnerDnsQueryLogGroup.Arn
+
+  OwnerResolverQueryLogAssociation:
+    Type: AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation
+    Condition: Enabled
+    Properties:
+      ResolverQueryLogConfigId: !Ref OwnerResolverQueryLogConfig
+      ResourceId: !ImportValue openapply-staging-owner-vpc-id
+
+  OwnerFlowLogDeliveryRole:
+    Type: AWS::IAM::Role
+    Condition: Enabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: vpc-flow-logs.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc-flow-log/*'
+      Policies:
+        - PolicyName: owner-flow-log-delivery
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource: !GetAtt OwnerVpcFlowLogGroup.Arn
+
+  OwnerPrivateSubnetFlowLog:
+    Type: AWS::EC2::FlowLog
+    Condition: Enabled
+    Properties:
+      ResourceType: Subnet
+      ResourceId: !ImportValue openapply-staging-owner-private-subnet-id
+      TrafficType: ALL
+      LogDestinationType: cloud-watch-logs
+      LogGroupName: !Ref OwnerVpcFlowLogGroup
+      DeliverLogsPermissionArn: !GetAtt OwnerFlowLogDeliveryRole.Arn
+      MaxAggregationInterval: 60
+
+Outputs:
+  OwnerVpcId:
+    Condition: Enabled
+    Value: !ImportValue openapply-staging-owner-vpc-id
+  OwnerPrivateSubnetId:
+    Condition: Enabled
+    Value: !ImportValue openapply-staging-owner-private-subnet-id
+  DnsQueryLogGroupName:
+    Condition: Enabled
+    Value: !Ref OwnerDnsQueryLogGroup
+  DnsQueryLogGroupArn:
+    Condition: Enabled
+    Value: !GetAtt OwnerDnsQueryLogGroup.Arn
+  FlowLogGroupName:
+    Condition: Enabled
+    Value: !Ref OwnerVpcFlowLogGroup
+  FlowLogGroupArn:
+    Condition: Enabled
+    Value: !GetAtt OwnerVpcFlowLogGroup.Arn
+  ResolverQueryLogConfigId:
+    Condition: Enabled
+    Value: !Ref OwnerResolverQueryLogConfig
+  ResolverQueryLogAssociationId:
+    Condition: Enabled
+    Value: !Ref OwnerResolverQueryLogAssociation
+  FlowLogId:
+    Condition: Enabled
+    Value: !Ref OwnerPrivateSubnetFlowLog
