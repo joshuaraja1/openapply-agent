@@ -24,6 +24,7 @@ const run = { candidateId, runId, subjectId: "user-1", profileArtifactId,
   leaseToken, consentVersion: 1, leadId, receiptArtifactId, job, postUrl };
 
 function fixture(includePdf = true) {
+  const rendererBytes: Buffer[] = [];
   const questions = includePdf ? [{ name: "resume", id: "resume", kind: "file" as const,
     inputType: "file", multiple: false, accept: "application/pdf", group: null,
     label: "Resume", question: "Resume", required: true, choices: [],
@@ -43,19 +44,23 @@ function fixture(includePdf = true) {
   const ports: ProviderMaterialWriterPorts = {
     loadCurrentRun: vi.fn(async () => run),
     captureSignedProviderInputs: vi.fn(async () => signed()),
-    renderVerifiedJobPdf: vi.fn(async () => ({ candidateId, runId, jobKey, leadId,
-      profileArtifactId, filename: "resume.pdf", sha256: pdfSha256, bytes: pdf })),
+    renderVerifiedJobPdf: vi.fn(async () => {
+      const bytes = Buffer.from(pdf);
+      rendererBytes.push(bytes);
+      return { candidateId, runId, jobKey, leadId,
+        profileArtifactId, filename: "resume.pdf", sha256: pdfSha256, bytes };
+    }),
     putProviderInputs: vi.fn(async () => {}),
     putVerifiedJobPdf: vi.fn(async () => {}),
     reserveProviderAttempt: vi.fn(async () => {}),
     commitProviderMaterials: vi.fn(async () => {}),
   };
-  return { payload, ports };
+  return { payload, ports, rendererBytes };
 }
 
 describe("trusted provider materials", () => {
   it("binds signed hidden fields and one verified job PDF to a create-only attestation", async () => {
-    const { ports } = fixture();
+    const { ports, rendererBytes } = fixture();
     const issued = await issueProviderMaterialAttestation(candidateId, runId,
       trusted, ports, now);
     expect(issued.hiddenValues).toEqual([{ name: "authenticity_token", value: "owner-captured" }]);
@@ -66,6 +71,7 @@ describe("trusted provider materials", () => {
     expect(ports.reserveProviderAttempt).toHaveBeenCalledWith(issued, expect.any(String));
     expect(ports.commitProviderMaterials).toHaveBeenCalledWith(issued,
       expect.any(String), expect.stringMatching(/^[a-f0-9]{64}$/));
+    expect(rendererBytes[0]?.every(value => value === 0)).toBe(true);
   });
 
   it("fails closed when no trusted job PDF source is configured", async () => {
@@ -103,11 +109,13 @@ describe("trusted provider materials", () => {
     await expect(issueProviderMaterialAttestation(candidateId, runId,
       trusted, ports, now)).rejects.toThrow("does not match current form");
     const second = fixture();
+    const wrongBytes = Buffer.from(pdf);
     second.ports.renderVerifiedJobPdf = vi.fn(async () => ({ candidateId, runId,
       jobKey, leadId, profileArtifactId: "00000000-0000-4000-8000-000000000008",
-      filename: "resume.pdf", sha256: pdfSha256, bytes: pdf }));
+      filename: "resume.pdf", sha256: pdfSha256, bytes: wrongBytes }));
     await expect(issueProviderMaterialAttestation(candidateId, runId,
       trusted, second.ports, now)).rejects.toThrow("verification failed");
+    expect(wrongBytes.every(value => value === 0)).toBe(true);
     expect(second.ports.commitProviderMaterials).not.toHaveBeenCalled();
   });
 

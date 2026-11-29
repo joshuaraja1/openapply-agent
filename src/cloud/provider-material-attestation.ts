@@ -88,6 +88,8 @@ export interface VerifiedJobPdfSource {
   candidateId: string; runId: string; jobKey: string; leadId: string;
   profileArtifactId: string; filename: string;
   /** Digest returned by the trusted résumé renderer and verifier. */
+  /** Ownership transfers to the issuer, which clears these bytes immediately
+   * after taking its validated private copy. */
   sha256: string; bytes: Uint8Array;
 }
 
@@ -135,7 +137,9 @@ export async function issueProviderMaterialAttestation(candidateId: string, runI
   if (payload.files.length) {
     if (!ports.renderVerifiedJobPdf) throw new Error("Trusted job PDF source unavailable");
     pdf = await ports.renderVerifiedJobPdf(run);
-    const bytes = Buffer.from(pdf.bytes);
+    let bytes: Buffer;
+    try { bytes = Buffer.from(pdf.bytes); }
+    finally { pdf.bytes.fill(0); }
     if (pdf.candidateId !== candidateId || pdf.runId !== runId
       || pdf.jobKey !== payload.jobKey || pdf.leadId !== run.leadId
       || pdf.profileArtifactId !== run.profileArtifactId
