@@ -2,6 +2,7 @@ FROM node:22-alpine
 RUN addgroup -S openapply && adduser -S -G openapply -u 10001 openapply
 WORKDIR /app
 COPY src/cloud/synthetic-gateway.mjs /app/synthetic-gateway.mjs
+COPY src/cloud/synthetic-gateway-client.mjs /app/synthetic-gateway-client.mjs
 USER 10001:10001
 ENV PORT=8080 OPENAPPLY_SYNTHETIC_GATEWAY_MAIN=1
 EXPOSE 8080

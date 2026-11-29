@@ -114,6 +114,16 @@ Resources:
       ToPort: 443
       SourceSecurityGroupId: !GetAtt GatewayTaskSecurityGroup.GroupId
 
+  SecretEndpointIngressFromDrillClient:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: Enabled
+    Properties:
+      GroupId: !GetAtt SecretEndpointSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      SourceSecurityGroupId: !Ref ReviewedTaskSecurityGroupId
+
   ExistingEndpointIngress:
     Type: AWS::EC2::SecurityGroupIngress
     Condition: Enabled
@@ -144,6 +154,16 @@ Resources:
       FromPort: 8080
       ToPort: 8080
       DestinationSecurityGroupId: !GetAtt GatewayListenerSecurityGroup.GroupId
+
+  ReviewedToSecretEndpointEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: Enabled
+    Properties:
+      GroupId: !Ref ReviewedTaskSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      DestinationSecurityGroupId: !GetAtt SecretEndpointSecurityGroup.GroupId
 
   GatewayLogGroup:
     Type: AWS::Logs::LogGroup
@@ -226,6 +246,42 @@ Resources:
               awslogs-region: !Ref 'AWS::Region'
               awslogs-stream-prefix: synthetic-gateway
 
+  SyntheticDrillClientTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Condition: Enabled
+    Properties:
+      Family: openapply-staging-synthetic-gateway-client
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform: { OperatingSystemFamily: LINUX, CpuArchitecture: X86_64 }
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt GatewayExecutionRole.Arn
+      TaskRoleArn: !GetAtt GatewayTaskRole.Arn
+      ContainerDefinitions:
+        - Name: synthetic-gateway-client
+          Image: !Ref GatewayImageUri
+          Essential: true
+          User: '10001:10001'
+          ReadonlyRootFilesystem: true
+          LinuxParameters:
+            Capabilities:
+              Drop: [ALL]
+          Command: [node, /app/synthetic-gateway-client.mjs]
+          Environment:
+            - { Name: OPENAPPLY_SYNTHETIC_GATEWAY_DRILL_CLIENT, Value: '1' }
+            - Name: OPENAPPLY_SYNTHETIC_GATEWAY_URL
+              Value: !Sub 'http://${PrivateGatewayLoadBalancer.DNSName}:8080/'
+          Secrets:
+            - Name: OPENAPPLY_SYNTHETIC_GATEWAY_TOKEN
+              ValueFrom: !Ref DrillTokenSecretArn
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref GatewayLogGroup
+              awslogs-region: !Ref 'AWS::Region'
+              awslogs-stream-prefix: synthetic-gateway-client
+
   PrivateGatewayLoadBalancer:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
     Condition: Enabled
@@ -284,3 +340,12 @@ Outputs:
   GatewayServiceArn:
     Condition: Enabled
     Value: !Ref GatewayService
+  SyntheticDrillClientTaskDefinitionArn:
+    Condition: Enabled
+    Value: !Ref SyntheticDrillClientTaskDefinition
+  DrillClientSubnetId:
+    Condition: Enabled
+    Value: !Ref GatewayTaskSubnetId
+  DrillClientSecurityGroupId:
+    Condition: Enabled
+    Value: !Ref ReviewedTaskSecurityGroupId

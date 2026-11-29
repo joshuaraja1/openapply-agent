@@ -10,6 +10,11 @@ The tiny image in `cloud/Dockerfile.synthetic-gateway` serves an authenticated
 `GET` or `HEAD` at `/synthetic/fixture` and a health check. The fixture explicitly
 states `employerSubmission: false`. Every other method or path is rejected.
 The drill token is a dedicated Secrets Manager value, never a candidate token.
+The same image has a one-shot client command. A separate disposable task
+definition injects the gateway's private ALB address and that dedicated token,
+and uses the **reviewed browser security group** and isolated task subnet. It
+checks unauthorized GET is rejected, authenticated GET/HEAD succeed, and POST
+is rejected. The existing browser task and launcher do not receive the token.
 HTTP on port 8080 is suitable only for this fake fixture. The production
 gateway needs TLS, a trusted run-scoped capability, a vetted upstream fetcher,
 one-send claim, encrypted receipt capture, and independent response verifier.
@@ -37,3 +42,20 @@ current launcher still uses the preview task and one-slot ceiling. This stack
 does not switch the launcher to the reviewed task, issue a real permit, or
 allow an employer application. After a disposable drill, return the gateway
 stack to disabled to stop its standing ALB and Fargate cost.
+
+For the disposable drill, wait for `GatewayService` to be healthy, then use
+the stack output `SyntheticDrillClientTaskDefinitionArn` in `aws ecs run-task`
+with the output `DrillClientSubnetId` and `DrillClientSecurityGroupId`:
+
+```text
+aws ecs run-task --cluster <staging-cluster-arn> \
+  --task-definition <synthetic-drill-client-task-definition-arn> \
+  --launch-type FARGATE \
+  --network-configuration 'awsvpcConfiguration={subnets=[<drill-client-subnet-id>],securityGroups=[<drill-client-security-group-id>],assignPublicIp=DISABLED}'
+```
+
+Wait for that one task to stop, require exit code 0, and inspect only the
+`Synthetic private gateway drill passed` log line. An exit code 0 verifies the
+fake network path, exact token transport, and POST rejection from a task with
+the reviewed browser's network policy. It does **not** prove the real browser
+image, trusted upstream employer access, or production submission safety.
