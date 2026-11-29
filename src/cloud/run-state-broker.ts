@@ -49,6 +49,7 @@ const request = z.discriminatedUnion("operation", [
   z.strictObject({ operation: z.literal("hasCurrentConsent") }),
   z.strictObject({ operation: z.literal("loadIdentity") }),
   z.strictObject({ operation: z.literal("loadProfileArtifactId") }),
+  z.strictObject({ operation: z.literal("loadReviewedRetryPointer"), leaseToken: uuid }),
   z.strictObject({ operation: z.literal("loadPreviewBinding"), leaseToken: uuid }),
   z.strictObject({ operation: z.literal("recordPreviewOutcome"), leaseToken: uuid, job,
     outcome: z.strictObject({ status: z.enum(["ready-for-review", "needs-human"]),
@@ -121,6 +122,20 @@ export async function executeRunStateRequest(input: unknown, capability: string,
       ? realSubmissionAuthorized() : admission.hasCurrentConsent(scope.candidateId, scope.runId);
     case "loadIdentity": return run;
     case "loadProfileArtifactId": return admission.loadProfileArtifactId(scope.candidateId, scope.runId);
+    case "loadReviewedRetryPointer": {
+      if (!await admission.hasArtifactGrantEligibility(scope.candidateId, scope.runId,
+        command.leaseToken, nowEpoch)) throw new Error("Reviewed retry lease unavailable");
+      requireHostedAccess(run.subjectId, await billing.loadEntitlements(run.subjectId));
+      const sourceRunId = await admission.loadReviewedHandoffSource(scope.candidateId, scope.runId);
+      if (!sourceRunId) return null;
+      const pointer = await dispatch.readReviewedRetryPointer(scope.candidateId,
+        sourceRunId, scope.runId);
+      if (!pointer || !await admission.hasArtifactGrantEligibility(scope.candidateId,
+        scope.runId, command.leaseToken, Math.floor((previewDependencies.clock?.() ?? Date.now()) / 1000))) {
+        throw new Error("Reviewed retry pointer unavailable");
+      }
+      return { sourceRunId, ...pointer };
+    }
     case "loadPreviewBinding": {
       const binding = await admission.loadPreviewRun(scope.candidateId, scope.runId);
       const eligible = () => admission.hasArtifactGrantEligibility(scope.candidateId, scope.runId,

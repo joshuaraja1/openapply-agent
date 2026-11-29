@@ -70,6 +70,29 @@ describe("durable hosted run admission", () => {
     }
   });
 
+  it("binds a reviewed handoff source to the new run's seeker, lead and exact job", async () => {
+    const sourceRunId = "00000000-0000-4000-8000-000000000008";
+    const leadId = "00000000-0000-4000-8000-000000000009";
+    const jobKey = officialJobKey(run.job);
+    const source = { ...run, sk: `RUN#${sourceRunId}`, runId: sourceRunId,
+      leadId, jobKey, profileArtifactId: receiptId };
+    const retry = { ...run, reviewedFromRunId: sourceRunId, leadId, jobKey };
+    const rows = { [retry.sk]: retry, [source.sk]: source };
+    expect(await admission(rows).port.loadReviewedHandoffSource(candidateId, runId))
+      .toBe(sourceRunId);
+    for (const changed of [
+      { ...source, subjectId: "other-subject" },
+      { ...source, leadId: receiptId },
+      { ...source, jobKey: officialJobKey({ ...run.job, requisitionId: "other" }) },
+      { ...source, profileArtifactId: run.profileArtifactId },
+    ]) {
+      await expect(admission({ ...rows, [source.sk]: changed }).port
+        .loadReviewedHandoffSource(candidateId, runId)).rejects.toThrow();
+    }
+    expect(await admission({ [run.sk]: run }).port.loadReviewedHandoffSource(candidateId, runId))
+      .toBeUndefined();
+  });
+
   it("fences artifact grants to an active lease and nonterminal submission", async () => {
     const rows = { [run.sk]: run, [consentKey]: consent, LEASE: lease };
     expect(await admission(rows).port.hasArtifactGrantEligibility(candidateId, runId,

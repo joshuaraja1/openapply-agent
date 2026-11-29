@@ -69,6 +69,24 @@ export class DynamoApplicationDispatchStore {
       sha256: pointer.data.handoffSha256 };
   }
 
+  /** Only the reviewed retry named on the terminal source dispatch can use
+   * its old checkpoint. The caller must separately verify both run identities
+   * and the retry's current lease before issuing a read credential. */
+  async readReviewedRetryPointer(candidateId: string, sourceRunId: string,
+    retryRunId: string): Promise<{ artifactId: string; sha256: string } | undefined> {
+    if (uuid.parse(sourceRunId) === uuid.parse(retryRunId)) return undefined;
+    const item = (await this.db.send(new GetCommand({ TableName: this.table,
+      Key: key(candidateId, sourceRunId), ConsistentRead: true }))).Item;
+    if (!item) return undefined;
+    const row = parseDispatchRow(item);
+    if (row.state !== "needs_human" || item.reviewedRetryRunId !== retryRunId) return undefined;
+    const pointer = z.object({ handoffArtifactId: uuid,
+      handoffSha256: z.string().regex(/^[a-f0-9]{64}$/) }).safeParse(item);
+    if (!pointer.success) throw new Error("Reviewed handoff pointer unavailable");
+    return { artifactId: pointer.data.handoffArtifactId,
+      sha256: pointer.data.handoffSha256 };
+  }
+
   /** Read only bounded public review metadata for one authenticated seeker.
    * The encrypted browser checkpoint never leaves the artifact vault. */
   async listNeedsHuman(candidateId: string, max = 10): Promise<Array<{

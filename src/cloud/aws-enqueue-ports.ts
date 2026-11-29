@@ -12,6 +12,7 @@ const runRow = z.object({
   subjectId: z.string().trim().min(1).max(128),
   consentVersion: z.number().int().positive(),
   profileArtifactId: uuid,
+  reviewedFromRunId: uuid.optional(),
   leadId: uuid.optional(), jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/).optional(),
   job: z.object({ provider: jobPart, employerId: jobPart,
     requisitionId: jobPart }),
@@ -66,6 +67,24 @@ export class DynamoHostedRunAdmission {
     const row = await this.readRun(candidateId, runId);
     if (!row) throw new Error("Run unavailable");
     return row.profileArtifactId;
+  }
+
+  /** A reviewed retry has a new lease and profile. Its old checkpoint is
+   * readable only through the immutable same-seeker, same-job run link. */
+  async loadReviewedHandoffSource(candidateId: string, runId: string): Promise<string | undefined> {
+    const current = await this.readRun(candidateId, runId);
+    const sourceId = current?.reviewedFromRunId;
+    if (!current || !sourceId || sourceId === runId) return undefined;
+    const source = await this.readRun(candidateId, sourceId);
+    if (!source || !current.leadId || source.leadId !== current.leadId
+      || !current.jobKey || source.jobKey !== current.jobKey
+      || current.jobKey !== officialJobKey(current.job)
+      || source.jobKey !== officialJobKey(source.job)
+      || source.subjectId !== current.subjectId
+      || source.profileArtifactId === current.profileArtifactId) {
+      throw new Error("Reviewed handoff run binding unavailable");
+    }
+    return sourceId;
   }
 
   /** Preview-only metadata from the immutable trusted run, never an SQS body. */

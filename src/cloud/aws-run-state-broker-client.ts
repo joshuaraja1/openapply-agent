@@ -27,6 +27,8 @@ const previewBinding = z.strictObject({
       descriptionText: z.string().min(1).max(100_000),
       sourcePublishedAt: z.string().nullable() }) }),
 });
+const reviewedPointer = z.strictObject({ sourceRunId: uuid, artifactId: uuid,
+  sha256: z.string().regex(/^[a-f0-9]{64}$/) });
 
 /** Only this broker Lambda is callable by the browser task role; no raw Dynamo
  * commands, partition keys, or update expressions cross this RPC boundary. */
@@ -43,6 +45,7 @@ export function createBrokeredRunState(lambda: Pick<LambdaClient, "send">, funct
         status: "ready-for-review" | "needs-human"; blockerCount: number;
         resumeSha256: string; uploaded: boolean;
       }): Promise<void> };
+    reviewedRetry: { loadPointer(leaseToken: string): Promise<z.infer<typeof reviewedPointer> | null> };
     syntheticAudit: {
       recordFinalClick(candidate: string, token: string, target: z.infer<typeof syntheticJob>): Promise<boolean>;
       readClickAttempts(candidate: string, target: z.infer<typeof syntheticJob>): Promise<number>;
@@ -120,6 +123,10 @@ export function createBrokeredRunState(lambda: Pick<LambdaClient, "send">, funct
     }, async recordOutcome(leaseToken, target, outcome) {
       await call({ operation: "recordPreviewOutcome", leaseToken: uuid.parse(leaseToken),
         job: job.parse(target), outcome });
+    } },
+    reviewedRetry: { async loadPointer(leaseToken) {
+      return reviewedPointer.nullable().parse(await call({ operation: "loadReviewedRetryPointer",
+        leaseToken: uuid.parse(leaseToken) }));
     } },
     syntheticAudit: {
       async recordFinalClick(candidate, token, target) { exact(candidate);

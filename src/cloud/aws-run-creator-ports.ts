@@ -20,6 +20,7 @@ const profileSchema = z.object({ pk: z.string(), sk: z.string().startsWith("PROF
 const runSchema = z.object({ pk: z.string(), sk: z.string().startsWith("RUN#"),
   candidateId: uuid, runId: uuid, subjectId: z.string(), leadId: uuid,
   job: leadSchema.shape.job, jobKey: z.string(), profileArtifactId: uuid,
+  reviewedFromRunId: uuid.optional(),
   consentVersion: z.literal(1), policyVersion: z.literal("v1"), createdAt: z.string() });
 const consentSchema = z.object({ pk: z.string(), sk: z.string().startsWith("CONSENT#"),
   runId: uuid, version: z.literal(1), state: z.literal("granted"),
@@ -127,7 +128,8 @@ export class DynamoTrustedRunCreator {
             Key: { pk, sk: "ACTIVE_TASK" },
             ConditionExpression: "attribute_not_exists(pk)" } },
         ] : []),
-        { Put: { TableName: this.table, Item: { ...runKey, ...record },
+        { Put: { TableName: this.table, Item: { ...runKey, ...record,
+          ...(reviewedFrom ? { reviewedFromRunId: uuid.parse(reviewedFrom.blockedRunId) } : {}) },
           ConditionExpression: "attribute_not_exists(pk)" } },
         { Put: { TableName: this.table,
           Item: { ...consentKey, runId: record.runId, version: 1, state: "granted",
@@ -155,6 +157,7 @@ export class DynamoTrustedRunCreator {
       const grant = consentSchema.safeParse(consent.Item);
       const same = existing.success && grant.success
         && (!reviewedFrom || priorReview?.Item?.reviewedRetryRunId === record.runId)
+        && existing.data.reviewedFromRunId === reviewedFrom?.blockedRunId
         && existing.data.pk === runKey.pk && existing.data.sk === runKey.sk
         && grant.data.pk === consentKey.pk && grant.data.sk === consentKey.sk
         && grant.data.runId === record.runId

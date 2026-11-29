@@ -7,6 +7,7 @@ import { createBrokeredRunState } from "./aws-run-state-broker-client.js";
 import { assertGreenhouseLead, GreenhouseReceiptVerifier,
   prepareHostedGreenhouseApplication } from "./hosted-greenhouse-application.js";
 import { officialJobKey } from "./durable-journal.js";
+import { createAwsHostedHandoffStore } from "./aws-hosted-handoff.js";
 
 export interface AwsGreenhouseConfiguration extends AwsQueuedRunConfiguration {
   region: string; tectonicBinary: string; tectonicCache: string; privateRoot: string;
@@ -23,6 +24,9 @@ export async function runAwsHostedGreenhouseApplication(config: AwsGreenhouseCon
   const lambda = new LambdaClient({ region: config.region });
   const state = createBrokeredRunState(lambda, config.artifactBrokerArn,
     scope.capability, scope);
+  const handoffs = createAwsHostedHandoffStore(lambda, { region: config.region,
+    bucket: config.artifactBucket, kmsKeyArn: config.artifactKmsKeyArn,
+    brokerArn: config.artifactBrokerArn }, scope);
   const root = await mkdtemp(join(config.privateRoot, "greenhouse-"));
   const runtime = createAwsQueuedRunRuntime({ lambda }, config, scope, {
     async prepare(profilePath, job, candidateId, context) {
@@ -33,6 +37,10 @@ export async function runAwsHostedGreenhouseApplication(config: AwsGreenhouseCon
       assertGreenhouseLead(binding.lead, job);
       if (officialJobKey(binding.lead.job) !== officialJobKey(job)) {
         throw new Error("Greenhouse posting changed after dispatch");
+      }
+      const reviewedRetry = await state.reviewedRetry.loadPointer(context.leaseToken);
+      if (reviewedRetry) {
+        await handoffs.verifyReviewedRetry(context.leaseToken, reviewedRetry);
       }
       return prepareHostedGreenhouseApplication({ candidateId, runJob: job,
         lead: binding.lead, profilePath, privateWorkDirectory: root,
