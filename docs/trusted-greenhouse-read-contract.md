@@ -5,7 +5,16 @@ the read-only binding, and `src/cloud/trusted-greenhouse-read-http.ts` adds an
 AWS_IAM caller adapter. `deploy/aws/trusted-greenhouse-read-staging.yaml`
 defines a private REST API and Lambda read route, disabled by default. Nothing
 is deployed by this change, and the staging launcher remains on the preview
-task. There is no employer POST route.
+task. The separately reviewed POST stack is also disabled.
+
+`src/cloud/signed-private-greenhouse-read-client.ts` is a narrow AWS SigV4
+client for a **future dedicated reviewed owner task**. It accepts only the
+CloudFormation private base URL, endpoint ID, region, candidate ID, run ID,
+lease token, and GET/HEAD. It signs with that task's AWS credentials, accepts
+only exact 200 HTML from the same URL, and caps the returned UTF-8 body at
+512 KiB. It is not called by the current preview task or the disabled
+`greenhouse` task mode. Do not give the untrusted application browser task the
+owner signing key or owner ledger permissions to use this client.
 
 The reviewed browser may request `GET` or `HEAD` for the official job posting
 by exact run and current lease. It may not provide a destination URL, headers,
@@ -53,8 +62,11 @@ the read-only preflight must be run and retained as deployment evidence. Keep
 `EnableTrustedRead=false` until the role, endpoint, network, task definition,
 and source artifact are ready together. Test
 wrong task, role, endpoint, method, expired lease, consent revocation, paid
-revocation, and a consented read-only Greenhouse posting. The browser's signed
-client invocation still needs wiring. Browser scripts, XHR, WebSockets,
+revocation, and a consented read-only Greenhouse posting. The dedicated owner
+task and its exact task-record/role binding still need deployment and a call
+site for this client. A browser route must fulfill only the approved posting
+document from its response; form/embed assets need a separate bounded read
+contract. Browser scripts, XHR, WebSockets,
 arbitrary hosts, and employer POST remain denied. A separate claimed one-send
 transport, fact-backed manifest, exact employer response fixture, and
 independent receipt verifier are required before any real application

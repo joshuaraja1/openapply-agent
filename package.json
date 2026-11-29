@@ -84,6 +84,7 @@
     "check": "npm run typecheck && npm test && node --test scripts/stripe-sandbox-smoke.test.mjs scripts/aws-reviewed-network-preflight.test.mjs scripts/aws-synthetic-gateway-preflight.test.mjs scripts/aws-approval-recovery-index-preflight.test.mjs scripts/aws-owner-dns-boundary-preflight.test.mjs scripts/aws-owner-observability-preflight.test.mjs scripts/aws-trusted-post-code-preflight.test.mjs scripts/aws-trusted-read-code-preflight.test.mjs scripts/aws-owner-watchdog-health-preflight.test.mjs && npm run build"
   },
   "dependencies": {
+    "@aws-crypto/sha256-js": "^5.2.0",
     "@aws-sdk/client-dynamodb": "^3.1178.0",
     "@aws-sdk/client-ecs": "^3.1178.0",
     "@aws-sdk/client-kms": "^3.1178.0",
@@ -92,10 +93,13 @@
     "@aws-sdk/client-secrets-manager": "^3.1178.0",
     "@aws-sdk/client-sqs": "^3.1178.0",
     "@aws-sdk/client-sts": "^3.1178.0",
+    "@aws-sdk/credential-provider-node": "^3.972.99",
     "@aws-sdk/lib-dynamodb": "^3.1178.0",
     "@modelcontextprotocol/sdk": "^1.26.0",
     "@napi-rs/canvas": "^1.2.0",
     "@napi-rs/keyring": "^2.1.2",
+    "@smithy/signature-v4": "^5.7.5",
+    "@smithy/types": "^4.20.0",
     "htmlparser2": "^12.0.0",
     "jose": "^6.2.18",
     "parse5": "^8.0.0",
