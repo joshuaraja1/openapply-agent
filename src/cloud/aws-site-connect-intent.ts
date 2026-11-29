@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { GetCommand, PutCommand, UpdateCommand,
+import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand,
   type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { canonicalSiteHost } from "./hosted-site-session.js";
@@ -8,14 +8,26 @@ import { parseSiteCaptureNonce, parseSiteCapturePublicKey } from "./site-capture
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const taskArn = z.string().regex(
   /^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task\/[A-Za-z0-9_-]+\/[A-Za-z0-9-]+$/);
+// AWS Lambda can run for 15 minutes. A save started just before consent
+// expiry must finish or be terminated before cleanup can purge its S3 key.
+const SAVE_DRAIN_SECONDS = 15 * 60 + 60;
 const rowSchema = z.strictObject({ pk: z.string(), sk: z.string(),
   candidateId: uuid, handoffId: uuid, siteHost: z.string(),
-  state: z.enum(["pending", "consented", "saving", "saved"]), createdAtEpoch: z.number().int().positive(),
+  state: z.enum(["pending", "consented", "saving", "aborting", "aborted", "saved"]), createdAtEpoch: z.number().int().positive(),
   expiresAtEpoch: z.number().int().positive(), ttlEpoch: z.number().int().positive(),
   ownerTaskArn: taskArn.optional(), capturePublicKey: z.string().optional(),
   captureNonce: z.string().optional(), consentedAtEpoch: z.number().int().positive().optional(),
-  artifactId: uuid.optional(), savedAtEpoch: z.number().int().positive().optional() });
+  artifactId: uuid.optional(), savedAtEpoch: z.number().int().positive().optional(),
+  lifecycleState: z.literal("SAVING").optional(),
+  lifecycleDueEpoch: z.number().int().positive().optional() });
 export type SiteConnectIntent = z.infer<typeof rowSchema>;
+const cursorSchema = z.object({ pk: z.string(), sk: z.string(),
+  lifecycleState: z.literal("SAVING"), lifecycleDueEpoch: z.number().int().positive() });
+export type SiteConnectSaveCursor = z.infer<typeof cursorSchema>;
+const sweepCursorSchema = z.object({ pk: z.literal("SWEEP#SITE_SAVE"),
+  sk: z.literal("STATE#SAVING"), version: z.number().int().positive(),
+  cursor: cursorSchema.optional() });
+const sweepKey = { pk: "SWEEP#SITE_SAVE", sk: "STATE#SAVING" };
 
 function key(candidateId: string, handoffId: string) {
   return { pk: `CANDIDATE#${uuid.parse(candidateId)}`, sk: `CONNECT#${uuid.parse(handoffId)}` };
@@ -26,8 +38,11 @@ function key(candidateId: string, handoffId: string) {
  * No browser state, password or cookie is stored in this row. */
 export class DynamoSiteConnectIntents {
   constructor(private readonly db: Pick<DynamoDBDocumentClient, "send">,
-    private readonly table: string) {
+    private readonly table: string, private readonly deletionTable?: string) {
     if (table !== "openapply-staging-site-sessions") throw new Error("Invalid site session table");
+    if (deletionTable !== undefined && (!deletionTable.trim() || deletionTable === table)) {
+      throw new Error("Invalid deletion fence table");
+    }
   }
 
   async begin(candidateId: string, siteHost: string,
@@ -63,14 +78,21 @@ export class DynamoSiteConnectIntents {
       || (row.captureNonce !== undefined
         && parseSiteCaptureNonce(row.captureNonce) !== row.captureNonce)
       || (row.state !== "pending" && (!row.ownerTaskArn || row.consentedAtEpoch === undefined))
-      || ((row.state === "consented" || row.state === "saving" || row.state === "saved")
+      || ((row.state === "consented" || row.state === "saving" || row.state === "aborting"
+        || row.state === "aborted" || row.state === "saved")
         && (row.consentedAtEpoch === undefined
         || row.consentedAtEpoch < row.createdAtEpoch
         || row.consentedAtEpoch >= row.expiresAtEpoch))
-      || ((row.state === "saving" || row.state === "saved") && !row.artifactId)
+      || ((row.state === "saving" || row.state === "aborting" || row.state === "aborted"
+        || row.state === "saved") && !row.artifactId)
       || (row.state === "consented" && row.artifactId !== undefined)
       || (row.state === "saved" && !row.savedAtEpoch)
-      || (row.state !== "saved" && row.savedAtEpoch !== undefined)) {
+      || (row.state !== "saved" && row.savedAtEpoch !== undefined)
+      || ((row.state === "saving" || row.state === "aborting")
+        !== (row.lifecycleState === "SAVING" && row.lifecycleDueEpoch !== undefined))
+      || (row.lifecycleState && (row.lifecycleDueEpoch === undefined
+        || row.lifecycleDueEpoch < row.createdAtEpoch
+        || row.lifecycleDueEpoch > row.expiresAtEpoch + SAVE_DRAIN_SECONDS))) {
       throw new Error("Site connection intent is invalid");
     }
     return row;
@@ -134,7 +156,8 @@ export class DynamoSiteConnectIntents {
     const lookup = key(candidateId, handoffId);
     uuid.parse(artifactId);
     await this.db.send(new UpdateCommand({ TableName: this.table, Key: lookup,
-      UpdateExpression: "SET #state=:saving, artifactId=:artifact",
+      UpdateExpression: "SET #state=:saving, artifactId=:artifact, "
+        + "lifecycleState=:lifecycle, lifecycleDueEpoch=expiresAtEpoch+:drain",
       ConditionExpression: "candidateId=:candidate AND handoffId=:handoff AND siteHost=:host "
         + "AND #state=:consented AND attribute_exists(ownerTaskArn) "
         + "AND attribute_exists(capturePublicKey) AND attribute_exists(captureNonce) "
@@ -142,7 +165,9 @@ export class DynamoSiteConnectIntents {
       ExpressionAttributeNames: { "#state": "state" },
       ExpressionAttributeValues: { ":candidate": candidateId, ":handoff": handoffId,
         ":host": canonicalSiteHost(siteHost), ":consented": "consented",
-        ":saving": "saving", ":artifact": artifactId, ":now": nowEpoch } }));
+        ":saving": "saving", ":lifecycle": "SAVING",
+        ":drain": SAVE_DRAIN_SECONDS,
+        ":artifact": artifactId, ":now": nowEpoch } }));
   }
 
   async requireSaving(candidateId: string, handoffId: string, siteHost: string,
@@ -159,16 +184,36 @@ export class DynamoSiteConnectIntents {
   }
 
   async markSaved(candidateId: string, handoffId: string, artifactId: string,
+    siteHost: string, revision: number,
     nowEpoch = Math.floor(Date.now() / 1000)): Promise<void> {
     const lookup = key(candidateId, handoffId);
     uuid.parse(artifactId);
-    await this.db.send(new UpdateCommand({ TableName: this.table, Key: lookup,
-      UpdateExpression: "SET #state=:saved, savedAtEpoch=:now",
+    if (!Number.isSafeInteger(revision) || revision < 1) {
+      throw new Error("Invalid site session revision");
+    }
+    if (!this.deletionTable) throw new Error("Site save requires a deletion fence table");
+    await this.db.send(new TransactWriteCommand({ ClientRequestToken: handoffId,
+      TransactItems: [{ ConditionCheck: { TableName: this.deletionTable,
+        Key: { pk: lookup.pk, sk: "DELETED" },
+        ConditionExpression: "attribute_not_exists(pk)" } },
+      { ConditionCheck: { TableName: this.table,
+        Key: { pk: lookup.pk, sk: `SITE#${canonicalSiteHost(siteHost)}` },
+        ConditionExpression: "candidateId=:candidate AND siteHost=:host "
+          + "AND #state=:active AND artifactId=:artifact AND revision=:revision "
+          + "AND expiresAtEpoch>:now",
+        ExpressionAttributeNames: { "#state": "state" },
+        ExpressionAttributeValues: { ":candidate": candidateId,
+          ":host": siteHost, ":active": "active", ":artifact": artifactId,
+          ":revision": revision, ":now": nowEpoch } } },
+      { Update: { TableName: this.table, Key: lookup,
+      UpdateExpression: "SET #state=:saved, savedAtEpoch=:now "
+        + "REMOVE lifecycleState, lifecycleDueEpoch",
       ConditionExpression: "candidateId=:candidate AND handoffId=:handoff "
         + "AND #state=:saving AND artifactId=:artifact",
       ExpressionAttributeNames: { "#state": "state" },
       ExpressionAttributeValues: { ":candidate": candidateId, ":handoff": handoffId,
-        ":saving": "saving", ":saved": "saved", ":artifact": artifactId, ":now": nowEpoch } }));
+        ":saving": "saving", ":saved": "saved", ":artifact": artifactId,
+        ":now": nowEpoch } } }] }));
   }
 
   /** Call only after all S3 object versions have been purged. */
@@ -176,11 +221,96 @@ export class DynamoSiteConnectIntents {
     const lookup = key(candidateId, handoffId);
     uuid.parse(artifactId);
     await this.db.send(new UpdateCommand({ TableName: this.table, Key: lookup,
-      UpdateExpression: "SET #state=:consented REMOVE artifactId",
+      UpdateExpression: "SET #state=:consented REMOVE artifactId, lifecycleState, lifecycleDueEpoch",
       ConditionExpression: "candidateId=:candidate AND handoffId=:handoff "
         + "AND #state=:saving AND artifactId=:artifact",
       ExpressionAttributeNames: { "#state": "state" },
       ExpressionAttributeValues: { ":candidate": candidateId, ":handoff": handoffId,
         ":saving": "saving", ":consented": "consented", ":artifact": artifactId } }));
+  }
+
+  /** Fence any late activation before stopping the owner and purging S3. */
+  async beginAbortSave(candidateId: string, handoffId: string,
+    artifactId: string): Promise<void> {
+    const lookup = key(candidateId, handoffId);
+    uuid.parse(artifactId);
+    await this.db.send(new UpdateCommand({ TableName: this.table, Key: lookup,
+      UpdateExpression: "SET #state=:aborting",
+      ConditionExpression: "candidateId=:candidate AND handoffId=:handoff "
+        + "AND #state=:saving AND artifactId=:artifact",
+      ExpressionAttributeNames: { "#state": "state" },
+      ExpressionAttributeValues: { ":candidate": candidateId, ":handoff": handoffId,
+        ":saving": "saving", ":aborting": "aborting", ":artifact": artifactId } }));
+  }
+
+  /** The tombstone keeps the exact object ID for audit, without its contents. */
+  async completeAbortSave(candidateId: string, handoffId: string,
+    artifactId: string): Promise<void> {
+    const lookup = key(candidateId, handoffId);
+    uuid.parse(artifactId);
+    await this.db.send(new UpdateCommand({ TableName: this.table, Key: lookup,
+      UpdateExpression: "SET #state=:aborted REMOVE lifecycleState, lifecycleDueEpoch",
+      ConditionExpression: "candidateId=:candidate AND handoffId=:handoff "
+        + "AND #state=:aborting AND artifactId=:artifact",
+      ExpressionAttributeNames: { "#state": "state" },
+      ExpressionAttributeValues: { ":candidate": candidateId, ":handoff": handoffId,
+        ":aborting": "aborting", ":aborted": "aborted", ":artifact": artifactId } }));
+  }
+
+  /** Eventual index is a bounded hint; the reconciler re-reads each row. */
+  async listDueSaves(nowEpoch: number, limit = 25,
+    cursor?: SiteConnectSaveCursor): Promise<{
+      rows: SiteConnectIntent[]; cursor?: SiteConnectSaveCursor }> {
+    if (!Number.isSafeInteger(nowEpoch) || nowEpoch < 1
+      || !Number.isSafeInteger(limit) || limit < 1 || limit > 25) {
+      throw new Error("Invalid save sweep bound");
+    }
+    const start = cursor ? cursorSchema.parse(cursor) : undefined;
+    const result = await this.db.send(new QueryCommand({ TableName: this.table,
+      IndexName: "LifecycleDueIndex",
+      KeyConditionExpression: "lifecycleState=:state AND lifecycleDueEpoch<=:now",
+      ExpressionAttributeValues: { ":state": "SAVING", ":now": nowEpoch },
+      Limit: limit, ...(start ? { ExclusiveStartKey: start } : {}) }));
+    const rows = (result.Items ?? []).map(item => rowSchema.parse(item));
+    for (const row of rows) {
+      if (row.pk !== key(row.candidateId, row.handoffId).pk
+        || row.sk !== key(row.candidateId, row.handoffId).sk) {
+        throw new Error("Invalid due save intent identity");
+      }
+    }
+    const next = result.LastEvaluatedKey
+      ? cursorSchema.parse(result.LastEvaluatedKey) : undefined;
+    return { rows, ...(next ? { cursor: next } : {}) };
+  }
+
+  async readSweepCursor(): Promise<{ version: number; cursor?: SiteConnectSaveCursor }> {
+    const raw = (await this.db.send(new GetCommand({ TableName: this.table,
+      Key: sweepKey, ConsistentRead: true }))).Item;
+    if (!raw) return { version: 0 };
+    const row = sweepCursorSchema.parse(raw);
+    return { version: row.version, ...(row.cursor ? { cursor: row.cursor } : {}) };
+  }
+
+  /** Advance before processing. Failed rows remain due and are retried when
+   * the cursor wraps, without starving every later job seeker. */
+  async advanceSweepCursor(priorVersion: number,
+    cursor: SiteConnectSaveCursor | undefined, nowEpoch: number): Promise<void> {
+    if (!Number.isSafeInteger(priorVersion) || priorVersion < 0
+      || priorVersion >= Number.MAX_SAFE_INTEGER
+      || !Number.isSafeInteger(nowEpoch) || nowEpoch < 1) {
+      throw new Error("Invalid save sweep cursor version or clock");
+    }
+    const next = cursor ? cursorSchema.parse(cursor) : undefined;
+    await this.db.send(new UpdateCommand({ TableName: this.table,
+      Key: sweepKey,
+      UpdateExpression: next
+        ? "SET #version=:next, cursor=:cursor, updatedAtEpoch=:now"
+        : "SET #version=:next, updatedAtEpoch=:now REMOVE cursor",
+      ConditionExpression: priorVersion === 0
+        ? "attribute_not_exists(pk)" : "#version=:prior",
+      ExpressionAttributeNames: { "#version": "version" },
+      ExpressionAttributeValues: { ":next": priorVersion + 1,
+        ":now": nowEpoch, ...(priorVersion ? { ":prior": priorVersion } : {}),
+        ...(next ? { ":cursor": next } : {}) } }));
   }
 }

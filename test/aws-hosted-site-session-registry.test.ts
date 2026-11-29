@@ -1,12 +1,14 @@
-import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
 import { DynamoHostedSiteSessionRegistry } from
   "../src/cloud/aws-hosted-site-session-registry.js";
 
 const candidateId = "a0000000-0000-4000-8000-000000000001";
 const artifactId = "b0000000-0000-4000-8000-000000000002";
+const handoffId = "c0000000-0000-4000-8000-000000000003";
 const siteHost = "job-boards.greenhouse.io";
 const table = "openapply-staging-site-sessions";
+const deletionTable = "openapply-staging-run-ledger";
 
 describe("durable site session registry", () => {
   it("uses a strongly consistent exact candidate/site read", async () => {
@@ -27,26 +29,47 @@ describe("durable site session registry", () => {
 
   it("creates only when absent and refuses expiry beyond 30 days", async () => {
     const send = vi.fn(async (_command: unknown) => ({}));
-    const registry = new DynamoHostedSiteSessionRegistry({ send } as never, table);
-    await registry.activateFirst(candidateId, siteHost, artifactId, 100, 200);
-    const command = send.mock.calls[0]![0] as PutCommand;
-    expect(command).toBeInstanceOf(PutCommand);
-    expect(command.input.ConditionExpression).toContain("attribute_not_exists(pk)");
-    expect(command.input.Item).toMatchObject({ lifecycleState: "ACTIVE", lifecycleDueEpoch: 200 });
+    const registry = new DynamoHostedSiteSessionRegistry({ send } as never, table, deletionTable);
+    await registry.activateFirst(candidateId, siteHost, artifactId, 100, 200, handoffId);
+    const command = send.mock.calls[0]![0] as TransactWriteCommand;
+    expect(command).toBeInstanceOf(TransactWriteCommand);
+    expect(command.input.ClientRequestToken).toBe(artifactId);
+    expect(command.input.TransactItems?.[0]?.ConditionCheck).toMatchObject({
+      TableName: deletionTable, Key: { pk: `CANDIDATE#${candidateId}`, sk: "DELETED" },
+      ConditionExpression: "attribute_not_exists(pk)" });
+    expect(command.input.TransactItems?.[1]?.ConditionCheck).toMatchObject({
+      TableName: table, Key: { pk: `CANDIDATE#${candidateId}`, sk: `CONNECT#${handoffId}` },
+      ExpressionAttributeValues: { ":artifact": artifactId, ":saving": "saving" } });
+    expect(command.input.TransactItems?.[2]?.Put?.ConditionExpression)
+      .toContain("attribute_not_exists(pk)");
+    expect(command.input.TransactItems?.[2]?.Put?.Item)
+      .toMatchObject({ lifecycleState: "ACTIVE", lifecycleDueEpoch: 200 });
     await expect(registry.activateFirst(candidateId, siteHost, artifactId,
-      100, 100 + 31 * 86400)).rejects.toThrow("expiration");
+      100, 100 + 31 * 86400, handoffId)).rejects.toThrow("expiration");
   });
 
   it("reconnects only after purge and with a changed artifact", async () => {
     const send = vi.fn(async (_command: unknown) => ({}));
+    const registry = new DynamoHostedSiteSessionRegistry({ send } as never, table, deletionTable);
+    await registry.activateAfterPurge(candidateId, siteHost, 3, artifactId, 100, 200, handoffId);
+    const command = send.mock.calls[0]![0] as TransactWriteCommand;
+    expect(command).toBeInstanceOf(TransactWriteCommand);
+    expect(command.input.TransactItems?.[0]?.ConditionCheck?.TableName).toBe(deletionTable);
+    const update = command.input.TransactItems?.[2]?.Update;
+    expect(update?.ConditionExpression).toContain("purgeComplete=:yes");
+    expect(update?.ConditionExpression).toContain("artifactId<>:artifact");
+    expect(update?.ExpressionAttributeValues).toMatchObject({ ":prior": 3, ":next": 4 });
+    expect(update?.UpdateExpression).toContain("lifecycleState=:lifecycle");
+  });
+
+  it("fails closed if activation lacks the durable deletion table", async () => {
+    const send = vi.fn();
     const registry = new DynamoHostedSiteSessionRegistry({ send } as never, table);
-    await registry.activateAfterPurge(candidateId, siteHost, 3, artifactId, 100, 200);
-    const command = send.mock.calls[0]![0] as UpdateCommand;
-    expect(command).toBeInstanceOf(UpdateCommand);
-    expect(command.input.ConditionExpression).toContain("purgeComplete=:yes");
-    expect(command.input.ConditionExpression).toContain("artifactId<>:artifact");
-    expect(command.input.ExpressionAttributeValues).toMatchObject({ ":prior": 3, ":next": 4 });
-    expect(command.input.UpdateExpression).toContain("lifecycleState=:lifecycle");
+    await expect(registry.activateFirst(candidateId, siteHost, artifactId, 100, 200, handoffId))
+      .rejects.toThrow("deletion fence table");
+    await expect(registry.activateAfterPurge(candidateId, siteHost, 1, artifactId, 100, 200, handoffId))
+      .rejects.toThrow("deletion fence table");
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("writes a revocation tombstone before setting a post-purge TTL", async () => {

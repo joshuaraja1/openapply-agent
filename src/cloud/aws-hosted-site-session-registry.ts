@@ -1,4 +1,4 @@
-import { GetCommand, PutCommand, QueryCommand, UpdateCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { canonicalSiteHost } from "./hosted-site-session.js";
 
@@ -44,10 +44,34 @@ function epoch(value: number): number {
  * Strongly consistent reads and conditional writes fence stale session grants. */
 export class DynamoHostedSiteSessionRegistry {
   constructor(private readonly db: Pick<DynamoDBDocumentClient, "send">,
-    private readonly table: string) {
+    private readonly table: string, private readonly deletionTable?: string) {
     if (table !== "openapply-staging-site-sessions") {
       throw new Error("Invalid site session registry table");
     }
+    if (deletionTable !== undefined && (!deletionTable.trim() || deletionTable === table)) {
+      throw new Error("Invalid deletion fence table");
+    }
+  }
+
+  private deletionFence(candidateId: string) {
+    if (!this.deletionTable) throw new Error("Site activation requires a deletion fence table");
+    return { ConditionCheck: { TableName: this.deletionTable,
+      Key: { pk: `CANDIDATE#${uuid.parse(candidateId)}`, sk: "DELETED" },
+      ConditionExpression: "attribute_not_exists(pk)" } };
+  }
+
+  private savingIntentFence(candidateId: string, handoffId: string,
+    siteHost: string, artifactId: string, nowEpoch: number) {
+    return { ConditionCheck: { TableName: this.table,
+      Key: { pk: `CANDIDATE#${uuid.parse(candidateId)}`,
+        sk: `CONNECT#${uuid.parse(handoffId)}` },
+      ConditionExpression: "candidateId=:candidate AND handoffId=:handoff "
+        + "AND siteHost=:host AND #state=:saving AND artifactId=:artifact "
+        + "AND expiresAtEpoch>:now",
+      ExpressionAttributeNames: { "#state": "state" },
+      ExpressionAttributeValues: { ":candidate": candidateId, ":handoff": handoffId,
+        ":host": canonicalSiteHost(siteHost), ":saving": "saving",
+        ":artifact": uuid.parse(artifactId), ":now": epoch(nowEpoch) } } };
   }
 
   async read(candidateId: string, siteHost: string): Promise<HostedSiteSessionRow | null> {
@@ -72,23 +96,27 @@ export class DynamoHostedSiteSessionRegistry {
   /** First activation only. Upload an encrypted, create-only object first;
    * on a failed conditional write the trusted service must purge the orphan. */
   async activateFirst(candidateId: string, siteHost: string, artifactId: string,
-    nowEpoch: number, expiresAtEpoch: number): Promise<void> {
+    nowEpoch: number, expiresAtEpoch: number, handoffId: string): Promise<void> {
     const lookup = key(candidateId, siteHost);
     uuid.parse(artifactId);
     if (epoch(expiresAtEpoch) <= epoch(nowEpoch) || expiresAtEpoch - nowEpoch > 30 * 86400) {
       throw new Error("Site session expiration is invalid");
     }
-    await this.db.send(new PutCommand({ TableName: this.table,
-      Item: { ...lookup, candidateId, siteHost, artifactId, revision: 1,
-        state: "active", createdAtEpoch: nowEpoch, expiresAtEpoch,
-        lifecycleState: "ACTIVE", lifecycleDueEpoch: expiresAtEpoch },
-      ConditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" }));
+    await this.db.send(new TransactWriteCommand({ ClientRequestToken: artifactId,
+      TransactItems: [this.deletionFence(candidateId),
+        this.savingIntentFence(candidateId, handoffId, siteHost, artifactId, nowEpoch),
+        { Put: { TableName: this.table,
+        Item: { ...lookup, candidateId, siteHost, artifactId, revision: 1,
+          state: "active", createdAtEpoch: nowEpoch, expiresAtEpoch,
+          lifecycleState: "ACTIVE", lifecycleDueEpoch: expiresAtEpoch },
+        ConditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" } }] }));
   }
 
   /** A reconnect is permitted only after old browser tasks stopped and every
    * version of the revoked encrypted object was purged. */
   async activateAfterPurge(candidateId: string, siteHost: string, priorRevision: number,
-    artifactId: string, nowEpoch: number, expiresAtEpoch: number): Promise<void> {
+    artifactId: string, nowEpoch: number, expiresAtEpoch: number,
+    handoffId: string): Promise<void> {
     const lookup = key(candidateId, siteHost);
     uuid.parse(artifactId);
     if (!Number.isSafeInteger(priorRevision) || priorRevision < 1
@@ -96,7 +124,10 @@ export class DynamoHostedSiteSessionRegistry {
       || expiresAtEpoch - nowEpoch > 30 * 86400) {
       throw new Error("Site session reconnect is invalid");
     }
-    await this.db.send(new UpdateCommand({ TableName: this.table, Key: lookup,
+    await this.db.send(new TransactWriteCommand({ ClientRequestToken: artifactId,
+      TransactItems: [this.deletionFence(candidateId),
+        this.savingIntentFence(candidateId, handoffId, siteHost, artifactId, nowEpoch),
+        { Update: { TableName: this.table, Key: lookup,
       UpdateExpression: "SET artifactId=:artifact, revision=:next, #state=:active, "
         + "expiresAtEpoch=:expires, createdAtEpoch=:now, lifecycleState=:lifecycle, "
         + "lifecycleDueEpoch=:expires REMOVE revokedAtEpoch, purgeComplete, ttlEpoch",
@@ -106,7 +137,7 @@ export class DynamoHostedSiteSessionRegistry {
       ExpressionAttributeValues: { ":candidate": candidateId, ":host": siteHost,
         ":prior": priorRevision, ":next": priorRevision + 1, ":artifact": artifactId,
         ":active": "active", ":revoked": "revoked", ":lifecycle": "ACTIVE", ":yes": true,
-        ":expires": expiresAtEpoch, ":now": nowEpoch } }));
+        ":expires": expiresAtEpoch, ":now": nowEpoch } } }] }));
   }
 
   /** Revocation is the first durable step, before task stop or S3 purge. */
