@@ -31,6 +31,10 @@ export interface TrustedPostBinding {
   postUrl: string;
   /** Reserved by the durable submit intent before this service is called. */
   receiptArtifactId: string;
+  /** Exact encrypted manifest observed by the trusted binding reader. The
+   * one-send transaction must fence these values before any employer POST. */
+  approvedFormArtifactId: string;
+  approvedFormSha256: string;
   /** Canonical row observed by the trusted reader; the one-send transaction
    * must condition-check its complete record in the entitlement table. */
   entitlement: { pk: string; sk: string; record: HostedEntitlement };

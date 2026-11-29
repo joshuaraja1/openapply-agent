@@ -46,6 +46,11 @@ const intentRow = z.object({ pk: z.string(), sk: z.string(),
   state: z.literal("submit_intent"), runId: uuid, ownerToken: uuid,
   consentVersion: z.number().int().positive(), receiptArtifactId: uuid,
   receiptSha256: z.never().optional() });
+const manifestRow = z.object({ pk: z.string(), sk: z.string(), version: z.literal(1),
+  artifactId: uuid, sha256: digest, candidateId: uuid, runId: uuid,
+  subjectId: z.string().min(1).max(128), jobKey: key, leadId: uuid,
+  receiptArtifactId: uuid, leaseToken: uuid,
+  consentVersion: z.number().int().positive(), postUrl: z.url() });
 
 function exactClassicGreenhousePost(raw: string, employerId: string,
   requisitionId: string): boolean {
@@ -92,11 +97,13 @@ export class DynamoTrustedEmployerBinding {
     const nowEpoch = Math.floor(nowMs / 1000);
     if (!Number.isSafeInteger(nowEpoch) || nowEpoch < 0) return null;
     const jobKey = identity.jobKey;
-    const [taskRaw, consentRaw, leaseRaw, permitRaw, leadRaw, actionRaw, intentRaw] = await Promise.all([
+    const [taskRaw, consentRaw, leaseRaw, permitRaw, leadRaw, actionRaw, intentRaw,
+      manifestRaw] = await Promise.all([
       read(pk, `TASK#${runId}`), read(pk, `CONSENT#${runId}`), read(pk, "LEASE"),
       read(pk, `REAL_SUBMISSION_PERMIT#${runId}`),
       read(`LEAD#${identity.leadId}`, "VERIFIED"),
       read(pk, `REVIEWED_FORM_ACTION#${runId}`), read(pk, jobKey),
+      read(pk, `APPROVED_FORM_MANIFEST#${runId}`),
     ]);
     const task = taskRow.safeParse(taskRaw);
     const consent = consentRow.safeParse(consentRaw);
@@ -105,8 +112,9 @@ export class DynamoTrustedEmployerBinding {
     const lead = leadRow.safeParse(leadRaw);
     const action = actionRow.safeParse(actionRaw);
     const intent = intentRow.safeParse(intentRaw);
+    const manifest = manifestRow.safeParse(manifestRaw);
     if (!task.success || !consent.success || !lease.success || !permit.success
-      || !lead.success || !action.success || !intent.success) return null;
+      || !lead.success || !action.success || !intent.success || !manifest.success) return null;
     if (task.data.pk !== pk || task.data.sk !== `TASK#${runId}`
       || task.data.candidateId !== candidateId || task.data.runId !== runId
       || task.data.taskDefinitionArn !== this.reviewedTaskArn
@@ -141,7 +149,15 @@ export class DynamoTrustedEmployerBinding {
         identity.job.requisitionId)
       || intent.data.pk !== pk || intent.data.sk !== jobKey || intent.data.runId !== runId
       || intent.data.ownerToken !== leaseToken
-      || intent.data.consentVersion !== identity.consentVersion) return null;
+      || intent.data.consentVersion !== identity.consentVersion
+      || manifest.data.pk !== pk || manifest.data.sk !== `APPROVED_FORM_MANIFEST#${runId}`
+      || manifest.data.candidateId !== candidateId || manifest.data.runId !== runId
+      || manifest.data.subjectId !== identity.subjectId
+      || manifest.data.jobKey !== jobKey || manifest.data.leadId !== identity.leadId
+      || manifest.data.receiptArtifactId !== intent.data.receiptArtifactId
+      || manifest.data.leaseToken !== leaseToken
+      || manifest.data.consentVersion !== identity.consentVersion
+      || manifest.data.postUrl !== action.data.postUrl) return null;
     let entitlement: CanonicalEntitlementRow | undefined;
     let entitlementRevision: string | undefined;
     try {
@@ -172,6 +188,8 @@ export class DynamoTrustedEmployerBinding {
       formActionApprovedBy: action.data.approvedBy,
       formActionReviewedAtEpoch: action.data.reviewedAtEpoch,
       postUrl: action.data.postUrl, receiptArtifactId: intent.data.receiptArtifactId,
+      approvedFormArtifactId: manifest.data.artifactId,
+      approvedFormSha256: manifest.data.sha256,
       entitlement, entitlementRevision };
   }
 }

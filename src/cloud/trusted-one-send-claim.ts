@@ -16,6 +16,7 @@ const reviewerArn = z.string().regex(
 const bindingSchema = z.object({
   candidateId: uuid, runId: uuid, subjectId: z.string().min(1).max(128),
   leaseToken: uuid, receiptArtifactId: uuid,
+  approvedFormArtifactId: uuid, approvedFormSha256: digest,
   leadId: uuid, reviewedLeadFingerprint: digest,
   leadVerifiedAtEpoch: z.number().int().nonnegative(),
   consentVersion: z.number().int().positive(), taskDefinitionArn: taskArn,
@@ -29,6 +30,28 @@ const bindingSchema = z.object({
     record: hostedEntitlementSchema }),
   entitlementRevision: entitlementRevisionSchema,
 });
+const manifestRow = z.object({ pk: z.string(), sk: z.string(), version: z.literal(1),
+  artifactId: uuid, sha256: digest, candidateId: uuid, runId: uuid,
+  subjectId: z.string().min(1).max(128), jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/),
+  leadId: uuid, receiptArtifactId: uuid, leaseToken: uuid,
+  consentVersion: z.number().int().positive(), postUrl: z.url(),
+  profileArtifactId: uuid, profileSha256: digest, formFingerprint: digest,
+  approvedQuestions: z.array(z.unknown()),
+  entitlementRevision: uuid, entitlementKey: z.string().min(1),
+  createdAtEpoch: z.number().int().positive(),
+  providerMaterials: z.object({ attestationId: uuid, sha256: digest,
+    fileArtifactId: uuid.optional(), capturedAtEpoch: z.number().int().nonnegative(),
+    expiresAtEpoch: z.number().int().positive() }).optional() });
+const providerRow = z.object({ pk: z.string(), sk: z.string(),
+  candidateId: uuid, runId: uuid, jobKey: z.string(), leadId: uuid,
+  leaseToken: uuid, consentVersion: z.number().int().positive(),
+  postUrl: z.url(), formFingerprint: digest, materialsSha256: digest,
+  capturedAtEpoch: z.number().int().nonnegative(),
+  expiresAtEpoch: z.number().int().positive(),
+  captureArtifactId: uuid, fileArtifactId: uuid.optional(),
+  state: z.literal("attested") });
+const providerPointer = z.object({ pk: z.string(), sk: z.string(),
+  attestationId: uuid, formFingerprint: digest });
 
 function conditionalFailure(error: unknown): boolean {
   const value = error as { name?: string; CancellationReasons?: { Code?: string }[] } | null;
@@ -73,7 +96,7 @@ export class DynamoTrustedOneSendClaim {
       || url.pathname !== `/${binding.job.employerId}/jobs/${binding.job.requisitionId}/apply`) {
       throw new Error("Trusted employer POST destination is unavailable");
     }
-    const now = Math.floor(this.clock() / 1000);
+    let now = Math.floor(this.clock() / 1000);
     if (!Number.isSafeInteger(now) || now < 0) throw new Error("Current time is unavailable");
     const exactEntitlement = binding.entitlement;
     if (exactEntitlement.pk !== `SUBJECT#${binding.subjectId}`
@@ -106,6 +129,56 @@ export class DynamoTrustedOneSendClaim {
       || lead.expiresAt <= now || fingerprint !== binding.reviewedLeadFingerprint
       || lead.verifiedAtEpoch !== binding.leadVerifiedAtEpoch
       || !lead.sourceKey || !lead.provenance) return false;
+
+    const read = async (sk: string) => (await this.db.send(new GetCommand({
+      TableName: this.table, Key: { pk, sk }, ConsistentRead: true,
+    }))).Item;
+    const manifest = manifestRow.safeParse(await read(`APPROVED_FORM_MANIFEST#${runId}`));
+    if (!manifest.success) return false;
+    const form = manifest.data;
+    if (form.pk !== pk || form.sk !== `APPROVED_FORM_MANIFEST#${runId}`
+      || form.candidateId !== candidateId || form.runId !== runId
+      || form.subjectId !== binding.subjectId || form.jobKey !== jobKey
+      || form.leadId !== leadId || form.receiptArtifactId !== receiptArtifactId
+      || form.leaseToken !== leaseToken || form.consentVersion !== binding.consentVersion
+      || form.postUrl !== binding.postUrl
+      || form.artifactId !== binding.approvedFormArtifactId
+      || form.sha256 !== binding.approvedFormSha256
+      || form.entitlementRevision !== binding.entitlementRevision
+      || form.entitlementKey !== exactEntitlement.sk
+      || form.createdAtEpoch > now) return false;
+    const material = form.providerMaterials;
+    if (material && (material.capturedAtEpoch > now || material.expiresAtEpoch <= now
+      || material.expiresAtEpoch - material.capturedAtEpoch > 600)) return false;
+    const pointerKey = `PROVIDER_INPUTS_CURRENT#${runId}`;
+    const pointerRaw = await read(pointerKey);
+    let provider: z.infer<typeof providerRow> | undefined;
+    if (material) {
+      const pointer = providerPointer.safeParse(pointerRaw);
+      if (!pointer.success || pointer.data.pk !== pk || pointer.data.sk !== pointerKey
+        || pointer.data.attestationId !== material.attestationId
+        || pointer.data.formFingerprint !== form.formFingerprint) return false;
+      const providerKey = `PROVIDER_INPUTS#${runId}#${material.attestationId}`;
+      const parsed = providerRow.safeParse(await read(providerKey));
+      if (!parsed.success) return false;
+      provider = parsed.data;
+      if (provider.pk !== pk || provider.sk !== providerKey
+        || provider.candidateId !== candidateId || provider.runId !== runId
+        || provider.jobKey !== jobKey || provider.leadId !== leadId
+        || provider.leaseToken !== leaseToken || provider.consentVersion !== binding.consentVersion
+        || provider.postUrl !== binding.postUrl
+        || provider.formFingerprint !== form.formFingerprint
+        || provider.materialsSha256 !== material.sha256
+        || provider.capturedAtEpoch !== material.capturedAtEpoch
+        || provider.expiresAtEpoch !== material.expiresAtEpoch
+        || provider.fileArtifactId !== material.fileArtifactId) return false;
+    } else if (pointerRaw) return false;
+
+    // Sample immediately before Dynamo evaluates every fence in one transaction.
+    const claimNow = Math.floor(this.clock() / 1000);
+    if (!Number.isSafeInteger(claimNow) || claimNow < now
+      || (material && material.expiresAtEpoch <= claimNow)) return false;
+    now = claimNow;
 
     try {
       await this.db.send(new TransactWriteCommand({ TransactItems: [
@@ -173,6 +246,44 @@ export class DynamoTrustedOneSendClaim {
           ExpressionAttributeValues: { ":intent": "submit_intent", ":run": runId,
             ":owner": leaseToken, ":version": binding.consentVersion,
             ":artifact": receiptArtifactId } } },
+        { ConditionCheck: { TableName: this.table,
+          Key: { pk, sk: `APPROVED_FORM_MANIFEST#${runId}` },
+          ConditionExpression: "#version=:manifestVersion AND artifactId=:formArtifact AND sha256=:formSha AND candidateId=:candidate AND runId=:run AND subjectId=:subject AND jobKey=:job AND leadId=:lead AND receiptArtifactId=:receipt AND leaseToken=:owner AND consentVersion=:consent AND postUrl=:url AND profileArtifactId=:profile AND profileSha256=:profileSha AND formFingerprint=:formFingerprint AND approvedQuestions=:questions AND entitlementRevision=:entitlementRevision AND entitlementKey=:entitlementKey AND createdAtEpoch=:created AND createdAtEpoch<=:now"
+            + (material ? " AND providerMaterials=:materials" : " AND attribute_not_exists(providerMaterials)"),
+          ExpressionAttributeNames: { "#version": "version" },
+          ExpressionAttributeValues: { ":manifestVersion": 1,
+            ":formArtifact": form.artifactId, ":formSha": form.sha256,
+            ":candidate": candidateId, ":run": runId,
+            ":subject": binding.subjectId, ":job": jobKey, ":lead": leadId,
+            ":receipt": receiptArtifactId, ":owner": leaseToken,
+            ":consent": binding.consentVersion, ":url": binding.postUrl,
+            ":profile": form.profileArtifactId, ":profileSha": form.profileSha256,
+            ":formFingerprint": form.formFingerprint,
+            ":questions": form.approvedQuestions,
+            ":entitlementRevision": binding.entitlementRevision,
+            ":entitlementKey": exactEntitlement.sk,
+            ":created": form.createdAtEpoch, ":now": claimNow,
+            ...(material ? { ":materials": material } : {}) } } },
+        { ConditionCheck: { TableName: this.table, Key: { pk, sk: pointerKey },
+          ConditionExpression: material
+            ? "attestationId=:attestation AND formFingerprint=:formFingerprint"
+            : "attribute_not_exists(pk)",
+          ...(material ? { ExpressionAttributeValues: {
+            ":attestation": material.attestationId,
+            ":formFingerprint": form.formFingerprint } } : {}) } },
+        ...(material && provider ? [{ ConditionCheck: { TableName: this.table,
+          Key: { pk, sk: provider.sk },
+          ConditionExpression: "#state=:attested AND candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND leaseToken=:owner AND consentVersion=:consent AND postUrl=:url AND formFingerprint=:formFingerprint AND materialsSha256=:digest AND captureArtifactId=:capture AND capturedAtEpoch=:captured AND capturedAtEpoch<=:now AND expiresAtEpoch=:expiry AND expiresAtEpoch>:now"
+            + (provider.fileArtifactId ? " AND fileArtifactId=:file" : " AND attribute_not_exists(fileArtifactId)"),
+          ExpressionAttributeNames: { "#state": "state" },
+          ExpressionAttributeValues: { ":attested": "attested", ":candidate": candidateId,
+            ":run": runId, ":job": jobKey, ":lead": leadId,
+            ":owner": leaseToken, ":consent": binding.consentVersion,
+            ":url": binding.postUrl, ":formFingerprint": form.formFingerprint,
+            ":digest": material.sha256, ":capture": provider.captureArtifactId,
+            ":captured": material.capturedAtEpoch, ":expiry": material.expiresAtEpoch,
+            ":now": claimNow,
+            ...(provider.fileArtifactId ? { ":file": provider.fileArtifactId } : {}) } } }] : []),
         { ConditionCheck: { TableName: this.entitlementTable,
           Key: { pk: exactEntitlement.pk, sk: exactEntitlement.sk },
           ConditionExpression: "attribute_exists(pk) AND #record = :approvedRecord",
@@ -185,7 +296,7 @@ export class DynamoTrustedOneSendClaim {
         { Put: { TableName: this.table,
           Item: { pk, sk: `EMPLOYER_SEND#${runId}`, candidateId, runId,
             state: "claimed", jobKey, leadId, postUrl: binding.postUrl,
-            receiptArtifactId, leaseToken, claimedAtEpoch: now },
+            receiptArtifactId, leaseToken, claimedAtEpoch: claimNow },
           ConditionExpression: "attribute_not_exists(pk)" } },
       ] }));
       return true;

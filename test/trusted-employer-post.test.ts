@@ -21,6 +21,8 @@ const binding = { candidateId, runId, subjectId: "user-1", leaseToken, job, lead
   formActionApprovedBy: "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh",
   formActionReviewedAtEpoch: 1_800_000_000,
   postUrl: url, receiptArtifactId: artifactId,
+  approvedFormArtifactId: "00000000-0000-4000-8000-000000000007",
+  approvedFormSha256: "b".repeat(64),
   entitlement: { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#free-grant#fixture",
     record: { kind: "free-grant" as const, subjectId: "user-1", grantId: "fixture",
       approvedBy: "staging", startsAt: "2020-01-01T00:00:00Z",
