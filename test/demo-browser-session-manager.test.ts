@@ -63,4 +63,20 @@ describe("independent browser session manager", () => {
     manager.releaseController("person-1", session.id, worker.token);
     expect(manager.acquireHandoff("person-1", session.id).token).toBeTruthy();
   });
+
+  it("rejects a delayed final-action gate after the controller lease expires", async () => {
+    let time = 1_000;
+    const { manager } = fixture(() => time);
+    const session = await manager.open("person-1", "application-a", { profileDirectory: "/tmp/a" });
+    const lease = manager.acquireController("person-1", session.id, 1_000);
+    let externalSubmitCount = 0;
+    await expect(manager.runAction("person-1", session.id, lease.token, async () => {
+      // A slow review step completes after the lease has expired. The owner
+      // checks the fence immediately before an external submit operation.
+      time += 1_001;
+      manager.renewController("person-1", session.id, lease.token, 30_000);
+      externalSubmitCount++;
+    })).rejects.toThrow("Stale browser controller");
+    expect(externalSubmitCount).toBe(0);
+  });
 });

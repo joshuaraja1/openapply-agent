@@ -21,6 +21,7 @@ interface Session {
 export interface SessionLaunch {
   profileDirectory: string;
   headless?: boolean;
+  serviceWorkers?: "block";
 }
 
 export interface SessionStatus {
@@ -155,6 +156,7 @@ export class LocalBrowserSessionManager {
 
   async close(ownerId: string, id: string): Promise<void> {
     const session = this.get(ownerId, id);
+    if (session.busy) throw new Error("Browser session action is in progress");
     this.sessions.delete(id);
     await session.runtime.close();
   }
