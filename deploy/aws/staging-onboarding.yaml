@@ -26,6 +26,20 @@ Parameters:
     Type: String
     AllowedValues: ['true', 'false']
     Default: 'false'
+  EnableQuestionApproval:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+  QuestionApprovalCodeKey:
+    Type: String
+    Default: disabled/not-configured.zip
+  QuestionReviewerArn:
+    Type: String
+    Default: ''
+  QuestionReviewerPublicKeyPemBase64:
+    Type: String
+    Default: ''
+    MaxLength: 2048
   EcsClusterArn:
     Type: String
     Default: ''
@@ -63,6 +77,9 @@ Conditions:
   StopEnabled: !And
     - !Condition DeletionEnabled
     - !Equals [!Ref EnableDeletionEcsStop, 'true']
+  QuestionApprovalEnabled: !And
+    - !Condition OnboardingEnabled
+    - !Equals [!Ref EnableQuestionApproval, 'true']
 
 Rules:
   JobDiscoveryConfiguration:
@@ -79,6 +96,17 @@ Rules:
         AssertDescription: ECS stop requires candidate deletion.
       - Assert: !Not [!Equals [!Ref EcsClusterArn, '']]
         AssertDescription: ECS stop requires the staging cluster ARN.
+  QuestionApprovalConfiguration:
+    RuleCondition: !Equals [!Ref EnableQuestionApproval, 'true']
+    Assertions:
+      - Assert: !Equals [!Ref EnableOnboarding, 'true']
+        AssertDescription: Question approval requires the hosted onboarding API.
+      - Assert: !Not [!Equals [!Ref QuestionApprovalCodeKey, 'disabled/not-configured.zip']]
+        AssertDescription: A separate reviewed question approval Lambda package is required.
+      - Assert: !Not [!Equals [!Ref QuestionReviewerArn, '']]
+        AssertDescription: The independent trusted question reviewer ARN is required.
+      - Assert: !Not [!Equals [!Ref QuestionReviewerPublicKeyPemBase64, '']]
+        AssertDescription: The reviewer's Ed25519 public key is required.
 
 Resources:
   CandidateDataKey:
@@ -290,6 +318,85 @@ Resources:
           ENTITLEMENT_TABLE_NAME: !Ref EntitlementTableName
           PRIVATE_ARTIFACT_BUCKET: !Ref PrivateArtifactBucketName
 
+  QuestionApprovalRole:
+    Type: AWS::IAM::Role
+    Condition: QuestionApprovalEnabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ExactQuestionApproval
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem,
+                  dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:ConditionCheckItem]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerTableName}'
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['CANDIDATE#*']
+                  'Null':
+                    dynamodb:LeadingKeys: 'false'
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:ConditionCheckItem]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EntitlementTableName}'
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['SUBJECT#*']
+                  'Null':
+                    dynamodb:LeadingKeys: 'false'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${PrivateArtifactBucketName}/candidates/*/question-approvals/*'
+              - Effect: Allow
+                Action: s3:ListBucketVersions
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${PrivateArtifactBucketName}'
+                Condition:
+                  StringLike:
+                    s3:prefix: 'candidates/*/question-approvals/*'
+              - Effect: Allow
+                Action: [s3:DeleteObject, s3:DeleteObjectVersion]
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${PrivateArtifactBucketName}/candidates/*/question-approvals/*'
+              - Effect: Allow
+                Action: kms:GenerateDataKey
+                Resource: !GetAtt CandidateDataKey.Arn
+                Condition:
+                  StringEquals:
+                    'kms:EncryptionContext:application': openapply
+                    'kms:EncryptionContext:purpose': question-approval
+
+  QuestionApprovalFunction:
+    Type: AWS::Lambda::Function
+    Condition: QuestionApprovalEnabled
+    Properties:
+      FunctionName: openapply-staging-question-approval
+      Runtime: nodejs22.x
+      Handler: aws-question-approval-lambda.handler
+      Role: !GetAtt QuestionApprovalRole.Arn
+      Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref QuestionApprovalCodeKey }
+      MemorySize: 512
+      Timeout: 30
+      Environment:
+        Variables:
+          QUESTION_APPROVAL_ENABLED: 'true'
+          APP_ORIGIN: !Ref AppOrigin
+          COGNITO_ISSUER: !Ref CognitoIssuer
+          COGNITO_CLIENT_ID: !Ref CognitoClientId
+          COGNITO_JWKS_URL: !Ref CognitoJwksUrl
+          QUESTION_REVIEWER_ARN: !Ref QuestionReviewerArn
+          QUESTION_REVIEWER_PUBLIC_KEY_PEM_BASE64: !Ref QuestionReviewerPublicKeyPemBase64
+          CANDIDATE_KMS_KEY_ARN: !GetAtt CandidateDataKey.Arn
+          RUN_LEDGER_TABLE_NAME: !Ref RunLedgerTableName
+          ENTITLEMENT_TABLE_NAME: !Ref EntitlementTableName
+          PRIVATE_ARTIFACT_BUCKET: !Ref PrivateArtifactBucketName
+
   OnboardingApi:
     Type: AWS::ApiGatewayV2::Api
     Condition: OnboardingEnabled
@@ -304,6 +411,15 @@ Resources:
       ApiId: !Ref OnboardingApi
       IntegrationType: AWS_PROXY
       IntegrationUri: !GetAtt OnboardingFunction.Arn
+      PayloadFormatVersion: '2.0'
+
+  QuestionApprovalIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Condition: QuestionApprovalEnabled
+    Properties:
+      ApiId: !Ref OnboardingApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt QuestionApprovalFunction.Arn
       PayloadFormatVersion: '2.0'
 
   DeletionIntegration:
@@ -338,6 +454,30 @@ Resources:
       ApiId: !Ref OnboardingApi
       RouteKey: 'GET /api/jobs/matches'
       Target: !Sub 'integrations/${OnboardingIntegration}'
+
+  QuestionApprovalGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: QuestionApprovalEnabled
+    Properties:
+      ApiId: !Ref OnboardingApi
+      RouteKey: 'GET /api/applications/question-approvals'
+      Target: !Sub 'integrations/${QuestionApprovalIntegration}'
+
+  QuestionApprovalPostRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: QuestionApprovalEnabled
+    Properties:
+      ApiId: !Ref OnboardingApi
+      RouteKey: 'POST /api/applications/question-approvals'
+      Target: !Sub 'integrations/${QuestionApprovalIntegration}'
+
+  QuestionApprovalPreflightRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: QuestionApprovalEnabled
+    Properties:
+      ApiId: !Ref OnboardingApi
+      RouteKey: 'OPTIONS /api/applications/question-approvals'
+      Target: !Sub 'integrations/${QuestionApprovalIntegration}'
 
   CandidateDeletionRoute:
     Type: AWS::ApiGatewayV2::Route
@@ -439,6 +579,33 @@ Resources:
       FunctionName: !Ref OnboardingFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${OnboardingApi}/*/GET/api/jobs/matches'
+
+  QuestionApprovalGetInvokePermission:
+    Type: AWS::Lambda::Permission
+    Condition: QuestionApprovalEnabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref QuestionApprovalFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${OnboardingApi}/*/GET/api/applications/question-approvals'
+
+  QuestionApprovalPostInvokePermission:
+    Type: AWS::Lambda::Permission
+    Condition: QuestionApprovalEnabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref QuestionApprovalFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${OnboardingApi}/*/POST/api/applications/question-approvals'
+
+  QuestionApprovalPreflightInvokePermission:
+    Type: AWS::Lambda::Permission
+    Condition: QuestionApprovalEnabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref QuestionApprovalFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${OnboardingApi}/*/OPTIONS/api/applications/question-approvals'
 
   CandidateDeletionInvokePermission:
     Type: AWS::Lambda::Permission

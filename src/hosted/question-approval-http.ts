@@ -1,4 +1,5 @@
 import { ZodError } from "zod";
+import { z } from "zod";
 import { candidateIdForSubject } from "../cloud/hosted-run-creator.js";
 import { approveExactQuestion, revokeExactQuestion, QuestionApprovalConflictError,
   type QuestionApprovalPorts } from "./question-approval.js";
@@ -45,16 +46,22 @@ async function boundedJson(request: Request): Promise<{ value?: unknown; tooLarg
 export async function handleQuestionApprovalHttp(request: Request, deps: {
   appOrigin: string; issuer: string; verifySubject: VerifySubject;
   ports: QuestionApprovalPorts; nowEpoch?: number;
+  listPromptIds(candidateId: string, runId: string): Promise<readonly string[]>;
+  hasReviewableRun(candidateId: string, runId: string, subjectId: string): Promise<boolean>;
 }): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname !== "/api/applications/question-approvals") {
     return response(404, { error: "Not found" });
   }
-  if (request.method !== "POST" && request.method !== "DELETE") {
+  if (request.method !== "GET" && request.method !== "POST" && request.method !== "DELETE") {
     return response(405, { error: "Method not allowed" });
   }
-  if (url.search || url.hash) return response(400, { error: "Invalid request" });
-  if (request.headers.get("origin") !== deps.appOrigin) {
+  if (url.hash || (request.method !== "GET" && url.search)) {
+    return response(400, { error: "Invalid request" });
+  }
+  const origin = request.headers.get("origin");
+  if (origin !== deps.appOrigin && !(request.method === "GET" && origin === null
+    && request.headers.get("sec-fetch-site") === "same-origin")) {
     return response(403, { error: "Origin not allowed" });
   }
   const match = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/
@@ -63,6 +70,44 @@ export async function handleQuestionApprovalHttp(request: Request, deps: {
   let subjectId: string;
   try { subjectId = await deps.verifySubject(match[1]!); }
   catch { return response(401, { error: "Authentication required" }); }
+  const candidateId = candidateIdForSubject(deps.issuer, subjectId);
+  if (request.method === "GET") {
+    const uuid = z.uuid().refine(value => value === value.toLowerCase());
+    const keys = [...url.searchParams.keys()];
+    if (!keys.length || keys.some(key => key !== "runId" && key !== "promptId")
+      || url.searchParams.getAll("runId").length !== 1
+      || url.searchParams.getAll("promptId").length > 1) {
+      return response(400, { error: "Invalid request" });
+    }
+    const run = uuid.safeParse(url.searchParams.get("runId"));
+    const prompt = url.searchParams.has("promptId")
+      ? uuid.safeParse(url.searchParams.get("promptId")) : undefined;
+    if (!run.success || (prompt && !prompt.success)) return response(400, { error: "Invalid request" });
+    try {
+      if (!await deps.ports.hasCurrentAccess(subjectId)
+        || !await deps.hasReviewableRun(candidateId, run.data, subjectId)) {
+        return response(403, { error: "Question review unavailable" });
+      }
+      if (!prompt) {
+        const ids = await deps.listPromptIds(candidateId, run.data);
+        if (ids.length > 80 || ids.some(id => !uuid.safeParse(id).success)) {
+          throw new Error("Question prompt list unavailable");
+        }
+        return response(200, { runId: run.data, promptIds: ids });
+      }
+      const value = await deps.ports.loadTrustedPrompt(candidateId, run.data, prompt.data);
+      if (!value || value.subjectId !== subjectId || value.candidateId !== candidateId
+        || value.runId !== run.data || value.promptId !== prompt.data
+        || value.state !== "needs_human"
+        || !await deps.ports.hasCurrentConsent(candidateId, run.data, value.consentVersion)) {
+        return response(403, { error: "Question review unavailable" });
+      }
+      return response(200, { runId: value.runId, promptId: value.promptId,
+        job: value.job, formFingerprint: value.formFingerprint,
+        questionFingerprint: value.questionFingerprint,
+        questionText: value.questionText, expiresAtEpoch: value.expiresAtEpoch });
+    } catch { return response(503, { error: "Question review temporarily unavailable" }); }
+  }
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") ?? "")) {
     return response(415, { error: "JSON request required" });
   }
@@ -75,7 +120,6 @@ export async function handleQuestionApprovalHttp(request: Request, deps: {
     if (parsed.tooLarge) return response(413, { error: "Request too large" });
     input = parsed.value;
   } catch { return response(400, { error: "Invalid request" }); }
-  const candidateId = candidateIdForSubject(deps.issuer, subjectId);
   try {
     if (request.method === "DELETE") {
       const revoked = await revokeExactQuestion(candidateId, input, deps.ports);
