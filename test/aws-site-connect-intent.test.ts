@@ -117,18 +117,21 @@ describe("site connection intent", () => {
     const artifact = "00000000-0000-4000-8000-000000000003";
     const withoutFence = new DynamoSiteConnectIntents({ send } as never,
       "openapply-staging-site-sessions");
-    await expect(withoutFence.markSaved(candidate, handoff, artifact, now))
+    await expect(withoutFence.markSaved(candidate, handoff, artifact,
+      "jobs.example.com", 1, now))
       .rejects.toThrow("deletion fence table");
     expect(send).not.toHaveBeenCalled();
     const intents = new DynamoSiteConnectIntents({ send } as never,
       "openapply-staging-site-sessions", "openapply-staging-run-ledger");
-    await intents.markSaved(candidate, handoff, artifact, now);
+    await intents.markSaved(candidate, handoff, artifact, "jobs.example.com", 1, now);
     const command = send.mock.calls[0]![0] as TransactWriteCommand;
     expect(command).toBeInstanceOf(TransactWriteCommand);
     expect(command.input.TransactItems?.[0]?.ConditionCheck).toMatchObject({
       TableName: "openapply-staging-run-ledger",
       Key: { pk: `CANDIDATE#${candidate}`, sk: "DELETED" } });
-    expect(command.input.TransactItems?.[1]?.Update?.ConditionExpression)
+    expect(command.input.TransactItems?.[1]?.ConditionCheck?.ConditionExpression)
+      .toContain("artifactId=:artifact AND revision=:revision");
+    expect(command.input.TransactItems?.[2]?.Update?.ConditionExpression)
       .toContain("#state=:saving AND artifactId=:artifact");
   });
 });

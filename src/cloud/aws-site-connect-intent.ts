@@ -165,14 +165,27 @@ export class DynamoSiteConnectIntents {
   }
 
   async markSaved(candidateId: string, handoffId: string, artifactId: string,
+    siteHost: string, revision: number,
     nowEpoch = Math.floor(Date.now() / 1000)): Promise<void> {
     const lookup = key(candidateId, handoffId);
     uuid.parse(artifactId);
+    if (!Number.isSafeInteger(revision) || revision < 1) {
+      throw new Error("Invalid site session revision");
+    }
     if (!this.deletionTable) throw new Error("Site save requires a deletion fence table");
     await this.db.send(new TransactWriteCommand({ ClientRequestToken: handoffId,
       TransactItems: [{ ConditionCheck: { TableName: this.deletionTable,
         Key: { pk: lookup.pk, sk: "DELETED" },
         ConditionExpression: "attribute_not_exists(pk)" } },
+      { ConditionCheck: { TableName: this.table,
+        Key: { pk: lookup.pk, sk: `SITE#${canonicalSiteHost(siteHost)}` },
+        ConditionExpression: "candidateId=:candidate AND siteHost=:host "
+          + "AND #state=:active AND artifactId=:artifact AND revision=:revision "
+          + "AND expiresAtEpoch>:now",
+        ExpressionAttributeNames: { "#state": "state" },
+        ExpressionAttributeValues: { ":candidate": candidateId,
+          ":host": siteHost, ":active": "active", ":artifact": artifactId,
+          ":revision": revision, ":now": nowEpoch } } },
       { Update: { TableName: this.table, Key: lookup,
       UpdateExpression: "SET #state=:saved, savedAtEpoch=:now "
         + "REMOVE lifecycleState, lifecycleDueEpoch",

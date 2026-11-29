@@ -95,7 +95,8 @@ retry. Cleanup starts only after handoff expiry plus 16 minutes, beyond AWS
 Lambda's maximum 15-minute writer runtime with a one-minute margin. Activation
 itself checks both the exact saving intent and the permanent
 job seeker deletion marker in one DynamoDB transaction; final save marking
-uses the same marker fence. Neither write runs without the deletion ledger
+checks the marker and exact active site revision in its own transaction.
+Neither write runs without the deletion ledger
 table. Recovery still needs a scheduled Lambda,
 task-stop adapter, staging crash drill, and full account-deletion cleanup of
 site-session registry rows. Both the page and

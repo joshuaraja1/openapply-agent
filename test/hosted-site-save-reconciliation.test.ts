@@ -44,7 +44,7 @@ describe("site save recovery", () => {
     f.registry.read.mockResolvedValue(active);
     expect(await reconcileHostedSiteSave(candidateId, handoffId, f.ports as never,
       () => now)).toBe("settled");
-    expect(f.events).toEqual(["saved"]);
+    expect(f.events).toEqual(["stop-owner", "saved"]);
     expect(f.vault.deleteSiteSession).not.toHaveBeenCalled();
   });
 
@@ -72,6 +72,17 @@ describe("site save recovery", () => {
     expect(f.events).toEqual(["fence"]);
     expect(f.vault.deleteSiteSession).not.toHaveBeenCalled();
     expect(f.intents.completeAbortSave).not.toHaveBeenCalled();
+  });
+
+  it("keeps a valid active session due until the sign-in owner is STOPPED", async () => {
+    const f = fixture();
+    f.registry.read.mockResolvedValue(active);
+    f.stopOwner.mockRejectedValueOnce(new Error("still running"));
+    await expect(reconcileHostedSiteSave(candidateId, handoffId, f.ports as never,
+      () => now)).rejects.toThrow("still running");
+    expect(f.intents.markSaved).not.toHaveBeenCalled();
+    expect(f.intents.beginAbortSave).not.toHaveBeenCalled();
+    expect(f.vault.deleteSiteSession).not.toHaveBeenCalled();
   });
 
   it("keeps an active session unchanged when vault read fails ambiguously", async () => {

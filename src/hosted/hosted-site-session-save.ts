@@ -83,7 +83,8 @@ export async function saveHostedSiteSession(candidateId: string, handoffId: stri
         throw new Error("Site session activation requires reconciliation", { cause: activationError });
       }
     }
-    await ports.intents.markSaved(candidateId, handoffId, artifactId, activationEpoch);
+    await ports.intents.markSaved(candidateId, handoffId, artifactId, siteHost,
+      (prior?.revision ?? 0) + 1, activationEpoch);
     return { artifactId, expiresAt };
   } catch (error) {
     if (!activated && !activationUncertain) {

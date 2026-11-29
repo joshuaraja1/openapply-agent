@@ -44,9 +44,12 @@ export async function reconcileHostedSiteSave(candidateId: string, handoffId: st
       // An authenticated but invalid object cannot support a live session.
     } finally { bytes.fill(0); }
     if (objectValid) {
+      // Do not remove the due-index entry while the sign-in owner can still
+      // be running with a live browser and credentials in memory.
+      await ports.stopOwner(candidateId, intent.ownerTaskArn);
       try {
         await ports.intents.markSaved(candidateId, handoffId, intent.artifactId,
-          Math.floor(clock().getTime() / 1000));
+          intent.siteHost, current.revision, Math.floor(clock().getTime() / 1000));
       } catch (error) {
         const reread = await ports.intents.read(candidateId, handoffId);
         if (reread?.state !== "saved" || reread.artifactId !== intent.artifactId) throw error;
