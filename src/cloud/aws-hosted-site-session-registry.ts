@@ -184,6 +184,13 @@ export class DynamoHostedSiteSessionRegistry {
       || row.revision !== revision || row.expiresAtEpoch <= epoch(nowEpoch)) {
       throw new Error("Site session grant is revoked or expired");
     }
+    // A deletion tombstone is a read barrier as well as a write fence. Read it
+    // after the site row so a deletion racing with this read fails closed.
+    if (this.deletionTable) {
+      const marker = await this.db.send(new GetCommand({ TableName: this.deletionTable,
+        Key: { pk: row.pk, sk: "DELETED" }, ConsistentRead: true }));
+      if (marker.Item) throw new Error("Site session grant is revoked or expired");
+    }
     return row;
   }
 

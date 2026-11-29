@@ -117,9 +117,16 @@ job seeker deletion marker in one DynamoDB transaction; final save marking
 checks the marker and exact active site revision in its own transaction.
 Neither write runs without the deletion ledger
 table. The ordinary successful save also requires confirmed owner-task stop
-before clearing its due index entry. Recovery still needs a scheduled Lambda,
-task-stop adapter, staging crash drill, and full account-deletion cleanup of
-site-session registry rows. Both the page and
+before clearing its due index entry. Every handoff creation, task bind,
+consent, and save reservation now atomically checks that the deletion marker
+is absent; missing deletion-ledger configuration fails closed. The account
+deletion library waits 16 minutes for an in-flight site save, confirms all
+bound sign-in tasks are stopped, purges the candidate vault prefix, and removes
+site-session rows in bounded, retryable passes before marking deletion complete.
+An active session read also checks the deletion marker. These deletion ports
+are not yet wired into the deployed account Lambda. Recovery still needs a
+scheduled Lambda and concrete exact-task stop adapter, plus a staging crash
+and late-upload drill. Both the page and
 Cloudflare proxy switches remain off until these gates and provider login
 tests are complete. The panel must never be described as an active browser
 connection while those gates are missing.

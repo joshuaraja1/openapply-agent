@@ -1,9 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { CandidateVault } from "../cloud/candidate-vault.js";
+import type { CandidateSiteSessionCleanup } from "./aws-candidate-site-session-cleanup.js";
 
 /** The onboarding Lambda has a 60-second hard timeout. The 180-second upload
  * lease and this additional minute keep a timed-out S3 PUT out of the purge. */
 export const DELETE_HOLD_SECONDS = 240;
+/** A site-session save may have entered a 15-minute account Lambda just
+ * before deletion. Wait that runtime plus a minute before version purge. */
+export const SITE_DELETE_HOLD_SECONDS = 16 * 60;
 
 export interface DeletionRecord {
   state: "pending" | "complete";
@@ -62,6 +66,9 @@ export interface CandidateDeletionDeps {
   stopCandidateTasks?(candidateId: string): Promise<"stopped" | "stopping">;
   /** Dedicated owner tasks are separate from the browser TASK rows. */
   stopCandidateOwnerTasks?(candidateId: string): Promise<"stopped" | "pending">;
+  /** Required whenever hosted site sign-in is enabled. */
+  siteSessions?: CandidateSiteSessionCleanup;
+  requireSiteSessions?: boolean;
 }
 
 export async function deleteCandidateAccount(subjectId: string, deps: CandidateDeletionDeps,
@@ -69,7 +76,11 @@ export async function deleteCandidateAccount(subjectId: string, deps: CandidateD
   const candidateId = deps.candidateIdForSubject(subjectId);
   const nowEpoch = Math.floor(now.getTime() / 1000);
   if (!Number.isSafeInteger(nowEpoch)) throw new Error("Invalid deletion clock");
-  const marker = await deps.store.begin(candidateId, subjectId, nowEpoch + DELETE_HOLD_SECONDS);
+  if (deps.requireSiteSessions && !deps.siteSessions) {
+    throw new Error("Candidate site cleanup is required");
+  }
+  const marker = await deps.store.begin(candidateId, subjectId,
+    nowEpoch + (deps.siteSessions ? SITE_DELETE_HOLD_SECONDS : DELETE_HOLD_SECONDS));
   if (marker.subjectId !== subjectId) throw new Error("Deletion ownership mismatch");
   if (marker.state === "complete") return { state: "complete" };
   // Stop every registered browser task as soon as the tombstone is durable.
@@ -77,6 +88,7 @@ export async function deleteCandidateAccount(subjectId: string, deps: CandidateD
   const stops = await Promise.allSettled([
     Promise.resolve().then(() => deps.stopCandidateTasks?.(candidateId) ?? "stopped"),
     Promise.resolve().then(() => deps.stopCandidateOwnerTasks?.(candidateId) ?? "stopped"),
+    Promise.resolve().then(() => deps.siteSessions?.stopCandidateSignInTasks(candidateId) ?? "stopped"),
   ]);
   if (stops.some(result => result.status === "rejected")) {
     throw new Error("Candidate task stop unavailable");
@@ -96,7 +108,14 @@ export async function deleteCandidateAccount(subjectId: string, deps: CandidateD
   try {
     if (await deps.store.hasUnstoppedTasks(candidateId)
       || await deps.store.hasActiveWriters(candidateId, nowEpoch)) return { state: "pending" };
+    if (deps.siteSessions
+      && await deps.siteSessions.stopCandidateSignInTasks(candidateId) !== "stopped") {
+      return { state: "pending" };
+    }
     await deps.vault.deleteCandidate(candidateId);
+    if (deps.siteSessions && !await deps.siteSessions.purgeMetadata(candidateId)) {
+      return { state: "pending" };
+    }
     if (!await deps.store.purgeAttestations(candidateId)) return { state: "pending" };
     if (!await deps.store.purgeMetadata(candidateId)) return { state: "pending" };
     await deps.store.markComplete(candidateId, subjectId);
