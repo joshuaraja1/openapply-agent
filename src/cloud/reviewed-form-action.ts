@@ -22,6 +22,8 @@ const leadRow = z.object({ status: z.literal("open"), leadId: uuid, jobKey: z.st
   provenance: z.record(z.string(), z.unknown()) });
 const taskRow = z.object({ candidateId: uuid, runId: uuid, state: z.literal("started"),
   realSubmission: z.literal(true), taskDefinitionArn: arn });
+const dispatchRow = z.object({ candidateId: uuid, runId: uuid,
+  state: z.literal("launched") });
 const consentRow = z.object({ runId: uuid, version: z.number().int().positive(),
   state: z.literal("granted") });
 const leaseRow = z.object({ ownerToken: uuid, runId: uuid,
@@ -77,12 +79,14 @@ export class DynamoReviewedFormAction {
       || run.jobKey !== officialJobKey(run.job)
       || !exactClassicGreenhousePost(input.postUrl, run.job.employerId,
         run.job.requisitionId)) throw new Error("Reviewed exact-job action is unavailable");
-    const [taskRaw, consentRaw, leaseRaw, permitRaw, leadRaw, intentRaw] = await Promise.all([
-      read(pk, `TASK#${runId}`), read(pk, `CONSENT#${runId}`), read(pk, "LEASE"),
+    const [taskRaw, dispatchRaw, consentRaw, leaseRaw, permitRaw, leadRaw, intentRaw] = await Promise.all([
+      read(pk, `TASK#${runId}`), read(pk, `DISPATCH#${runId}`),
+      read(pk, `CONSENT#${runId}`), read(pk, "LEASE"),
       read(pk, `REAL_SUBMISSION_PERMIT#${runId}`), read(`LEAD#${run.leadId}`, "VERIFIED"),
       read(pk, run.jobKey),
     ]);
     const task = taskRow.parse(taskRaw);
+    const dispatch = dispatchRow.parse(dispatchRaw);
     const consent = consentRow.parse(consentRaw);
     const lease = leaseRow.parse(leaseRaw);
     const permit = permitRow.parse(permitRaw);
@@ -91,6 +95,7 @@ export class DynamoReviewedFormAction {
     const fingerprint = officialLeadReviewFingerprint(leadRaw);
     if (task.candidateId !== candidateId || task.runId !== runId
       || task.taskDefinitionArn !== taskArn
+      || dispatch.candidateId !== candidateId || dispatch.runId !== runId
       || consent.runId !== runId || consent.version !== run.consentVersion
       || lease.ownerToken !== leaseToken || lease.runId !== runId || lease.expiresAt <= nowEpoch
       || permit.candidateId !== candidateId || permit.runId !== runId
@@ -124,6 +129,10 @@ export class DynamoReviewedFormAction {
         ExpressionAttributeNames: { "#state": "state" }, ExpressionAttributeValues: {
           ":candidate": candidateId, ":run": runId, ":started": "started", ":real": true,
           ":task": taskArn } } },
+      { ConditionCheck: { TableName: this.table, Key: { pk, sk: `DISPATCH#${runId}` },
+        ConditionExpression: "candidateId=:candidate AND runId=:run AND #state=:launched",
+        ExpressionAttributeNames: { "#state": "state" }, ExpressionAttributeValues: {
+          ":candidate": candidateId, ":run": runId, ":launched": "launched" } } },
       { ConditionCheck: { TableName: this.table, Key: { pk, sk: `CONSENT#${runId}` },
         ConditionExpression: "runId=:run AND version=:version AND #state=:granted",
         ExpressionAttributeNames: { "#state": "state" }, ExpressionAttributeValues: {

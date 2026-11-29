@@ -73,7 +73,7 @@ Use mode `0600`. Run
 `npx tsx src/cloud/review-form-action-cli.ts --input-file /absolute/private/action.json`
 for a read-only preflight, then rerun with `--commit` only after the operator
 review. The CLI checks the AWS caller, enabled staging stacks, pinned ECS
-revision, exact job and official lead fingerprint, live lease, consent,
+revision, exact job and official lead fingerprint, launched dispatch, live lease, consent,
 permit, and reserved intent. Its create-only DynamoDB transaction checks those
 rows again and records a row that expires in at most five minutes, further
 bounded by the lease and permit. A retry cannot overwrite an existing row.
