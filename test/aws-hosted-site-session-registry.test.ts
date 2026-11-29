@@ -1,4 +1,4 @@
-import { GetCommand, PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
 import { DynamoHostedSiteSessionRegistry } from
   "../src/cloud/aws-hosted-site-session-registry.js";
@@ -12,7 +12,8 @@ describe("durable site session registry", () => {
   it("uses a strongly consistent exact candidate/site read", async () => {
     const send = vi.fn(async (_command: unknown) => ({ Item: { pk: `CANDIDATE#${candidateId}`,
       sk: `SITE#${siteHost}`, candidateId, siteHost, artifactId, revision: 1,
-      state: "active", createdAtEpoch: 100, expiresAtEpoch: 200 } }));
+      state: "active", createdAtEpoch: 100, expiresAtEpoch: 200,
+      lifecycleState: "ACTIVE", lifecycleDueEpoch: 200 } }));
     const registry = new DynamoHostedSiteSessionRegistry({ send } as never, table);
     expect(await registry.requireActive(candidateId, siteHost, artifactId, 1, 150))
       .toMatchObject({ artifactId, revision: 1 });
@@ -31,6 +32,7 @@ describe("durable site session registry", () => {
     const command = send.mock.calls[0]![0] as PutCommand;
     expect(command).toBeInstanceOf(PutCommand);
     expect(command.input.ConditionExpression).toContain("attribute_not_exists(pk)");
+    expect(command.input.Item).toMatchObject({ lifecycleState: "ACTIVE", lifecycleDueEpoch: 200 });
     await expect(registry.activateFirst(candidateId, siteHost, artifactId,
       100, 100 + 31 * 86400)).rejects.toThrow("expiration");
   });
@@ -44,6 +46,7 @@ describe("durable site session registry", () => {
     expect(command.input.ConditionExpression).toContain("purgeComplete=:yes");
     expect(command.input.ConditionExpression).toContain("artifactId<>:artifact");
     expect(command.input.ExpressionAttributeValues).toMatchObject({ ":prior": 3, ":next": 4 });
+    expect(command.input.UpdateExpression).toContain("lifecycleState=:lifecycle");
   });
 
   it("writes a revocation tombstone before setting a post-purge TTL", async () => {
@@ -54,14 +57,34 @@ describe("durable site session registry", () => {
     const revoke = send.mock.calls[0]![0] as UpdateCommand;
     const confirm = send.mock.calls[1]![0] as UpdateCommand;
     expect(revoke.input.UpdateExpression).toContain("#state=:revoked");
+    expect(revoke.input.UpdateExpression).toContain("lifecycleState=:lifecycle");
     expect(revoke.input.UpdateExpression).not.toContain("ttlEpoch");
     expect(confirm.input.ConditionExpression).toContain("purgeComplete=:no");
     expect(confirm.input.ExpressionAttributeValues).toMatchObject({ ":ttl": 200 + 90 * 86400 });
+    expect(confirm.input.UpdateExpression).toContain("REMOVE lifecycleState, lifecycleDueEpoch");
   });
 
   it("rejects foreign or internal site hosts", async () => {
     const registry = new DynamoHostedSiteSessionRegistry({ send: vi.fn() } as never, table);
     await expect(registry.read(candidateId, "127.0.0.1")).rejects.toThrow();
     await expect(registry.read(candidateId, "metadata.internal")).rejects.toThrow();
+  });
+
+  it("queries only bounded due rows and treats the GSI as an eventual hint", async () => {
+    const send = vi.fn(async (_command: unknown) => ({ Items: [{
+      pk: `CANDIDATE#${candidateId}`, sk: `SITE#${siteHost}`, candidateId, siteHost,
+      artifactId, revision: 1, state: "revoked", createdAtEpoch: 100,
+      expiresAtEpoch: 200, revokedAtEpoch: 201, purgeComplete: true,
+      ttlEpoch: 300,
+    }], LastEvaluatedKey: { pk: "last", sk: "site" } }));
+    const registry = new DynamoHostedSiteSessionRegistry({ send } as never, table);
+    const result = await registry.listDue("ACTIVE", 250, 20);
+    expect(result.rows).toHaveLength(1); // stale GSI projection is re-read before action
+    expect(result.cursor).toEqual({ pk: "last", sk: "site" });
+    const command = send.mock.calls[0]![0] as QueryCommand;
+    expect(command).toBeInstanceOf(QueryCommand);
+    expect(command.input).toMatchObject({ IndexName: "LifecycleDueIndex", Limit: 20,
+      ExpressionAttributeValues: { ":state": "ACTIVE", ":now": 250 } });
+    await expect(registry.listDue("ACTIVE", 250, 26)).rejects.toThrow("limit");
   });
 });

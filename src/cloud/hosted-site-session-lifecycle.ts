@@ -1,11 +1,24 @@
 import type { CandidateVault } from "./candidate-vault.js";
 import { decodeHostedSiteSession, type HostedSiteSession } from "./hosted-site-session.js";
 import type { DynamoHostedSiteSessionRegistry } from "./aws-hosted-site-session-registry.js";
+import type { ECSClient } from "@aws-sdk/client-ecs";
+import { stopCandidateFargateTask, type DynamoFargateLaunchStore,
+  type FargateStopConfig } from "./fargate-launcher.js";
 
 export interface SiteSessionTaskStopPort {
   /** Must wait for every task that could have loaded this site state to reach
    * STOPPED. An unknown/ambiguous ECS state is a failure, not success. */
   stopAndWait(candidateId: string, siteHost: string): Promise<void>;
+}
+
+/** Reuses the candidate deletion gate, including ambiguous ECS/slot checks.
+ * A STOPPING observation leaves the registry tombstoned for the next sweep. */
+export function createFargateSiteSessionTaskStop(config: FargateStopConfig,
+  store: DynamoFargateLaunchStore, ecs: Pick<ECSClient, "send">): SiteSessionTaskStopPort {
+  return { async stopAndWait(candidateId: string) {
+    const outcome = await stopCandidateFargateTask(candidateId, config, { store, ecs });
+    if (outcome !== "stopped") throw new Error("Site session task stop is pending");
+  } };
 }
 
 export interface SiteSessionBinding {

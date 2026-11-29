@@ -1,4 +1,4 @@
-import { GetCommand, PutCommand, UpdateCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, PutCommand, QueryCommand, UpdateCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { canonicalSiteHost } from "./hosted-site-session.js";
 
@@ -12,6 +12,8 @@ const rowSchema = z.strictObject({
   revokedAtEpoch: z.number().int().positive().optional(),
   purgeComplete: z.boolean().optional(),
   ttlEpoch: z.number().int().positive().optional(),
+  lifecycleState: z.enum(["ACTIVE", "REVOKED"]).optional(),
+  lifecycleDueEpoch: z.number().int().positive().optional(),
 });
 export type HostedSiteSessionRow = z.infer<typeof rowSchema>;
 
@@ -41,7 +43,12 @@ export class DynamoHostedSiteSessionRegistry {
     const row = rowSchema.parse(item);
     if (row.pk !== lookup.pk || row.sk !== lookup.sk || row.candidateId !== candidateId
       || row.siteHost !== siteHost || (row.state === "active" && (row.revokedAtEpoch
-        || row.purgeComplete || row.ttlEpoch))) {
+        || row.purgeComplete || row.ttlEpoch || row.lifecycleState !== "ACTIVE"
+        || row.lifecycleDueEpoch !== row.expiresAtEpoch))
+      || (row.state === "revoked" && !row.purgeComplete
+        && (row.lifecycleState !== "REVOKED" || row.lifecycleDueEpoch !== row.revokedAtEpoch))
+      || (row.state === "revoked" && row.purgeComplete
+        && (row.lifecycleState || row.lifecycleDueEpoch))) {
       throw new Error("Site session registry identity is invalid");
     }
     return row;
@@ -58,7 +65,8 @@ export class DynamoHostedSiteSessionRegistry {
     }
     await this.db.send(new PutCommand({ TableName: this.table,
       Item: { ...lookup, candidateId, siteHost, artifactId, revision: 1,
-        state: "active", createdAtEpoch: nowEpoch, expiresAtEpoch },
+        state: "active", createdAtEpoch: nowEpoch, expiresAtEpoch,
+        lifecycleState: "ACTIVE", lifecycleDueEpoch: expiresAtEpoch },
       ConditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" }));
   }
 
@@ -75,13 +83,14 @@ export class DynamoHostedSiteSessionRegistry {
     }
     await this.db.send(new UpdateCommand({ TableName: this.table, Key: lookup,
       UpdateExpression: "SET artifactId=:artifact, revision=:next, #state=:active, "
-        + "expiresAtEpoch=:expires, createdAtEpoch=:now REMOVE revokedAtEpoch, purgeComplete, ttlEpoch",
+        + "expiresAtEpoch=:expires, createdAtEpoch=:now, lifecycleState=:lifecycle, "
+        + "lifecycleDueEpoch=:expires REMOVE revokedAtEpoch, purgeComplete, ttlEpoch",
       ConditionExpression: "candidateId=:candidate AND siteHost=:host AND revision=:prior "
         + "AND #state=:revoked AND purgeComplete=:yes AND artifactId<>:artifact",
       ExpressionAttributeNames: { "#state": "state" },
       ExpressionAttributeValues: { ":candidate": candidateId, ":host": siteHost,
         ":prior": priorRevision, ":next": priorRevision + 1, ":artifact": artifactId,
-        ":active": "active", ":revoked": "revoked", ":yes": true,
+        ":active": "active", ":revoked": "revoked", ":lifecycle": "ACTIVE", ":yes": true,
         ":expires": expiresAtEpoch, ":now": nowEpoch } }));
   }
 
@@ -92,13 +101,15 @@ export class DynamoHostedSiteSessionRegistry {
     uuid.parse(artifactId);
     if (!Number.isSafeInteger(revision) || revision < 1) throw new Error("Invalid session revision");
     await this.db.send(new UpdateCommand({ TableName: this.table, Key: lookup,
-      UpdateExpression: "SET #state=:revoked, revokedAtEpoch=:now, purgeComplete=:no",
+      UpdateExpression: "SET #state=:revoked, revokedAtEpoch=:now, purgeComplete=:no, "
+        + "lifecycleState=:lifecycle, lifecycleDueEpoch=:now",
       ConditionExpression: "candidateId=:candidate AND siteHost=:host AND revision=:revision "
         + "AND artifactId=:artifact AND #state=:active",
       ExpressionAttributeNames: { "#state": "state" },
       ExpressionAttributeValues: { ":candidate": candidateId, ":host": siteHost,
         ":revision": revision, ":artifact": artifactId, ":active": "active",
-        ":revoked": "revoked", ":no": false, ":now": epoch(nowEpoch) } }));
+        ":revoked": "revoked", ":lifecycle": "REVOKED", ":no": false,
+        ":now": epoch(nowEpoch) } }));
   }
 
   /** Set TTL only after deletion is complete. DynamoDB TTL is asynchronous;
@@ -110,7 +121,8 @@ export class DynamoHostedSiteSessionRegistry {
     if (!Number.isSafeInteger(revision) || revision < 1) throw new Error("Invalid session revision");
     const now = epoch(nowEpoch);
     await this.db.send(new UpdateCommand({ TableName: this.table, Key: lookup,
-      UpdateExpression: "SET purgeComplete=:yes, ttlEpoch=:ttl",
+      UpdateExpression: "SET purgeComplete=:yes, ttlEpoch=:ttl "
+        + "REMOVE lifecycleState, lifecycleDueEpoch",
       ConditionExpression: "candidateId=:candidate AND siteHost=:host AND revision=:revision "
         + "AND artifactId=:artifact AND #state=:revoked AND purgeComplete=:no",
       ExpressionAttributeNames: { "#state": "state" },
@@ -127,5 +139,30 @@ export class DynamoHostedSiteSessionRegistry {
       throw new Error("Site session grant is revoked or expired");
     }
     return row;
+  }
+
+  /** The GSI is a bounded discovery hint only. Every returned pointer needs a
+   * strongly consistent read before lifecycle action. */
+  async listDue(state: "ACTIVE" | "REVOKED", nowEpoch: number,
+    limit = 25, cursor?: Record<string, unknown>): Promise<{
+      rows: HostedSiteSessionRow[]; cursor?: Record<string, unknown> }> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 25) {
+      throw new Error("Invalid site session sweep limit");
+    }
+    const result = await this.db.send(new QueryCommand({ TableName: this.table,
+      IndexName: "LifecycleDueIndex",
+      KeyConditionExpression: "lifecycleState=:state AND lifecycleDueEpoch<=:now",
+      ExpressionAttributeValues: { ":state": state, ":now": epoch(nowEpoch) },
+      Limit: limit, ...(cursor ? { ExclusiveStartKey: cursor } : {}) }));
+    const rows = (result.Items ?? []).map(item => rowSchema.parse(item));
+    for (const row of rows) {
+      // The GSI can temporarily return an older projection after revocation.
+      // Identity must be sound; the sweep re-reads the base row consistently.
+      if (row.pk !== key(row.candidateId, row.siteHost).pk
+        || row.sk !== key(row.candidateId, row.siteHost).sk) {
+        throw new Error("Site session due index is invalid");
+      }
+    }
+    return { rows, ...(result.LastEvaluatedKey ? { cursor: result.LastEvaluatedKey } : {}) };
   }
 }
