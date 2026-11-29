@@ -48,7 +48,11 @@ export async function handler(event: unknown) {
     if (kind === "run-state") {
       return await executeRunStateRequest((event as { request?: unknown }).request,
         token, secret, nowEpoch, dynamo, { ledgerTable: env.RUN_LEDGER_TABLE_NAME!,
-          entitlementTable: env.ENTITLEMENT_TABLE_NAME! });
+          entitlementTable: env.ENTITLEMENT_TABLE_NAME!,
+          ...(env.ECS_REVIEWED_GREENHOUSE_TASK_DEFINITION_ARN
+            ? { reviewedGreenhouseTaskArn: env.ECS_REVIEWED_GREENHOUSE_TASK_DEFINITION_ARN } : {}),
+          ...(env.FARGATE_REVIEWED_OPERATOR_IDS
+            ? { reviewedOperatorIds: env.FARGATE_REVIEWED_OPERATOR_IDS.split(",") } : {}) });
     }
     if (kind === "receipt-upload") {
       const artifactId = (event as { artifactId?: unknown }).artifactId;

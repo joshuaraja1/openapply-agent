@@ -106,6 +106,18 @@
         <button id="jobs-more" type="button" class="secondary" hidden>More jobs</button>
       </div>
     </section>
+    <section id="application-handoffs" hidden aria-labelledby="handoffs-heading">
+      <h2 id="handoffs-heading">Applications needing your review</h2>
+      <p class="note">Review the exact employer posting and update your complete profile before creating a new run. Any unsent changes on the employer form must be entered again; this does not restore that form.</p>
+      <p id="handoffs-status" role="status" aria-live="polite"></p>
+      <div id="handoffs-list"></div>
+      <button id="handoffs-refresh" type="button" class="secondary">Refresh handoffs</button>
+      <div id="handoffs-retry" hidden>
+        <p id="handoffs-selected"></p>
+        <p id="handoffs-retry-status" role="status" aria-live="polite"></p>
+        <button id="handoffs-create-retry" type="button" disabled>Create a new run from my reviewed profile</button>
+      </div>
+    </section>
     <section id="candidate-deletion" hidden aria-labelledby="deletion-heading">
       <h2 id="deletion-heading">Delete your data</h2>
       <p class="note">This stops future application work and starts deletion of your profile and uploaded files. Payment records follow a separate retention policy.</p>
