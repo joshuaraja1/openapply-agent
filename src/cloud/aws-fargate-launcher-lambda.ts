@@ -10,6 +10,7 @@ import { DynamoApplicationDispatchStore, dispatchOnePendingApplication } from ".
 import { DurableApplicationJournal } from "./durable-journal.js";
 import { DynamoFargateLaunchStore, launchQueuedFargateRun, sweepFargateSlot,
   type FargateLaunchConfig } from "./fargate-launcher.js";
+import { DynamoRealSubmissionPermit } from "./real-submission-permit.js";
 
 const eventSchema = z.strictObject({ candidateId: z.uuid(), runId: z.uuid() });
 function required(name: string): string {
@@ -30,6 +31,22 @@ function configFromEnv(): FargateLaunchConfig {
     containerName: required("ECS_CONTAINER_NAME"),
     queueUrl: required("APPLICATION_QUEUE_URL"),
     ledgerTable: required("RUN_LEDGER_TABLE_NAME") };
+}
+
+/** The account-level switch alone never enables a real task. A strongly
+ * consistent one-run permit must also match the reviewed task revision. */
+async function configForRun(config: FargateLaunchConfig, db: DynamoDBDocumentClient,
+  candidateId: string, runId: string): Promise<FargateLaunchConfig> {
+  if (process.env.FARGATE_REAL_SUBMISSION_ENABLED !== "true") return config;
+  const taskDefinitionArn = process.env.ECS_REVIEWED_GREENHOUSE_TASK_DEFINITION_ARN?.trim();
+  if (!taskDefinitionArn) throw new Error("Reviewed Greenhouse task is unavailable");
+  const taskRoleArn = required("ECS_REVIEWED_GREENHOUSE_TASK_ROLE_ARN");
+  const operatorIds = required("FARGATE_REVIEWED_OPERATOR_IDS").split(",");
+  const identity = await new DynamoHostedRunAdmission(db, config.ledgerTable)
+    .loadIdentity(candidateId, runId);
+  const allowed = await new DynamoRealSubmissionPermit(db, config.ledgerTable, operatorIds)
+    .allows(candidateId, runId, identity.job, identity.consentVersion, taskDefinitionArn);
+  return allowed ? { ...config, realSubmission: { taskDefinitionArn, taskRoleArn, runId } } : config;
 }
 
 async function readSigningKey(): Promise<Buffer> {
@@ -87,10 +104,17 @@ export async function handler(event: unknown) {
   const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
   const secret = await readSigningKey();
   try {
-    return { status: await launchQueuedFargateRun(candidateId, runId, config, {
+    const selected = await configForRun(config, db, candidateId, runId);
+    const eligible = queuedAuthorization(db, ledger);
+    const authorize = selected.realSubmission ? async (candidate: string, run: string) => {
+      if (!await eligible(candidate, run)) return false;
+      return (await configForRun(config, db, candidate, run)).realSubmission?.taskDefinitionArn
+        === selected.realSubmission?.taskDefinitionArn;
+    } : eligible;
+    return { status: await launchQueuedFargateRun(candidateId, runId, selected, {
       store: new DynamoFargateLaunchStore(db, ledger), ecs: new ECSClient({}),
       signingKey: secret,
-      authorize: queuedAuthorization(db, ledger),
+      authorize,
     }) };
   } finally { secret.fill(0); }
 }
@@ -121,8 +145,17 @@ async function sweepHandler(config: FargateLaunchConfig) {
       const outcome = await dispatchOnePendingApplication({
         store: new DynamoApplicationDispatchStore(db, config.ledgerTable),
         authorize: eligible,
-        launch: (candidateId, runId) => launchQueuedFargateRun(candidateId, runId,
-          config, { store, ecs, signingKey: secret, authorize: authorizeLaunch }),
+        hasAnotherActiveTask: (candidateId, runId) => store.hasAnotherActiveTask(candidateId, runId),
+        launch: async (candidateId, runId) => {
+          const selected = await configForRun(config, db, candidateId, runId);
+          const authorize = selected.realSubmission ? async (candidate: string, run: string) => {
+            if (!await authorizeLaunch(candidate, run)) return false;
+            return (await configForRun(config, db, candidate, run)).realSubmission?.taskDefinitionArn
+              === selected.realSubmission?.taskDefinitionArn;
+          } : authorizeLaunch;
+          return launchQueuedFargateRun(candidateId, runId, selected,
+            { store, ecs, signingKey: secret, authorize });
+        },
       });
       dispatch.push(outcome);
       if (outcome === "empty" || outcome === "capacity_busy") break;
