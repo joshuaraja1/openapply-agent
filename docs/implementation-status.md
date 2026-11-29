@@ -46,7 +46,7 @@ On 2026-11-29 the following ran in the isolated integration worktree:
 | `OPENAPPLY_BROWSER_E2E=1 npx vitest run test/demo-interactive-dashboard.e2e.test.ts` | 1 passed. The test rejects unauthenticated access, uses the manual fixture challenge, and resumes A through the dashboard. |
 | `npx vitest run test/demo-fictional-profile.test.ts` | 2 passed. Different fact IDs produce distinct job-bound PDFs; an unsupported or unverified accomplishment is rejected before upload. |
 | `npx vitest run test/local-demo-workflow.test.ts test/local-demo-email.e2e.test.ts` | 10 passed, one browser-gated email test skipped. Includes durable pause before Submit, revocation before the final browser click, in-flight outcome preservation, and per-user requisition deduplication. |
-| `npm run check` | Passed on the email plus revocation branch: typecheck, 1,459 standard tests, 36 Node preflight/sandbox tests, and build. The standard suite skipped 350 tests; browser-gated tests above were enabled separately. |
+| `npm run check` | Passed on the email plus revocation branch: typecheck, 1,460 standard tests, 36 Node preflight/sandbox tests, and build. The standard suite skipped 350 tests; browser-gated tests above were enabled separately. |
 | `docker compose -f compose.demo.yaml config` | Passed syntax/configuration validation. |
 | `docker compose -f compose.demo.yaml build` and `docker compose -f compose.demo.yaml run --rm fictional-demo` | Passed after starting Docker Desktop. The network-isolated container produced two exact-job fixture receipts and one Submit request per application; output was saved under ignored `demo-output/`. |
 
