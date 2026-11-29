@@ -1,7 +1,8 @@
 import { createServer } from "node:net";
 import { Resolver } from "node:dns/promises";
+import { chromium } from "playwright";
 import { describe, expect, it, vi } from "vitest";
-import { browserNavigationFailure, dnsProbe, tcpProbe, validateEnvironment } from "../src/cloud/owner-runtime-probe.js";
+import { OWNER_POPUP_FIXTURE_HTML, browserNavigationFailure, dnsProbe, tcpProbe, validateEnvironment } from "../src/cloud/owner-runtime-probe.js";
 
 const nonce = "77b1786d-f76d-4e26-9dc3-a6cdd1378ead";
 const valid = {
@@ -13,6 +14,18 @@ const valid = {
 };
 
 describe("synthetic owner egress probe", () => {
+  it.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")("creates a popup before blocked navigation", async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      await page.setContent(OWNER_POPUP_FIXTURE_HTML);
+      const opened = context.waitForEvent("page", { timeout: 3_000 });
+      await page.getByRole("button", { name: "open" }).click();
+      expect((await opened).url()).toBe("about:blank");
+    } finally { await browser.close(); }
+  });
+
   it("only runs in an ECS task with disabled submissions and a per-run nonce", () => {
     expect(validateEnvironment(valid)).toBe(nonce);
     for (const key of Object.keys(valid)) {

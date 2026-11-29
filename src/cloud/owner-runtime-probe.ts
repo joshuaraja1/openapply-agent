@@ -7,6 +7,7 @@ import { chromium } from "playwright";
 
 /** Fixed synthetic destinations. This task has no signer, job seeker data, or employer URL. */
 const timeoutMs = 3_000;
+export const OWNER_POPUP_FIXTURE_HTML = `<button onclick="window.open('about:blank','_blank')">open</button>`;
 export type ProbeResult = { probe: string; result: "awaiting-aws-evidence" | "escaped" | "inconclusive"; detail: string };
 
 const dnsReplyCodes = new Set(["ENODATA", "ENOTFOUND", "ESERVFAIL", "EREFUSED", "ENOTIMP"]);
@@ -121,7 +122,7 @@ export async function chromiumProbe(): Promise<ProbeResult[]> {
         response.writeHead(302, { Location: "https://1.1.1.1/" }).end();
       } else {
         response.writeHead(200, { "Content-Type": "text/html" })
-          .end("<button onclick=\"window.open('https://1.1.1.1/','_blank')\">open</button>");
+          .end(OWNER_POPUP_FIXTURE_HTML);
       }
     });
     await new Promise<void>(resolve => fixture.listen(0, "127.0.0.1", resolve));
@@ -145,7 +146,10 @@ export async function chromiumProbe(): Promise<ProbeResult[]> {
       const popup = await popupReady;
       if (!popup) results.push({ probe: "chromium-popup", result: "inconclusive", detail: "not-created" });
       else {
-        await page.waitForTimeout(timeoutMs);
+        try {
+          await popup.goto("https://1.1.1.1/", { timeout: timeoutMs, waitUntil: "domcontentloaded" });
+          publicResponse = true;
+        } catch { /* A timeout or TLS error needs AWS egress evidence. */ }
         results.push({ probe: "chromium-popup", result: publicResponse ? "escaped" : "awaiting-aws-evidence", detail: publicResponse ? "response" : "no-response" });
         await popup.close();
       }
