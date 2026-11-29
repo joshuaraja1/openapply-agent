@@ -15,7 +15,9 @@ function stablePath(job: Pick<DiscoveredJob, "id" | "applicationUrl">):
   if (!reference || !/^[a-z0-9_-]{6,}$/.test(reference)) return undefined;
   const parts = segments(job.applicationUrl);
   if (!parts) return undefined;
-  const index = parts.indexOf(reference);
+  // A board or tenant segment can equal the requisition ID. Bind through its
+  // last occurrence so a different job under that board cannot pass the check.
+  const index = parts.lastIndexOf(reference);
   return index > 0 ? { parts, index } : undefined;
 }
 
