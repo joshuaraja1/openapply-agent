@@ -12,11 +12,12 @@ const deletionTable = "openapply-staging-run-ledger";
 
 describe("durable site session registry", () => {
   it("uses a strongly consistent exact candidate/site read", async () => {
-    const send = vi.fn(async (_command: unknown) => ({ Item: { pk: `CANDIDATE#${candidateId}`,
-      sk: `SITE#${siteHost}`, candidateId, siteHost, artifactId, revision: 1,
-      state: "active", createdAtEpoch: 100, expiresAtEpoch: 200,
-      lifecycleState: "ACTIVE", lifecycleDueEpoch: 200 } }));
-    const registry = new DynamoHostedSiteSessionRegistry({ send } as never, table);
+    const send = vi.fn(async (command: unknown) => command instanceof GetCommand
+      && command.input.TableName === table ? { Item: { pk: `CANDIDATE#${candidateId}`,
+        sk: `SITE#${siteHost}`, candidateId, siteHost, artifactId, revision: 1,
+        state: "active", createdAtEpoch: 100, expiresAtEpoch: 200,
+        lifecycleState: "ACTIVE", lifecycleDueEpoch: 200 } } : {});
+    const registry = new DynamoHostedSiteSessionRegistry({ send } as never, table, deletionTable);
     expect(await registry.requireActive(candidateId, siteHost, artifactId, 1, 150))
       .toMatchObject({ artifactId, revision: 1 });
     const command = send.mock.calls[0]![0] as GetCommand;
@@ -40,6 +41,14 @@ describe("durable site session registry", () => {
     const markerRead = send.mock.calls[1]![0] as GetCommand;
     expect(markerRead.input).toMatchObject({ TableName: deletionTable, ConsistentRead: true,
       Key: { pk: row.pk, sk: "DELETED" } });
+  });
+
+  it("fails closed when an active read lacks deletion-ledger configuration", async () => {
+    const send = vi.fn();
+    const registry = new DynamoHostedSiteSessionRegistry({ send } as never, table);
+    await expect(registry.requireActive(candidateId, siteHost, artifactId, 1, 150))
+      .rejects.toThrow("deletion fence table");
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("creates only when absent and refuses expiry beyond 30 days", async () => {
