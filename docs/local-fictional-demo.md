@@ -39,7 +39,7 @@ docker compose -f compose.demo.yaml build
 docker compose -f compose.demo.yaml run --rm fictional-demo
 ```
 
-The Compose definition was syntax checked with `docker compose config`. Running the container requires a Docker daemon; it was not available during the 2026-11-29 local validation. The first build downloads a pinned Node base image, dependencies and Chromium.
+The Compose definition was syntax checked and built and run on 2026-11-29 using Docker Desktop. The container produced two exact fixture receipts and one Submit request per application. The first build downloads a pinned Node base image, dependencies and Chromium.
 
 ## What this proves
 
