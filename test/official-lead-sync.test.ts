@@ -111,11 +111,13 @@ describe("official lead reconciliation", () => {
     const saved = store();
     const first = await syncOfficialLeads(config, saved.api, { now,
       fetchJobs: async () => [gh()] });
-    expect(first).toEqual([{ provider: "greenhouse", accepted: 1, closed: 0, failed: false }]);
+    expect(first).toEqual([{ provider: "greenhouse", accepted: 1, closed: 0,
+      unsupported: 0, failed: false }]);
     expect(saved.rows.size).toBe(1);
     const second = await syncOfficialLeads(config, saved.api, { now: new Date(now.getTime() + 1000),
       fetchJobs: async () => [] });
-    expect(second).toEqual([{ provider: "greenhouse", accepted: 0, closed: 1, failed: false }]);
+    expect(second).toEqual([{ provider: "greenhouse", accepted: 0, closed: 1,
+      unsupported: 0, failed: false }]);
     expect(saved.rows.size).toBe(0);
   });
   it("replaces a posting when the source is already at full capacity", async () => {
@@ -129,7 +131,8 @@ describe("official lead reconciliation", () => {
     const result = await syncOfficialLeads(config, saved.api, {
       now: new Date(now.getTime() + 1000), fetchJobs: async () => [gh(), replacement],
     });
-    expect(result).toEqual([{ provider: "greenhouse", accepted: 2, closed: 1, failed: false }]);
+    expect(result).toEqual([{ provider: "greenhouse", accepted: 2, closed: 1,
+      unsupported: 0, failed: false }]);
     expect(saved.rows.size).toBe(2);
     expect(saved.rows.has(verifiedOfficialLead(greenhouse, second, now).leadId)).toBe(false);
     expect(saved.rows.has(verifiedOfficialLead(greenhouse, replacement, now).leadId)).toBe(true);
@@ -141,7 +144,8 @@ describe("official lead reconciliation", () => {
       content: "<p>Build production software.</p>",
     }] }), { status: 200, headers: { "content-type": "application/json" } }));
     const result = await syncOfficialLeads(config, saved.api, { now, network });
-    expect(result).toEqual([{ provider: "greenhouse", accepted: 1, closed: 0, failed: false }]);
+    expect(result).toEqual([{ provider: "greenhouse", accepted: 1, closed: 0,
+      unsupported: 0, failed: false }]);
     expect(saved.rows.size).toBe(1);
     expect(network.mock.calls[0]?.[0]).toEqual(new URL("https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true"));
     expect(network.mock.calls[0]?.[1]).toMatchObject({ redirect: "manual" });
@@ -163,6 +167,25 @@ describe("official lead reconciliation", () => {
       expect(result[0]?.failed).toBe(true);
       expect(saved.rows.has(verifiedOfficialLead(greenhouse, gh(), now).leadId)).toBe(true);
     }
+  });
+  it("isolates external embedded Greenhouse destinations without losing other jobs", async () => {
+    const saved = store();
+    const embedded = { ...gh(), id: "greenhouse:acme:5678",
+      applicationUrl: "https://careers.acme.example/jobs/5678" };
+    const result = await syncOfficialLeads(config, saved.api, { now,
+      fetchJobs: async () => [gh(), embedded] });
+    expect(result).toEqual([{ provider: "greenhouse", accepted: 1, closed: 0,
+      unsupported: 1, failed: false }]);
+    expect(saved.rows.size).toBe(1);
+    expect(saved.rows.has(verifiedOfficialLead(greenhouse, gh(), now).leadId)).toBe(true);
+    const duplicate = await syncOfficialLeads(config, saved.api, { now,
+      fetchJobs: async () => [embedded, embedded] });
+    expect(duplicate[0]?.failed).toBe(true);
+    expect(saved.rows.size).toBe(1);
+    const malformed = await syncOfficialLeads(config, saved.api, { now,
+      fetchJobs: async () => [gh(), { ...embedded, id: "greenhouse:acme:bad id" }] });
+    expect(malformed[0]?.failed).toBe(true);
+    expect(saved.rows.size).toBe(1);
   });
   it("writes identity fences in a transactional DynamoDB upsert", async () => {
     const commands: unknown[] = [];
