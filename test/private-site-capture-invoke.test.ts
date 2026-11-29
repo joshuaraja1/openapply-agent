@@ -48,6 +48,11 @@ describe("private site capture invocation", () => {
       .toThrow("invalid");
     expect(() => decodePrivateSiteCaptureInvoke({ payloadBase64: Buffer.from("not json")
       .toString("base64url") })).toThrow();
+    let nested: unknown = "leaf";
+    for (let index = 0; index < 30; index++) nested = { next: nested };
+    expect(() => decodePrivateSiteCaptureInvoke(event({
+      browserState: { cookies: [nested], origins: [] },
+    }))).toThrow("oversized");
   });
 
   it("saves only an exact signed task capture after consent", async () => {

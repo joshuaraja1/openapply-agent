@@ -50,6 +50,20 @@ export function decodePrivateSiteCaptureInvoke(event: unknown): PrivateSiteCaptu
   try {
     parsed = capturePayload.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)));
   } finally { raw.fill(0); }
+  // The save port snapshots state with structuredClone before verifying its
+  // signature. Reject pathological nesting before that clone can run.
+  const pending: Array<{ value: unknown; depth: number }> = [
+    { value: parsed.browserState, depth: 0 } ];
+  let nodes = 0;
+  while (pending.length) {
+    const { value, depth } = pending.pop()!;
+    if (++nodes > 10_000 || depth > 16) throw new Error("Private site capture state is oversized");
+    if (Array.isArray(value)) {
+      for (const member of value) pending.push({ value: member, depth: depth + 1 });
+    } else if (value && typeof value === "object") {
+      for (const member of Object.values(value)) pending.push({ value: member, depth: depth + 1 });
+    }
+  }
   const siteHost = canonicalSiteHost(parsed.siteHost);
   if (siteHost !== parsed.siteHost) throw new Error("Private site capture host is invalid");
   return { candidateId: parsed.candidateId, handoffId: parsed.handoffId, siteHost,
