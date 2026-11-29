@@ -34,6 +34,8 @@ export interface TrustedPostBinding {
   /** Canonical row observed by the trusted reader; the one-send transaction
    * must condition-check its complete record in the entitlement table. */
   entitlement: { pk: string; sk: string; record: HostedEntitlement };
+  /** Reconciler revision read on both sides of the entitlement query. */
+  entitlementRevision: string;
 }
 
 export interface InterceptedEmployerPost {
