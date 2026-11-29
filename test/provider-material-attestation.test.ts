@@ -120,4 +120,16 @@ describe("trusted provider materials", () => {
     await issueProviderMaterialAttestation(candidateId, runId, trusted, ports, now);
     expect(uploadedDigest).toBe(pdfSha256);
   });
+
+  it("clears the private capture buffer after the create-only write", async () => {
+    const { ports } = fixture();
+    let retained: Uint8Array | undefined;
+    ports.putProviderInputs = vi.fn(async (_candidate, _run, _artifact, bytes) => {
+      retained = bytes;
+      expect(Buffer.from(bytes).toString("utf8")).toContain("owner-captured");
+    });
+    await issueProviderMaterialAttestation(candidateId, runId, trusted, ports, now);
+    expect(retained).toBeDefined();
+    expect(Buffer.from(retained!).every(byte => byte === 0)).toBe(true);
+  });
 });

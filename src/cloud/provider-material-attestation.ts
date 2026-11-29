@@ -172,6 +172,7 @@ export async function issueProviderMaterialAttestation(candidateId: string, runI
     await ports.commitProviderMaterials(record, captureArtifactId, materialsSha256);
   } finally {
     validatedPdf?.fill(0);
+    captureBytes.fill(0);
   }
   return record;
 }
