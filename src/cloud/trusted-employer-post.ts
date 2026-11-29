@@ -59,6 +59,8 @@ export interface EmployerPostResponse {
   status: number;
   url: string;
   body: Uint8Array;
+  /** Bounded first-party HTTP media type for exact-job receipt validation. */
+  contentType?: string;
 }
 
 export interface TrustedEmployerPostPorts {
