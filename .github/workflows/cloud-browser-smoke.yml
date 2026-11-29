@@ -33,3 +33,14 @@ jobs:
           --shm-size=1g --cap-drop=ALL --security-opt=no-new-privileges
           -e OPENAPPLY_CLOUD_TASK_MODE=fixture
           openapply-browser-smoke
+      - name: Run fictional A/B recovery in the isolated cloud image
+        run: >-
+          docker run --rm --read-only --network none
+          --tmpfs /tmp:rw,exec,nosuid,size=1g
+          --tmpfs /work:rw,nosuid,size=128m,uid=10001,gid=10001
+          --tmpfs /home/openapply:rw,nosuid,size=128m,uid=10001,gid=10001
+          --shm-size=1g --cap-drop=ALL --security-opt=no-new-privileges
+          -e OPENAPPLY_CLOUD_TASK_MODE=fictional-acceptance
+          -e OPENAPPLY_CLOUD_ACCEPTANCE_ONLY=1
+          -e OPENAPPLY_SUBMISSION_MODE=disabled
+          openapply-browser-smoke

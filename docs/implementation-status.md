@@ -59,6 +59,8 @@ On 2026-11-29 the following ran in the isolated integration worktree:
 
 The Docker Desktop run was a one-time local container proof; no demo container remains, and Docker Desktop was stopped. A GitHub Actions workflow now runs the fictional browser suite and Compose build/run on a hosted runner for future pull requests. Its first CI run passed; the review-fix head needs its own rerun.
 
+The existing non-root cloud browser image now has an opt-in `fictional-acceptance` diagnostic gated by both `OPENAPPLY_CLOUD_ACCEPTANCE_ONLY=1` and disabled real submission. A compiled Node 24 run of the same A/B fixture completed locally with one simulated Submit per application. The image-level GitHub Actions run with networking disabled is pending; this is not a deployed Fargate task and does not enable real employers.
+
 The architecture document's remaining acceptance scenarios have not all been implemented in the local demo. In particular, authenticated remote HTTP/WebSocket handoff, browser-owner process crash recovery, malicious page egress under a real employer flow, production credential setup states, and cost/retention controls need separate end-to-end evidence. The owner RPC prevents workers from holding raw Playwright handles, but remains a single-owner loopback fixture service. Existing hosted components may cover portions but should not be counted as a pass without a joined test.
 
 ## Remaining production blockers
