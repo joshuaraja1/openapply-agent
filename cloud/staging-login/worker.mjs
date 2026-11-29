@@ -19,10 +19,16 @@ export default {
       const questionApprovals = url.pathname === '/api/applications/question-approvals';
       const enqueue = url.pathname === '/api/applications/enqueue';
       const jobs = url.pathname === '/api/jobs/matches';
+      const siteConnections = url.pathname === '/api/candidates/site-connections';
+      const siteConnectionAction = url.pathname === '/api/candidates/site-connections/connect'
+        || url.pathname === '/api/candidates/site-connections/disconnect';
       if (jobs && env.JOB_DISCOVERY_ENABLED !== 'true') {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }
       if (deletion && env.CANDIDATE_DELETION_ENABLED !== 'true') {
+        return new Response('Not found', { status: 404, headers: securityHeaders });
+      }
+      if ((siteConnections || siteConnectionAction) && env.SITE_CONNECTIONS_ENABLED !== 'true') {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }
       if ((runCreation && env.APPLICATION_RUN_CREATION_ENABLED !== 'true')
@@ -32,14 +38,17 @@ export default {
         || (enqueue && env.APPLICATION_ENQUEUE_ENABLED !== 'true')) {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }
-      const readOnly = jobs || handoffs || (questionApprovals && request.method === 'GET');
+      const readOnly = jobs || handoffs || siteConnections
+        || (questionApprovals && request.method === 'GET');
       if ((!onboarding && !plan && !deletion && !runCreation && !reviewedRetry && !handoffs
-        && !questionApprovals && !enqueue && !jobs && url.pathname !== '/api/billing/checkout')
+        && !questionApprovals && !enqueue && !jobs && !siteConnections && !siteConnectionAction
+        && url.pathname !== '/api/billing/checkout')
         || (questionApprovals ? !['GET', 'POST'].includes(request.method)
           : request.method !== (readOnly ? 'GET' : 'POST'))) {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }
       const apiOrigin = onboarding || plan || deletion || jobs || questionApprovals
+        || siteConnections || siteConnectionAction
         ? env.ONBOARDING_API_ORIGIN : env.AWS_API_ORIGIN;
       if (!apiOrigin) {
         return new Response('API not configured', { status: 503, headers: securityHeaders });
@@ -57,6 +66,9 @@ export default {
         return new Response('Invalid page', { status: 400, headers: securityHeaders });
       }
       if (handoffs && url.search) return new Response('Invalid request', { status: 400, headers: securityHeaders });
+      if ((siteConnections || siteConnectionAction) && url.search) {
+        return new Response('Invalid request', { status: 400, headers: securityHeaders });
+      }
       if (questionApprovals) {
         if (readOnly) {
           const keys = [...url.searchParams.keys()];
@@ -87,7 +99,7 @@ export default {
           if (done) break;
           size += value.byteLength;
           if (size > (onboarding ? 7_500_000 : questionApprovals ? 4096
-            : runCreation || reviewedRetry ? 2048 : 1024)) {
+            : siteConnectionAction ? 512 : runCreation || reviewedRetry ? 2048 : 1024)) {
             await reader.cancel();
             return new Response('Request too large', { status: 413, headers: securityHeaders });
           }
