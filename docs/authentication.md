@@ -1,8 +1,12 @@
 # Authentication and session handling
 
-Queued applications use the same persistent BrowserOS neo profile as signed-in
+The local BrowserOS neo queue uses the same persistent Neo profile as signed-in
 discovery and Overleaf. Sign in once in that profile; its cookies and local
-storage remain in BrowserOS across runs.
+storage remain in BrowserOS across local runs. The hosted AWS Fargate browser
+uses a separate Chromium context and cannot see the Neo profile, cookies,
+cache, saved passwords, or browser history. See
+[`hosted-browser-session-onboarding.md`](hosted-browser-session-onboarding.md)
+for the proposed hosted sign-in and prior-application import flow.
 
 The optional Playwright fallback profile is separate from BrowserOS neo.
 BrowserOS cookies do not automatically transfer into it. Sign in inside that

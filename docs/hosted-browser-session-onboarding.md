@@ -1,0 +1,85 @@
+# Hosted browser sessions and prior applications
+
+## Current boundary
+
+BrowserOS neo is the user's local, persistent browser. It can assist local
+discovery and the legacy local queue, but its profile is not mounted in the AWS
+Fargate task. Each hosted task starts a separate Playwright Chromium context.
+The Cloudflare Worker handles web/API traffic; it does not run that Chromium
+context or carry the user's existing site logins. Keeping Neo open on the
+laptop is therefore not a prerequisite for a hosted task once the hosted
+product has its own authorized session.
+
+The hosted handoff checkpoint being reviewed in PR #400 is run-scoped browser
+`storageState`, captured *inside* the hosted Chromium context after a pause.
+It is not a Neo import, a durable account login service, a saved form draft,
+or evidence of an earlier application. PR #402 adds a live DOM re-snapshot
+primitive; it does not make old local sessions available in the cloud.
+
+## First hosted sign-in, opt in per site
+
+1. The signed-in job seeker selects **Connect site** for a supported employer
+   or job source and sees the exact origin and what the agent will do there.
+   This grants access only to that job seeker's isolated hosted browser. An
+   application that requires an unsupported identity-provider redirect pauses
+   instead of widening the origin automatically.
+2. The service allocates one short-lived browser task bound to the job seeker,
+   site, and nonce. The job seeker completes login and any MFA in an
+   authenticated live browser handoff. The application never asks for a portal
+   password in OpenApply's own form, and support staff never receive the live
+   session or its credentials.
+3. On explicit **Save session for this site**, the browser captures only the
+   site's necessary storage state, validates its hosts and size, then stores
+   the encrypted state in that job seeker's private vault. A successful login
+   alone must not silently persist the session. The browser task closes after
+   saving. Browser cache, downloads, history, password-manager data, and the
+   whole user-data directory are not imported.
+4. A later task reads that state only under a job seeker, site, run, and lease
+   scoped grant. It reopens the exact official posting, checks its current
+   identity and entitlement, and pauses for login again if the site rejects
+   or expires the session. Each task uses a clean private directory and
+   removes temporary plaintext on exit.
+5. The account UI lists connected sites, last verified time, and **Disconnect**.
+   Disconnect revokes future reads and deletes the encrypted state and any
+   active browser task before reporting completion. Account deletion covers
+   these objects too. Rotation, expiration, and logout must be tested for each
+   supported provider.
+
+This is a proposed product flow, not an enabled endpoint. It needs an
+authenticated live browser connection, a site-scoped session vault object,
+revocation and deletion wiring, and provider-specific login tests. Do not
+reuse the run-scoped handoff object as an unbounded account-wide cookie jar.
+Do not collect the entire Neo profile or copy its raw cookie database to the
+cloud. A future local-to-cloud import would need its own consent, source
+verification, credential boundary, and deletion review; it is not required
+for the first hosted release.
+
+## Previously applied jobs
+
+Cookies and cache do not reliably say whether a job application was submitted.
+OpenApply's own exact-job ledger is authoritative for applications it submits.
+For earlier applications, offer a separate, explicit **Import application
+history** flow. Prefer a provider's official export/API where authorized, or
+let the job seeker upload a history file or review mailbox receipts. Match each
+record to employer, requisition ID, and submitted date, show uncertain matches
+for confirmation, and mark source and confidence. A visited job page or
+partially filled form is never treated as a submission. Imported records can
+prevent duplicate applications, but must not be mislabeled as
+OpenApply-confirmed employer receipts.
+
+## Acceptance gates
+
+- One job seeker can connect, use, and disconnect one supported site without
+  touching another job seeker's browser state.
+- Session save requires an explicit click and rejects foreign origins,
+  oversized state, and a changed job seeker/site binding. No cookie value,
+  token, or password appears in an API response, log, trace, or support UI.
+- Expired login, MFA, CAPTCHA, and unsupported redirects pause for the job
+  seeker. A resumed run checks the exact posting and durable submit intent
+  before any final click.
+- A crash, retry, deletion, or disconnect cannot revive a revoked session or
+  submit twice. Storage TTL and retention are explicit and enforced.
+- An imported previous application and an OpenApply employer-confirmed
+  submission remain distinct ledger states, both covered by deletion rules.
+- A consented real-site test and independent security review precede public
+  autonomous submission.
