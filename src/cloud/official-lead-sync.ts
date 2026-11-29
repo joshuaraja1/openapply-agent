@@ -194,16 +194,40 @@ export async function syncOfficialLeads(configValue: unknown, store: OfficialLea
     request: typeof fetch) => Promise<NormalizedJob[]>; network?: typeof fetch; now?: Date } = {}) {
   const config = officialLeadSyncConfigSchema.parse(configValue);
   const now = dependencies.now ?? new Date();
-  const results: { provider: string; accepted: number; closed: number; failed: boolean }[] = [];
+  const results: { provider: string; accepted: number; closed: number;
+    unsupported: number; failed: boolean }[] = [];
   for (const source of config.sources) {
     let accepted = 0;
     let closed = 0;
+    let unsupported = 0;
     try {
       const jobSource = { ...source, enabled: true, allowedApplicationHosts: [] } as JobSource;
       const postings = await (dependencies.fetchJobs ?? fetchSource)(jobSource, now,
         config.maxJobsPerSource, officialSourceRequest(source, dependencies.network));
       if (postings.length > config.maxJobsPerSource) throw new Error("Official source was truncated");
-      const rows = postings.map(posting => verifiedOfficialLead(source, posting, now));
+      // Greenhouse's official API can return an absolute_url on an employer
+      // domain for an embedded board. The hosted browser does not yet support
+      // that destination. Omit only that posting so one unsupported form does
+      // not prevent other verified jobs on the board from being discovered.
+      // Keep duplicate IDs and every malformed same-provider URL fail-closed.
+      const postingIds = new Set<string>();
+      const rows: OfficialLeadRow[] = [];
+      for (const posting of postings) {
+        if (postingIds.has(posting.id)) throw new Error("Official source repeated a requisition");
+        postingIds.add(posting.id);
+        if (source.provider === "greenhouse" && posting.provider === "greenhouse"
+          && posting.id.startsWith(`greenhouse:${source.boardToken}:`)
+          && /^[a-z0-9_-]{1,128}$/i.test(posting.id.slice(`greenhouse:${source.boardToken}:`.length))
+          && posting.descriptionText.trim() && posting.descriptionText.length <= 100_000
+          && posting.title.length <= 300 && posting.company.length <= 300) {
+          const url = postingUrl(posting.applicationUrl);
+          if (!["boards.greenhouse.io", "job-boards.greenhouse.io"].includes(url.hostname.toLowerCase())) {
+            unsupported++;
+            continue;
+          }
+        }
+        rows.push(verifiedOfficialLead(source, posting, now));
+      }
       const current = new Set<string>();
       for (const row of rows) {
         if (current.has(row.leadId)) throw new Error("Official source repeated a requisition");
@@ -219,9 +243,9 @@ export async function syncOfficialLeads(configValue: unknown, store: OfficialLea
           closed++;
         }
       }
-      results.push({ provider: source.provider, accepted, closed, failed: false });
+      results.push({ provider: source.provider, accepted, closed, unsupported, failed: false });
     } catch {
-      results.push({ provider: source.provider, accepted, closed, failed: true });
+      results.push({ provider: source.provider, accepted, closed, unsupported, failed: true });
     }
   }
   return results;

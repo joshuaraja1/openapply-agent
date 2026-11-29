@@ -28,8 +28,10 @@ export async function handler(event: unknown) {
   console.log(JSON.stringify({ event: "official_lead_sync", sources: result.length,
     accepted: result.reduce((sum, row) => sum + row.accepted, 0),
     closed: result.reduce((sum, row) => sum + row.closed, 0),
+    unsupported: result.reduce((sum, row) => sum + row.unsupported, 0),
     failed: result.filter(row => row.failed).length }));
   return { sources: result.length, accepted: result.reduce((sum, row) => sum + row.accepted, 0),
     closed: result.reduce((sum, row) => sum + row.closed, 0),
+    unsupported: result.reduce((sum, row) => sum + row.unsupported, 0),
     failed: result.filter(row => row.failed).length };
 }
