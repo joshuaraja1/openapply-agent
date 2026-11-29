@@ -11,17 +11,41 @@ per five-minute tick and has reserved concurrency one.
 
 ## Prerequisite: sparse ledger index
 
-The existing `openapply-staging-run-ledger` table is owned outside the recovery
-stack. Before enabling the recovery Lambda, add a GSI named
+The existing `openapply-staging-run-ledger` table is owned by the
+`openapply-staging-control-plane` CloudFormation stack, outside the recovery
+stack. The reviewed owner-template migration adds a GSI named
 `ApprovalRecoveryDueIndex` with `approvalRecoveryPk` (String) as partition key,
 `approvalRecoveryDue` (Number) as sort key, and `ProjectionType: INCLUDE` for
 `candidateId`, `runId`, `promptId`, `artifactId`, and `recoveryPass` (the table
-primary keys are projected automatically). Existing
+primary keys are projected automatically). This is the only new index in the
+owner-template update. Existing
 run, consent, and approval rows do not have these attributes and are absent
-from the index. Use the table owner's migration process, wait until the index
-status is `ACTIVE`, and verify the key types and projection with
-`DescribeTable`. Do not turn on the EventBridge rule before that verification.
+from the index. Create and review a CloudFormation change set for the control
+plane stack, verify it changes only `RunLedger` in place and adds this one GSI,
+then execute it. If the change set proposes replacing the table or modifying
+other resources, stop. Wait until the index status is `ACTIVE`, and verify the
+key types and projection with the read-only preflight:
+
+```bash
+npm run staging:approval-recovery:index-preflight -- --region us-east-1
+```
+
+That preflight checks the CloudFormation owner, table state, key types, exact
+index keys and projection, and completed backfill. It exits 2 until ready and
+does not enable the recovery Lambda. It does not prove that any approval row
+exists or that an orphan can be reconciled. Do not turn on the EventBridge rule
+before the index verification and disposable crash/redelivery drill.
 The scheduler deliberately has no table scan fallback.
+
+For the staging stack, create a named `UPDATE` change set using
+`cloud/aws-control-plane.yaml` and the existing `Environment` parameter value.
+Inspect `DescribeChangeSet`: only `RunLedger` may be modified, with
+`Replacement: False`. Do not execute it if another GSI is being added or
+deleted in the same update. Record the change set ID and reviewed Git SHA.
+During the update, leave `EnableApprovalRecovery=false` and
+`EnableSchedule=false`; the existing preview launcher can continue only after
+its normal ledger health checks pass. If CloudFormation rolls back, keep the
+recovery rule disabled and inspect the table/index status before trying again.
 
 ## Rollout
 
