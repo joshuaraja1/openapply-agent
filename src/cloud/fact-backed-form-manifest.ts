@@ -56,6 +56,13 @@ export interface ManifestVersionRecord {
     answerSha256: string }[];
 }
 
+/** Only raise this when the ledger confirms that its create transaction did
+ * not commit. Network timeouts and unknown commit outcomes must retain the
+ * encrypted object so a committed pointer is never broken by cleanup. */
+export class ManifestVersionRejectedError extends Error {
+  constructor(message = "Manifest version rejected") { super(message); }
+}
+
 const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 const knownFields: ReadonlyMap<string, "firstName" | "lastName" | "email" | "phone"> = new Map([
   ["first name", "firstName"], ["last name", "lastName"],
@@ -176,7 +183,9 @@ export async function issueFactBackedFormManifest(candidateId: string, runId: st
     await ports.putEncryptedManifest(candidateId, runId, artifactId, bytes);
     try { await ports.commitManifestVersion(record); }
     catch (error) {
-      await ports.deleteEncryptedManifest(candidateId, runId, artifactId);
+      if (error instanceof ManifestVersionRejectedError) {
+        await ports.deleteEncryptedManifest(candidateId, runId, artifactId);
+      }
       throw error;
     }
     return record;

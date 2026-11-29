@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { officialJobKey } from "../src/cloud/durable-journal.js";
-import { issueFactBackedFormManifest, type FactBackedManifestPorts } from "../src/cloud/fact-backed-form-manifest.js";
+import { issueFactBackedFormManifest, ManifestVersionRejectedError,
+  type FactBackedManifestPorts } from "../src/cloud/fact-backed-form-manifest.js";
 
 const candidateId = "00000000-0000-4000-8000-000000000001";
 const runId = "00000000-0000-4000-8000-000000000002";
@@ -103,8 +104,13 @@ describe("fact-backed form manifest issuer", () => {
     await expect(issueFactBackedFormManifest(candidateId, runId, fixture(changedForm).ports))
       .rejects.toThrow("Employer question fingerprint changed");
     const raced = fixture();
-    raced.commit.mockRejectedValue(new Error("lost lease"));
+    raced.commit.mockRejectedValue(new ManifestVersionRejectedError("lost lease"));
     await expect(issueFactBackedFormManifest(candidateId, runId, raced.ports)).rejects.toThrow("lost lease");
     expect(raced.remove).toHaveBeenCalledOnce();
+    const ambiguous = fixture();
+    ambiguous.commit.mockRejectedValue(new Error("network timeout"));
+    await expect(issueFactBackedFormManifest(candidateId, runId, ambiguous.ports))
+      .rejects.toThrow("network timeout");
+    expect(ambiguous.remove).not.toHaveBeenCalled();
   });
 });
