@@ -120,8 +120,9 @@ table. The ordinary successful save also requires confirmed owner-task stop
 before clearing its due index entry. Every handoff creation, task bind,
 consent, and save reservation now atomically checks that the deletion marker
 is absent; missing deletion-ledger configuration fails closed. The account
-deletion library waits 16 minutes for an in-flight site save, confirms all
-bound sign-in tasks are stopped, purges the candidate vault prefix, and removes
+deletion library waits 16 minutes for an in-flight site save, confirms both
+the sign-in launcher's global slot (including an unbound ambiguous RunTask)
+and all bound sign-in tasks are stopped, purges the candidate vault prefix, and removes
 site-session rows in bounded, retryable passes before marking deletion complete.
 An active session read also checks the deletion marker. These deletion ports
 are not yet wired into the deployed account Lambda. Recovery still needs a

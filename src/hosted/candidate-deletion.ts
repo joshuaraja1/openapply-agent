@@ -68,6 +68,9 @@ export interface CandidateDeletionDeps {
   stopCandidateOwnerTasks?(candidateId: string): Promise<"stopped" | "pending">;
   /** Required whenever hosted site sign-in is enabled. */
   siteSessions?: CandidateSiteSessionCleanup;
+  /** Stops the sign-in launcher's global slot, including RunTask outcomes
+   * not yet bound to a CONNECT row. Must prove exact ECS STOPPED. */
+  stopCandidateSiteLoginTasks?(candidateId: string): Promise<"stopped" | "pending">;
   requireSiteSessions?: boolean;
 }
 
@@ -76,7 +79,8 @@ export async function deleteCandidateAccount(subjectId: string, deps: CandidateD
   const candidateId = deps.candidateIdForSubject(subjectId);
   const nowEpoch = Math.floor(now.getTime() / 1000);
   if (!Number.isSafeInteger(nowEpoch)) throw new Error("Invalid deletion clock");
-  if (deps.requireSiteSessions && !deps.siteSessions) {
+  if ((deps.requireSiteSessions || deps.siteSessions)
+    && (!deps.siteSessions || !deps.stopCandidateSiteLoginTasks)) {
     throw new Error("Candidate site cleanup is required");
   }
   const marker = await deps.store.begin(candidateId, subjectId,
@@ -88,6 +92,7 @@ export async function deleteCandidateAccount(subjectId: string, deps: CandidateD
   const stops = await Promise.allSettled([
     Promise.resolve().then(() => deps.stopCandidateTasks?.(candidateId) ?? "stopped"),
     Promise.resolve().then(() => deps.stopCandidateOwnerTasks?.(candidateId) ?? "stopped"),
+    Promise.resolve().then(() => deps.stopCandidateSiteLoginTasks?.(candidateId) ?? "stopped"),
     Promise.resolve().then(() => deps.siteSessions?.stopCandidateSignInTasks(candidateId) ?? "stopped"),
   ]);
   if (stops.some(result => result.status === "rejected")) {
@@ -110,6 +115,10 @@ export async function deleteCandidateAccount(subjectId: string, deps: CandidateD
       || await deps.store.hasActiveWriters(candidateId, nowEpoch)) return { state: "pending" };
     if (deps.siteSessions
       && await deps.siteSessions.stopCandidateSignInTasks(candidateId) !== "stopped") {
+      return { state: "pending" };
+    }
+    if (deps.stopCandidateSiteLoginTasks
+      && await deps.stopCandidateSiteLoginTasks(candidateId) !== "stopped") {
       return { state: "pending" };
     }
     await deps.vault.deleteCandidate(candidateId);
