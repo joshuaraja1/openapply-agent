@@ -122,6 +122,14 @@ describe("capability-scoped preview binding", () => {
       .rejects.toThrow("changed");
   });
 
+  it("rejects a queued run whose lead changed to an embedded employer destination", async () => {
+    const store = fixture({ embedded: true });
+    const fetchPostings = vi.fn(async () => [embeddedPosting]);
+    await expect(load(store, fetchPostings))
+      .rejects.toThrow("Embedded employer posting is unavailable for preview");
+    expect(fetchPostings).not.toHaveBeenCalled();
+  });
+
   it("rejects a lead description changed between the two consistent reads", async () => {
     const store = fixture({ leadMutates: true });
     const fetchPostings = vi.fn(async () => [posting]);
@@ -129,9 +137,9 @@ describe("capability-scoped preview binding", () => {
     expect(fetchPostings).toHaveBeenCalledOnce();
   });
 
-  it("fingerprints the API-derived employer destination across consistent reads", async () => {
-    const store = fixture({ embedded: true, embeddedUrlMutates: true });
-    await expect(load(store, vi.fn(async () => [embeddedPosting])))
-      .rejects.toThrow("changed during official revalidation");
+  it("rejects an employer destination added between consistent reads", async () => {
+    const store = fixture({ embeddedUrlMutates: true });
+    await expect(load(store, vi.fn(async () => [posting])))
+      .rejects.toThrow("Embedded employer posting is unavailable for preview");
   });
 });

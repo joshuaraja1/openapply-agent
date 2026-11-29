@@ -150,6 +150,9 @@ export async function executeRunStateRequest(input: unknown, capability: string,
           || profile.subjectId !== binding.subjectId) {
           throw new Error("Preview run inputs changed");
         }
+        if (lead.embeddedApplicationUrl) {
+          throw new Error("Embedded employer posting is unavailable for preview");
+        }
         return lead;
       };
       const lead = await readInputs();
