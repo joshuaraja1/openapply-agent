@@ -88,6 +88,8 @@ export interface VerifiedJobPdfSource {
   candidateId: string; runId: string; jobKey: string; leadId: string;
   profileArtifactId: string; filename: string;
   /** Digest returned by the trusted résumé renderer and verifier. */
+  /** Ownership transfers to the issuer, which clears these bytes immediately
+   * after taking its validated private copy. */
   sha256: string; bytes: Uint8Array;
 }
 
@@ -103,6 +105,9 @@ export interface ProviderMaterialWriterPorts {
     bytes: Uint8Array): Promise<void>;
   putVerifiedJobPdf(candidateId: string, runId: string, artifactId: string,
     bytes: Uint8Array): Promise<void>;
+  /** Durable attempt must exist before either create-only ciphertext write. */
+  reserveProviderAttempt(record: VerifiedProviderMaterials,
+    captureArtifactId: string): Promise<void>;
   /** Atomic create-only row with current run, consent, lease, action, permit,
    * exact lead, and unconfirmed submit intent conditions. */
   commitProviderMaterials(record: VerifiedProviderMaterials,
@@ -132,7 +137,9 @@ export async function issueProviderMaterialAttestation(candidateId: string, runI
   if (payload.files.length) {
     if (!ports.renderVerifiedJobPdf) throw new Error("Trusted job PDF source unavailable");
     pdf = await ports.renderVerifiedJobPdf(run);
-    const bytes = Buffer.from(pdf.bytes);
+    let bytes: Buffer;
+    try { bytes = Buffer.from(pdf.bytes); }
+    finally { pdf.bytes.fill(0); }
     if (pdf.candidateId !== candidateId || pdf.runId !== runId
       || pdf.jobKey !== payload.jobKey || pdf.leadId !== run.leadId
       || pdf.profileArtifactId !== run.profileArtifactId
@@ -165,6 +172,7 @@ export async function issueProviderMaterialAttestation(candidateId: string, runI
   const captureArtifactId = randomUUID();
   const captureBytes = Buffer.from(JSON.stringify({ record, signed }));
   try {
+    await ports.reserveProviderAttempt(record, captureArtifactId);
     await ports.putProviderInputs(candidateId, runId, captureArtifactId, captureBytes);
     if (validatedPdf && pdfArtifactId) {
       await ports.putVerifiedJobPdf(candidateId, runId, pdfArtifactId, validatedPdf);

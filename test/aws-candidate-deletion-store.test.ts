@@ -148,6 +148,7 @@ describe("candidate deletion Dynamo boundary", () => {
 
   it("holds deletion across a late trusted receipt write and fails closed on malformed expiry", async () => {
     let expiry: unknown = 1960;
+    let state = "pending";
     const send = vi.fn(async (command: unknown) => command instanceof GetCommand
       ? { Item: undefined } : command instanceof QueryCommand
         ? { Items: command.input.ExpressionAttributeValues?.[":prefix"] === "RECEIPT_WRITE#"
@@ -164,6 +165,30 @@ describe("candidate deletion Dynamo boundary", () => {
     expect(queries.some(query => query.input.ConsistentRead === true
       && query.input.TableName === "attestations"
       && query.input.ExpressionAttributeValues?.[":prefix"] === "RECEIPT_WRITE#")).toBe(true);
+  });
+
+  it("waits for a reserved provider material writer before version purge", async () => {
+    let expiry: unknown = 1960;
+    let state = "pending";
+    const send = vi.fn(async (command: unknown) => command instanceof GetCommand
+      ? { Item: undefined } : command instanceof QueryCommand
+        ? { Items: command.input.ExpressionAttributeValues?.[":prefix"]
+          === "PROVIDER_INPUTS_ATTEMPT#" ? [{ pk, state,
+            expiresAtEpoch: expiry }] : [] } : {});
+    const store = new DynamoCandidateDeletionStore({ send } as unknown as
+      Pick<DynamoDBDocumentClient, "send">, "ledger");
+    expect(await store.hasActiveWriters(candidateId, 1200)).toBe(true);
+    expiry = undefined;
+    expect(await store.hasActiveWriters(candidateId, 2000)).toBe(true);
+    expiry = 1960;
+    expect(await store.hasActiveWriters(candidateId, 2000)).toBe(false);
+    state = "malformed";
+    expect(await store.hasActiveWriters(candidateId, 2000)).toBe(true);
+    const provider = send.mock.calls.map(([command]) => command)
+      .find(command => command instanceof QueryCommand
+        && command.input.ExpressionAttributeValues?.[":prefix"]
+          === "PROVIDER_INPUTS_ATTEMPT#") as QueryCommand;
+    expect(provider.input.ConsistentRead).toBe(true);
   });
 
   it("purges all exact candidate attestation and reservation rows before deletion completes", async () => {

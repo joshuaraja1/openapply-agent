@@ -164,6 +164,25 @@ export class DynamoCandidateDeletionStore implements CandidateDeletionStore {
         if (page === 99) return true;
       }
     }
+    // An owner may still be writing encrypted provider inputs after the
+    // tombstone. Wait through its bounded runtime before S3 version purge.
+    let attemptCursor: Record<string, unknown> | undefined;
+    for (let page = 0; page < 100; page++) {
+      const result = await this.db.send(new QueryCommand({ TableName: this.tableName,
+        KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+        ExpressionAttributeValues: { ":pk": pk, ":prefix": "PROVIDER_INPUTS_ATTEMPT#" },
+        ConsistentRead: true, Limit: 100,
+        ...(attemptCursor ? { ExclusiveStartKey: attemptCursor } : {}) }));
+      if ((result.Items ?? []).some(item => {
+        if (item.state === "committed" || item.state === "purged") return false;
+        if (item.state !== "pending" && item.state !== "reconciling") return true;
+        return !Number.isSafeInteger(item.expiresAtEpoch)
+          || item.expiresAtEpoch >= nowEpoch;
+      })) return true;
+      if (!result.LastEvaluatedKey) break;
+      attemptCursor = result.LastEvaluatedKey;
+      if (page === 99) return true;
+    }
     return false;
   }
 

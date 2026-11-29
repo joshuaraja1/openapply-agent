@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { GetCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
 import { greenhouseFormFingerprint } from "../src/browser/greenhouse-question-snapshot.js";
 import { DynamoFactBackedManifestLedger } from "../src/cloud/aws-fact-backed-manifest-ledger.js";
@@ -96,6 +96,54 @@ function fixture() {
 }
 
 describe("provider material ledger reader", () => {
+  it("reserves a due attempt before either encrypted provider write", async () => {
+    const { ledger, record, send } = fixture();
+    await ledger.reserveProviderAttempt(record, captureArtifactId);
+    const transaction = send.mock.calls.map(([command]) => command)
+      .find(command => command instanceof TransactWriteCommand) as TransactWriteCommand;
+    expect(transaction.input.TransactItems?.[0]?.ConditionCheck?.Key)
+      .toEqual({ pk: `CANDIDATE#${candidateId}`, sk: "DELETED" });
+    expect(transaction.input.TransactItems?.[1]?.ConditionCheck?.Key)
+      .toEqual({ pk: `CANDIDATE#${candidateId}`, sk: `RUN#${runId}` });
+    expect(transaction.input.TransactItems?.[2]?.ConditionCheck?.Key)
+      .toEqual({ pk: `CANDIDATE#${candidateId}`, sk: `CONSENT#${runId}` });
+    expect(transaction.input.TransactItems?.[3]?.ConditionCheck?.Key)
+      .toEqual({ pk: `CANDIDATE#${candidateId}`, sk: "LEASE" });
+    expect(transaction.input.TransactItems?.[4]?.ConditionCheck?.Key)
+      .toEqual({ pk: `CANDIDATE#${candidateId}`,
+        sk: `REVIEWED_FORM_ACTION#${runId}` });
+    expect(transaction.input.TransactItems?.[5]?.ConditionCheck?.Key)
+      .toEqual({ pk: `CANDIDATE#${candidateId}`,
+        sk: `REAL_SUBMISSION_PERMIT#${runId}` });
+    expect(transaction.input.TransactItems?.[6]?.Put?.Item).toMatchObject({
+      pk: `CANDIDATE#${candidateId}`,
+      sk: `PROVIDER_INPUTS_ATTEMPT#${runId}#${attestationId}`,
+      captureArtifactId, fileArtifactId, state: "pending",
+      approvalRecoveryPk: "PROVIDER_DUE", approvalRecoveryDue: now + 960,
+    });
+  });
+
+  it("fences material commit on the same unexpired pending attempt", async () => {
+    const { ledger, record, send, materialsSha256 } = fixture();
+    const plans = (ledger as unknown as { plans: { loadStablePaidRows: Function } }).plans;
+    plans.loadStablePaidRows = async () => ({
+      revision: "00000000-0000-4000-8000-000000000013",
+      rows: [{ pk: "SUBJECT#user-1", sk: "ENTITLEMENT#semester#cs_test123",
+        record: { kind: "semester", subjectId: "user-1",
+          checkoutSessionId: "cs_test123", paymentIntentId: "pi_test123",
+          startsAt: "2026-01-01T00:00:00Z", endsAt: "2028-01-01T00:00:00Z",
+          revokedAt: null } }] });
+    await ledger.commitProviderMaterials(record, captureArtifactId, materialsSha256);
+    const transaction = send.mock.calls.map(([command]) => command)
+      .find(command => command instanceof TransactWriteCommand) as TransactWriteCommand;
+    const update = transaction.input.TransactItems?.find(item =>
+      item.Update?.Key?.sk === `PROVIDER_INPUTS_ATTEMPT#${runId}#${attestationId}`)?.Update;
+    expect(update?.ConditionExpression).toContain("#state=:pending");
+    expect(update?.ConditionExpression).toContain("expiresAtEpoch>:now");
+    expect(update?.ConditionExpression).toContain("fileArtifactId=:file");
+    expect(update?.UpdateExpression).toContain("REMOVE approvalRecoveryPk");
+  });
+
   it("strongly reads a signed capture and immutable PDF by digest", async () => {
     const { ledger, record, vault } = fixture();
     expect(await ledger.loadVerifiedProviderMaterials(candidateId, runId,
