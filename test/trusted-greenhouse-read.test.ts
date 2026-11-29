@@ -13,6 +13,9 @@ const leadId = "00000000-0000-4000-8000-000000000004";
 const nowEpoch = 1_800_000_000;
 const taskArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-staging-greenhouse:7";
 const taskInstanceArn = "arn:aws:ecs:us-east-1:123456789012:task/openapply-staging-browser/1234";
+const ownerTaskDefinitionArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-owner-read:2";
+const ownerTaskInstanceArn = "arn:aws:ecs:us-east-1:123456789012:task/openapply-staging-browser/5678";
+const ownerTaskRoleArn = "arn:aws:iam::123456789012:role/openapply-owner-read";
 const reviewer = "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh";
 const job = { provider: "greenhouse" as const, employerId: "acme", requisitionId: "123456" };
 const jobKey = officialJobKey(job);
@@ -38,6 +41,11 @@ function ledgerFixture() {
     consentVersion: 1, leadId, jobKey, job });
   put({ pk, sk: `TASK#${runId}`, candidateId, runId, state: "started",
     realSubmission: true, taskDefinitionArn: taskArn, taskArn: taskInstanceArn });
+  put({ pk, sk: `OWNER_TASK#${runId}`, candidateId, runId, state: "started",
+    purpose: "provider-read", taskDefinitionArn: ownerTaskDefinitionArn,
+    taskRoleArn: ownerTaskRoleArn, taskArn: ownerTaskInstanceArn,
+    leaseToken, jobKey, leadId, consentVersion: 1,
+    expiresAt: nowEpoch + 120 });
   put({ pk, sk: `CONSENT#${runId}`, runId, version: 1, state: "granted" });
   put({ pk, sk: `DISPATCH#${runId}`, candidateId, runId, state: "launched" });
   put({ pk, sk: "LEASE", ownerToken: leaseToken, runId, expiresAt: nowEpoch + 120 });
@@ -64,8 +72,8 @@ function ledgerFixture() {
   const reader = new DynamoTrustedGreenhouseReadBinding(
     { send } as unknown as DynamoDBDocumentClient,
     "openapply-staging-run-ledger", "openapply-staging-entitlements",
-    taskArn, [reviewer], () => nowEpoch * 1000);
-  const load = () => reader.load(candidateId, runId, leaseToken, taskInstanceArn);
+    ownerTaskDefinitionArn, ownerTaskRoleArn, [reviewer], () => nowEpoch * 1000);
+  const load = () => reader.load(candidateId, runId, leaseToken, ownerTaskInstanceArn);
   const patch = (rowPk: string, sk: string, values: Record<string, unknown>) => {
     const old = rows.get(`${rowPk}|${sk}`);
     if (!old) throw new Error("Missing fixture row");
@@ -78,7 +86,7 @@ describe("trusted Greenhouse posting read binding", () => {
   it("binds the reviewed task, exact official job, permit, lease and paid row", async () => {
     const f = ledgerFixture();
     await expect(f.load()).resolves.toMatchObject({ candidateId, runId, leaseToken,
-      taskDefinitionArn: taskArn, taskArn: taskInstanceArn, jobKey, leadId, postingUrl,
+      taskDefinitionArn: ownerTaskDefinitionArn, taskArn: ownerTaskInstanceArn, jobKey, leadId, postingUrl,
       reviewedLeadFingerprint: fingerprint, entitlementRevision: revision });
     expect(f.send.mock.calls.some(([command]) => command instanceof QueryCommand)).toBe(true);
   });
@@ -90,7 +98,13 @@ describe("trusted Greenhouse posting read binding", () => {
     ["expired lease", "LEASE", { expiresAt: nowEpoch }],
     ["preview task", `TASK#${runId}`, { realSubmission: false }],
     ["wrong task revision", `TASK#${runId}`, { taskDefinitionArn: taskArn.replace(":7", ":8") }],
-    ["wrong task instance", `TASK#${runId}`, { taskArn: taskInstanceArn.replace("1234", "5678") }],
+    ["browser task impersonates owner", `TASK#${runId}`, { taskArn: ownerTaskInstanceArn }],
+    ["wrong owner task purpose", `OWNER_TASK#${runId}`, { purpose: "preview" }],
+    ["wrong owner task revision", `OWNER_TASK#${runId}`, { taskDefinitionArn: taskArn }],
+    ["wrong owner task role", `OWNER_TASK#${runId}`, { taskRoleArn: "arn:aws:iam::123456789012:role/other" }],
+    ["wrong owner lease", `OWNER_TASK#${runId}`, { leaseToken: runId }],
+    ["expired owner task", `OWNER_TASK#${runId}`, { expiresAt: nowEpoch }],
+    ["wrong owner task instance", `OWNER_TASK#${runId}`, { taskArn: taskInstanceArn }],
     ["expired permit", `REAL_SUBMISSION_PERMIT#${runId}`, { expiresAtEpoch: nowEpoch }],
     ["changed permit job", `REAL_SUBMISSION_PERMIT#${runId}`, { jobKey: `JOB#${"f".repeat(64)}` }],
     ["other posting", "VERIFIED", { canonicalUrl: "https://boards.greenhouse.io/acme/jobs/654321" }],
@@ -113,13 +127,14 @@ describe("trusted Greenhouse posting read binding", () => {
 });
 
 const binding: TrustedGreenhouseReadBinding = { candidateId, runId,
-  subjectId: "user-1", leaseToken, taskDefinitionArn: taskArn,
-  taskArn: taskInstanceArn, jobKey, leadId,
+  subjectId: "user-1", leaseToken, taskDefinitionArn: ownerTaskDefinitionArn,
+  taskArn: ownerTaskInstanceArn, jobKey, leadId,
   postingUrl, reviewedLeadFingerprint: fingerprint, leadVerifiedAtEpoch: nowEpoch - 60,
   permitApprovedAtEpoch: nowEpoch - 60, consentVersion: 1,
   entitlementSk: "ENTITLEMENT#semester#cs_fixture", entitlementRevision: revision };
 const request = { candidateId, runId, leaseToken, method: "GET" as const };
 const html = "<html>Official job</html>";
+const embedUrl = "https://job-boards.greenhouse.io/embed/job_app?for=acme&token=123456";
 function htmlResponse(status = 200, url = postingUrl, contentType = "text/html") {
   const response = new Response(html, { status, headers: { "content-type": contentType } });
   Object.defineProperty(response, "url", { value: url });
@@ -127,7 +142,7 @@ function htmlResponse(status = 200, url = postingUrl, contentType = "text/html")
 }
 function readPorts() {
   const authenticateCaller = vi.fn(async () => ({ candidateId, runId,
-    taskDefinitionArn: taskArn, taskArn: taskInstanceArn }));
+    taskDefinitionArn: ownerTaskDefinitionArn, taskArn: ownerTaskInstanceArn }));
   const loadBinding = vi.fn(async () => binding as TrustedGreenhouseReadBinding | null);
   const fetchOnce = vi.fn(async () => htmlResponse());
   return { authenticateCaller, loadBinding, fetchOnce };
@@ -146,12 +161,34 @@ describe("trusted read-only transport", () => {
     expect(ports.loadBinding).toHaveBeenCalledTimes(2);
   });
 
+  it("derives the exact classic form embed from the reviewed posting", async () => {
+    const ports = readPorts();
+    ports.fetchOnce.mockImplementation(async () => htmlResponse(200, embedUrl));
+    await expect(readTrustedGreenhousePosting({ ...request, resource: "embed" }, ports))
+      .resolves.toMatchObject({ status: 200, url: embedUrl, body: Buffer.from(html) });
+    expect(ports.fetchOnce).toHaveBeenCalledWith(embedUrl, expect.objectContaining({
+      method: "GET", redirect: "manual", headers: { accept: "text/html" },
+    }));
+    expect(ports.loadBinding).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a changed or redirected embed without returning form bytes", async () => {
+    const ports = readPorts();
+    ports.fetchOnce.mockImplementation(async () => htmlResponse(200, `${embedUrl}&other=1`));
+    await expect(readTrustedGreenhousePosting({ ...request, resource: "embed" }, ports))
+      .resolves.toBeNull();
+    ports.fetchOnce.mockImplementation(async () => htmlResponse(200, embedUrl));
+    ports.loadBinding.mockResolvedValueOnce(binding).mockResolvedValueOnce(null);
+    await expect(readTrustedGreenhousePosting({ ...request, resource: "embed" }, ports))
+      .resolves.toBeNull();
+  });
+
   it("cannot use POST or an unauthenticated or cross-run caller", async () => {
     const ports = readPorts();
     await expect(readTrustedGreenhousePosting({ ...request, method: "POST" } as never,
       ports)).resolves.toBeNull();
     ports.authenticateCaller.mockResolvedValueOnce({ candidateId, runId: leadId,
-      taskDefinitionArn: taskArn, taskArn: taskInstanceArn });
+      taskDefinitionArn: ownerTaskDefinitionArn, taskArn: ownerTaskInstanceArn });
     await expect(readTrustedGreenhousePosting(request, ports)).resolves.toBeNull();
     expect(ports.fetchOnce).not.toHaveBeenCalled();
   });
@@ -159,7 +196,7 @@ describe("trusted read-only transport", () => {
   it("rejects a forged task instance or non-Greenhouse URL before fetch", async () => {
     const ports = readPorts();
     ports.authenticateCaller.mockResolvedValueOnce({ candidateId, runId,
-      taskDefinitionArn: taskArn, taskArn: taskInstanceArn.replace("1234", "5678") });
+      taskDefinitionArn: ownerTaskDefinitionArn, taskArn: taskInstanceArn });
     await expect(readTrustedGreenhousePosting(request, ports)).resolves.toBeNull();
     ports.loadBinding.mockResolvedValueOnce({ ...binding,
       postingUrl: "https://boards.greenhouse.io.evil.test/acme/jobs/123456" });

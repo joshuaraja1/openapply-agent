@@ -13,45 +13,15 @@ import { assertProviderCaptureBinding, canonicalProviderCapture,
   providerCapturePayloadSchema, type SignedProviderCapture }
   from "../cloud/provider-material-attestation.js";
 import type { FactBackedRun } from "../cloud/fact-backed-form-manifest.js";
+import { readPrivateGreenhousePosting, type PrivateGreenhouseReadConfig,
+  type PrivateGreenhouseReadScope, type PrivateGreenhouseReadPorts }
+  from "../cloud/signed-private-greenhouse-read-client.js";
 
 const ownerId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 const filename = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/);
 const hiddenName = /^[A-Za-z][A-Za-z0-9_\[\].-]{0,127}$/;
 export interface OwnerFetchedResponse {
   status: number; url: string; headers: Record<string, string>; body: Buffer;
-}
-
-/** Fetches without cookies or redirects and stops reading at one megabyte,
- * including chunked and compressed responses after decompression. */
-export async function fetchOwnerHtmlBounded(url: string, method: "GET" | "HEAD",
-  fetcher: typeof fetch = fetch): Promise<OwnerFetchedResponse> {
-  const response = await fetcher(url, { method, redirect: "manual",
-    credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(15_000),
-    headers: { accept: "text/html" } });
-  const headers = Object.fromEntries(response.headers.entries());
-  const declared = Number(headers["content-length"]);
-  if (response.status < 200 || response.status >= 300
-    || (Number.isFinite(declared) && declared > 1_000_000)) {
-    await response.body?.cancel();
-    throw new Error("Greenhouse owner response is redirected or oversized");
-  }
-  const reader = response.body?.getReader();
-  const chunks: Buffer[] = [];
-  let size = 0;
-  try {
-    if (reader) for (;;) {
-      const part = await reader.read();
-      if (part.done) break;
-      size += part.value.byteLength;
-      if (size > 1_000_000) throw new Error("Greenhouse owner response is oversized");
-      chunks.push(Buffer.from(part.value));
-    }
-    return { status: response.status, url: response.url, headers,
-      body: Buffer.concat(chunks, size) };
-  } catch (error) {
-    await reader?.cancel().catch(() => {});
-    throw error;
-  } finally { reader?.releaseLock(); }
 }
 
 function exactEmbedUrl(raw: string, run: FactBackedRun): boolean {
@@ -184,8 +154,12 @@ export async function captureTrustedGreenhouseOwner(input: {
   privateRoot: string; run: FactBackedRun; postingUrl: string;
   attestedBy: string; ownerPrivateKeyPem: string;
   pdfFilename?: string; nowEpoch?: number;
+  /** The only production employer read path. API Gateway derives both URLs
+   * from the exact reviewed lead and authenticates this owner task. */
+  privateRead?: { config: PrivateGreenhouseReadConfig; scope: PrivateGreenhouseReadScope };
   /** Test-only fixture seams. Rejected outside NODE_ENV=test. */
   testOnly?: { fetchRequest?: (route: Route) => Promise<OwnerFetchedResponse>;
+    privateReadPorts?: PrivateGreenhouseReadPorts;
     beforeNavigate?: (context: BrowserContext) => Promise<void>;
     onBlockedRequest?: (url: string, method: string) => void };
 }): Promise<SignedProviderCapture> {
@@ -196,12 +170,24 @@ export async function captureTrustedGreenhouseOwner(input: {
   const postingUrl = input.postingUrl;
   const privateRoot = input.privateRoot;
   const testOnly = input.testOnly && Object.freeze({ ...input.testOnly });
+  const privateRead = input.privateRead && Object.freeze({
+    config: Object.freeze({ ...input.privateRead.config }),
+    scope: Object.freeze({ ...input.privateRead.scope }),
+  });
   const captureInput = { run, postingUrl, attestedBy: input.attestedBy,
     ownerPrivateKeyPem: input.ownerPrivateKeyPem,
     ...(input.pdfFilename === undefined ? {} : { pdfFilename: input.pdfFilename }),
     ...(input.nowEpoch === undefined ? {} : { nowEpoch: input.nowEpoch }) };
   if (testOnly && process.env.NODE_ENV !== "test") {
     throw new Error("Owner fixture ports are unavailable outside tests");
+  }
+  if ((!privateRead && !testOnly?.fetchRequest)
+    || (privateRead && testOnly?.fetchRequest)
+    || (testOnly?.privateReadPorts && !privateRead)
+    || (privateRead && (privateRead.scope.candidateId !== run.candidateId
+      || privateRead.scope.runId !== run.runId
+      || privateRead.scope.leaseToken !== run.leaseToken))) {
+    throw new Error("Private Greenhouse owner read binding is unavailable");
   }
   const official = officialSourceForLead(postingUrl);
   if (run.job.provider !== "greenhouse" || !official
@@ -224,21 +210,29 @@ export async function captureTrustedGreenhouseOwner(input: {
   const stage = await mkdtemp(join(root, "greenhouse-owner-"));
   let runtime: Awaited<ReturnType<typeof launchBrowser>> | undefined;
   let blocked = 0;
+  const readUrls = new Set<string>();
   const routeRequest = async (route: Route) => {
     const request = route.request();
     const raw = request.url();
     const allowed = raw === postingUrl || exactEmbedUrl(raw, run);
-    if (!allowed || !["GET", "HEAD"].includes(request.method().toUpperCase())) {
+    if (!allowed || !["GET", "HEAD"].includes(request.method().toUpperCase())
+      || readUrls.has(raw) || readUrls.size >= 2) {
       blocked++;
       testOnly?.onBlockedRequest?.(raw, request.method().toUpperCase());
       await route.abort("blockedbyclient");
       return;
     }
+    readUrls.add(raw);
     let fetched: OwnerFetchedResponse;
     try {
-      fetched = testOnly?.fetchRequest
-        ? await testOnly.fetchRequest(route)
-        : await fetchOwnerHtmlBounded(raw, request.method().toUpperCase() as "GET" | "HEAD");
+      if (testOnly?.fetchRequest) fetched = await testOnly.fetchRequest(route);
+      else if (privateRead) {
+        const body = await readPrivateGreenhousePosting(privateRead.config,
+          privateRead.scope, request.method().toUpperCase() as "GET" | "HEAD",
+          testOnly?.privateReadPorts, raw === postingUrl ? "posting" : "embed");
+        fetched = { status: 200, url: raw,
+          headers: { "content-type": "text/html; charset=utf-8" }, body };
+      } else throw new Error("Private Greenhouse owner read binding is unavailable");
     } catch {
       blocked++;
       await route.abort("blockedbyclient");
@@ -259,13 +253,22 @@ export async function captureTrustedGreenhouseOwner(input: {
   };
   try {
     runtime = await launchBrowser({ profileDirectory: join(stage, "profile"),
-      headless: true, serviceWorkers: "block" });
+      headless: true, serviceWorkers: "block", javaScriptEnabled: false });
     const context = runtime.context;
     assertServiceWorkersBlocked(context);
     if (context.pages().length || context.backgroundPages().length
       || context.serviceWorkers().length) {
       throw new Error("Fresh Greenhouse owner context required");
     }
+    // HTTP routing cannot intercept WebRTC ICE/STUN UDP. Verify that even a
+    // custom browser launcher cannot silently re-enable employer page scripts.
+    const probe = await context.newPage();
+    try {
+      await probe.setContent("<script>document.documentElement.dataset.openapplyJs='on'</script>");
+      if (await probe.locator("html").getAttribute("data-openapply-js") === "on") {
+        throw new Error("Greenhouse owner capture requires page JavaScript to be disabled");
+      }
+    } finally { await probe.close(); }
     await context.route("**/*", routeRequest);
     await context.routeWebSocket("**/*", socket => {
       blocked++;

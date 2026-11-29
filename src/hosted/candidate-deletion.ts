@@ -60,6 +60,8 @@ export interface CandidateDeletionDeps {
   vault: Pick<CandidateVault, "deleteCandidate">;
   candidateIdForSubject(subjectId: string): string;
   stopCandidateTasks?(candidateId: string): Promise<"stopped" | "stopping">;
+  /** Dedicated owner tasks are separate from the browser TASK rows. */
+  stopCandidateOwnerTasks?(candidateId: string): Promise<"stopped" | "pending">;
 }
 
 export async function deleteCandidateAccount(subjectId: string, deps: CandidateDeletionDeps,
@@ -72,7 +74,14 @@ export async function deleteCandidateAccount(subjectId: string, deps: CandidateD
   if (marker.state === "complete") return { state: "complete" };
   // Stop every registered browser task as soon as the tombstone is durable.
   // An absent stop integration cannot turn a live task into purge permission.
-  if (deps.stopCandidateTasks && await deps.stopCandidateTasks(candidateId) !== "stopped") {
+  const stops = await Promise.allSettled([
+    Promise.resolve().then(() => deps.stopCandidateTasks?.(candidateId) ?? "stopped"),
+    Promise.resolve().then(() => deps.stopCandidateOwnerTasks?.(candidateId) ?? "stopped"),
+  ]);
+  if (stops.some(result => result.status === "rejected")) {
+    throw new Error("Candidate task stop unavailable");
+  }
+  if (stops.some(result => result.status === "fulfilled" && result.value !== "stopped")) {
     return { state: "pending" };
   }
   if (await deps.store.hasUnstoppedTasks(candidateId)) return { state: "pending" };

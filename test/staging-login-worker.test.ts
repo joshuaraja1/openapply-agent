@@ -10,6 +10,41 @@ function assets() {
 }
 
 describe('staging login Worker', () => {
+  it('keeps cloud site connections closed by default and forwards only bounded signed-in calls', async () => {
+    const env = { ...assets(), ONBOARDING_API_ORIGIN: 'https://candidate.example.com',
+      SITE_CONNECTIONS_ENABLED: 'true' };
+    const upstream = vi.fn(async (_url: URL, _options: RequestInit) =>
+      new Response('{"connections":[],"supportedSites":[]}', { status: 200 }));
+    vi.stubGlobal('fetch', upstream);
+    const base = 'https://test.workers.dev/api/candidates/site-connections';
+    const readHeaders = { authorization: 'Bearer a.b.c', 'sec-fetch-site': 'same-origin' };
+    const writeHeaders = { origin: 'https://test.workers.dev', authorization: 'Bearer a.b.c',
+      'content-type': 'application/json' };
+    try {
+      expect((await worker.fetch(new Request(base, { headers: readHeaders }),
+        { ...env, SITE_CONNECTIONS_ENABLED: 'false' })).status).toBe(404);
+      expect((await worker.fetch(new Request(base, { headers: readHeaders }), env)).status).toBe(200);
+      expect((await worker.fetch(new Request(`${base}/connect`, { method: 'POST', headers: {
+        ...writeHeaders, cookie: 'local=secret' }, body: '{"siteHost":"example.com"}' }), env)).status).toBe(200);
+      expect((await worker.fetch(new Request(`${base}/disconnect`, { method: 'POST', headers: writeHeaders,
+        body: '{"siteHost":"example.com"}' }), env)).status).toBe(200);
+      expect((await worker.fetch(new Request(`${base}/save`, { method: 'POST', headers: writeHeaders,
+        body: '{"siteHost":"example.com"}' }), env)).status).toBe(200);
+      expect(upstream.mock.calls.map(call => String(call[0]))).toEqual([
+        base.replace('https://test.workers.dev', 'https://candidate.example.com'),
+        `${base.replace('https://test.workers.dev', 'https://candidate.example.com')}/connect`,
+        `${base.replace('https://test.workers.dev', 'https://candidate.example.com')}/disconnect`,
+        `${base.replace('https://test.workers.dev', 'https://candidate.example.com')}/save`,
+      ]);
+      expect((upstream.mock.calls[1]?.[1] as RequestInit).headers).not.toHaveProperty('cookie');
+      expect((await worker.fetch(new Request(`${base}?host=example.com`, { headers: readHeaders }), env)).status).toBe(400);
+      expect((await worker.fetch(new Request(`${base}/disconnect`, { method: 'POST', headers: writeHeaders,
+        body: 'x'.repeat(513) }), env)).status).toBe(413);
+      expect((await worker.fetch(new Request(`${base}/connect`, { method: 'POST', headers: {
+        ...writeHeaders, origin: 'https://evil.example' }, body: '{}' }), env)).status).toBe(403);
+      expect(upstream).toHaveBeenCalledTimes(4);
+    } finally { vi.unstubAllGlobals(); }
+  });
   it('gates exact-question review and forwards only bounded signed-in calls', async () => {
     const env = { ...assets(), ONBOARDING_API_ORIGIN: 'https://candidate.example.com',
       QUESTION_APPROVAL_ENABLED: 'true' };

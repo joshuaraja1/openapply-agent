@@ -26,6 +26,13 @@ Parameters:
     Type: String
     AllowedValues: ['true', 'false']
     Default: 'false'
+  EnableDeletionOwnerReadStop:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+  OwnerReadLauncherArn:
+    Type: String
+    Default: arn:aws:lambda:us-east-1:000000000000:function:disabled-owner-read-launcher
   EnableQuestionApproval:
     Type: String
     AllowedValues: ['true', 'false']
@@ -81,6 +88,9 @@ Conditions:
   StopEnabled: !And
     - !Condition DeletionEnabled
     - !Equals [!Ref EnableDeletionEcsStop, 'true']
+  OwnerStopEnabled: !And
+    - !Condition DeletionEnabled
+    - !Equals [!Ref EnableDeletionOwnerReadStop, 'true']
   QuestionApprovalEnabled: !And
     - !Condition OnboardingEnabled
     - !Equals [!Ref EnableQuestionApproval, 'true']
@@ -100,6 +110,15 @@ Rules:
         AssertDescription: ECS stop requires candidate deletion.
       - Assert: !Not [!Equals [!Ref EcsClusterArn, '']]
         AssertDescription: ECS stop requires the staging cluster ARN.
+  OwnerStopConfiguration:
+    RuleCondition: !Equals [!Ref EnableDeletionOwnerReadStop, 'true']
+    Assertions:
+      - Assert: !Equals [!Ref EnableCandidateDeletion, 'true']
+        AssertDescription: Owner stop requires candidate deletion.
+      - Assert: !Equals [!Ref EnableDeletionEcsStop, 'true']
+        AssertDescription: Owner stop requires browser task stop.
+      - Assert: !Not [!Equals [!Ref OwnerReadLauncherArn, 'arn:aws:lambda:us-east-1:000000000000:function:disabled-owner-read-launcher']]
+        AssertDescription: Exact owner read launcher ARN is required.
   QuestionApprovalConfiguration:
     RuleCondition: !Equals [!Ref EnableQuestionApproval, 'true']
     Assertions:
@@ -300,6 +319,21 @@ Resources:
               ArnEquals:
                 ecs:cluster: !Ref EcsClusterArn
 
+  DeletionOwnerReadStopPolicy:
+    Type: AWS::IAM::Policy
+    Condition: OwnerStopEnabled
+    Properties:
+      PolicyName: CandidateDeletionStopOwnerRead
+      Roles:
+        - !Ref DeletionApiRole
+        - !If [RetryEnabled, !Ref DeletionRetryRole, !Ref 'AWS::NoValue']
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: lambda:InvokeFunction
+            Resource: !Ref OwnerReadLauncherArn
+
   DeletionFunction:
     Type: AWS::Lambda::Function
     Condition: DeletionEnabled
@@ -317,6 +351,8 @@ Resources:
           ONBOARDING_ENABLED: 'true'
           CANDIDATE_DELETION_ENABLED: 'true'
           FARGATE_DELETION_STOP_ENABLED: !If [StopEnabled, 'true', 'false']
+          OWNER_READ_DELETION_STOP_ENABLED: !If [OwnerStopEnabled, 'true', 'false']
+          OWNER_READ_LAUNCHER_ARN: !Ref OwnerReadLauncherArn
           ECS_CLUSTER_ARN: !Ref EcsClusterArn
           CANDIDATE_PURGE_ROLE_ARN: !GetAtt CandidatePurgeRole.Arn
           APP_ORIGIN: !Ref AppOrigin
@@ -523,6 +559,8 @@ Resources:
           ONBOARDING_ENABLED: 'true'
           CANDIDATE_DELETION_ENABLED: 'true'
           FARGATE_DELETION_STOP_ENABLED: !If [StopEnabled, 'true', 'false']
+          OWNER_READ_DELETION_STOP_ENABLED: !If [OwnerStopEnabled, 'true', 'false']
+          OWNER_READ_LAUNCHER_ARN: !Ref OwnerReadLauncherArn
           ECS_CLUSTER_ARN: !Ref EcsClusterArn
           CANDIDATE_PURGE_ROLE_ARN: !GetAtt CandidatePurgeRole.Arn
           APP_ORIGIN: !Ref AppOrigin

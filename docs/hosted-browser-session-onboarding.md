@@ -46,13 +46,71 @@ primitive; it does not make old local sessions available in the cloud.
    supported provider.
 
 This is a proposed product flow, not an enabled endpoint. It needs an
-authenticated live browser connection, a site-scoped session vault object,
+authenticated live browser connection, site-session vault wiring,
 revocation and deletion wiring, and provider-specific login tests. Do not
 reuse the run-scoped handoff object as an unbounded account-wide cookie jar.
 Do not collect the entire Neo profile or copy its raw cookie database to the
 cloud. A future local-to-cloud import would need its own consent, source
 verification, credential boundary, and deletion review; it is not required
 for the first hosted release.
+
+The site-session vault primitive now has its own `site-sessions/` object prefix,
+KMS encryption purpose, exact-host state validator, 128 KiB plaintext bound,
+and version-purge operation. It is deliberately not exposed to browser-task
+artifact grants. Deleting an S3 object alone is insufficient if a task has
+already restored its plaintext state.
+
+The separate staging site-session registry template and Dynamo adapter provide
+conditional create/reconnect, a strongly consistent active read, a durable
+revocation tombstone, and TTL only after an encrypted object's versions are
+purged. The disconnect lifecycle orders tombstone, confirmed task stop, S3
+version purge, then purge confirmation; an interrupted step leaves the
+tombstone for retry. This remains a library contract until the authenticated
+account endpoint and ECS task-stop adapter are connected and deployed. A browser
+task must recheck the active registry revision immediately before using the
+restored session. DynamoDB TTL is asynchronous and never grants or denies
+access by itself.
+
+The staging account page now includes a feature-flagged **Connected job sites**
+panel and an unwired authenticated HTTP contract. It lists only safe metadata,
+starts a connection through a same-origin handoff path, and requires a second
+click to disconnect. An account-side adapter now composes the registry, intent
+rows, vault purge, and task-stop port. A short-lived intent is scoped to one
+job seeker, exact site, and one ECS task ARN. The authenticated `/save` request
+records explicit consent only after that task has been bound; it cannot upload
+cookies. A separate trusted save operation checks consent and task ownership,
+validates exact-host browser state, encrypts it in the vault, then conditionally
+activates the registry row. A definite conditional activation failure purges
+orphan object versions. If the activation response is ambiguous, an exact
+strongly consistent read decides whether to retain the object and intent for
+reconciliation; it must not purge an object that an active row may reference.
+The handoff UUID alone grants nothing.
+
+This code is not yet deployed or wired into the account Lambda. The live
+`/site-connect/<id>` page and private browser capture/owner-task proof do not
+exist, nor does a concrete ECS stop-and-wait adapter for disconnect. Pending
+save reconciliation also needs an operator or sweeper: a crash after reserving
+an upload or an ambiguous failure after activation can leave an intent marked
+`saving`. Account deletion must coordinate with session activation so a
+simultaneous save cannot reactivate a deleted job seeker. Both the page and
+Cloudflare proxy switches remain off until these gates and provider login
+tests are complete. The panel must never be described as an active browser
+connection while those gates are missing.
+
+Expired active sessions are discovered through a sparse lifecycle due index.
+The bounded sweeper stores a versioned cursor per lifecycle state, advances it
+conditionally before cleanup, strongly re-reads every hinted row, skips a
+renewed revision, tombstones expired active rows, and retries revoked rows
+whose cleanup stopped midway. A failed row cannot indefinitely starve later
+job seekers; the cursor wraps at the end of the index. Its schedule and Lambda
+are disabled by default in
+staging. Activation requires a reviewed immutable Lambda ZIP and exact-version
+digest preflight, a task-stop drill that reaches ECS `STOPPED` for both the
+browser `TASK` and any dedicated `OWNER_TASK` from the guarded submit path,
+S3 version-purge
+proof, a confirmed alert path, and account-deletion integration. A failed
+cleanup leaves a tombstone and causes the scheduled invocation to fail, so it
+cannot silently claim complete deletion.
 
 ## Previously applied jobs
 

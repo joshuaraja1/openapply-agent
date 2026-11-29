@@ -4,6 +4,7 @@ import { attachCandidateSetup } from '/onboarding.js';
 import { attachCandidateDeletion } from '/deletion.js';
 import { attachJobMatches } from '/jobs.js';
 import { attachApplicationHandoffs } from '/handoffs.js';
+import { attachSiteConnections } from '/site-connections.js';
 
 const status = document.querySelector('#status');
 const signIn = document.querySelector('#sign-in');
@@ -59,6 +60,7 @@ try {
       if (config.jobDiscoveryEnabled === true) attachJobMatches(auth);
       if (config.handoffReviewEnabled === true && config.onboardingEnabled === true)
         attachApplicationHandoffs(auth);
+      if (config.siteConnectionsEnabled === true) attachSiteConnections(auth);
       if (config.deletionEnabled === true) attachCandidateDeletion(auth);
     } catch {
       status.textContent = 'Sign-in failed or expired. Please try again.';

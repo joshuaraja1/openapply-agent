@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { authenticatePrivateReadCaller, handlePrivateGreenhouseRead,
+import { authenticatePrivateReadCaller, authenticatePrivatePostCaller,
+  handlePrivateGreenhouseRead,
   type PrivateReadConfig, type PrivateReadEvent } from
   "../src/cloud/trusted-greenhouse-read-http.js";
 import type { TrustedGreenhouseReadBinding } from "../src/cloud/trusted-greenhouse-read.js";
@@ -21,7 +22,7 @@ const event: PrivateReadEvent = { httpMethod: "GET",
   requestContext: { identity: { vpceId: config.privateVpceId,
     userArn: `arn:aws:sts::123456789012:assumed-role/openapply-reviewed-task/${taskId}` } } };
 const task = { candidateId, runId, taskArn, taskDefinitionArn, state: "started",
-  realSubmission: true };
+  purpose: "provider-read", taskRoleArn: roleArn, expiresAt: 1_900_000_000 };
 const db = { send: vi.fn(async (_command: unknown) => ({ Item: task })) };
 const binding: TrustedGreenhouseReadBinding = { candidateId, runId, leaseToken,
   taskArn, taskDefinitionArn, subjectId: "subject", jobKey: `JOB#${"f".repeat(64)}`,
@@ -31,10 +32,10 @@ const binding: TrustedGreenhouseReadBinding = { candidateId, runId, leaseToken,
   permitApprovedAtEpoch: 1, consentVersion: 1,
   entitlementSk: "ENTITLEMENT#monthly#paid", entitlementRevision: "1" };
 
-function htmlResponse() {
+function htmlResponse(url = binding.postingUrl) {
   const response = new Response("<html>job</html>", { status: 200,
     headers: { "content-type": "text/html" } });
-  Object.defineProperty(response, "url", { value: binding.postingUrl });
+  Object.defineProperty(response, "url", { value: url });
   return response;
 }
 
@@ -44,7 +45,15 @@ describe("private Greenhouse read adapter", () => {
       .toEqual({ candidateId, runId, taskArn, taskDefinitionArn });
     expect((db.send.mock.calls.at(-1)?.[0] as { input: unknown }).input).toMatchObject({
       TableName: config.ledgerTable, ConsistentRead: true,
-      Key: { pk: `CANDIDATE#${candidateId}`, sk: `TASK#${runId}` } });
+      Key: { pk: `CANDIDATE#${candidateId}`, sk: `OWNER_TASK#${runId}` } });
+  });
+
+  it("keeps owner-read and browser-post task identities separate", async () => {
+    expect(await authenticatePrivatePostCaller(event, candidateId, runId, db, config))
+      .toBeNull();
+    expect(await authenticatePrivateReadCaller(event, candidateId, runId,
+      { send: async () => ({ Item: { ...task, purpose: undefined,
+        realSubmission: true } }) } as unknown as typeof db, config)).toBeNull();
   });
 
   it.each([
@@ -57,7 +66,9 @@ describe("private Greenhouse read adapter", () => {
     ["different cluster", event, { ...task,
       taskArn: `arn:aws:ecs:us-east-1:123456789012:task/other-cluster/${taskId}` }],
     ["wrong definition", event, { ...task, taskDefinitionArn: taskDefinitionArn.replace(":7", ":8") }],
+    ["wrong stored role", event, { ...task, taskRoleArn: "arn:aws:iam::123456789012:role/other" }],
     ["not started", event, { ...task, state: "stopped" }],
+    ["wrong purpose", event, { ...task, purpose: "browser" }],
   ])("rejects %s", async (_name, attempted, stored) => {
     expect(await authenticatePrivateReadCaller(attempted, candidateId, runId,
       { send: async () => ({ Item: stored }) } as unknown as typeof db, config)).toBeNull();
@@ -82,6 +93,25 @@ describe("private Greenhouse read adapter", () => {
       db, config, loadBinding, fetchOnce);
     expect(head.statusCode).toBe(200);
     expect(head.body).toBe("");
+  });
+
+  it("serves only the derived embed selector and rejects extra query controls", async () => {
+    const embed = "https://job-boards.greenhouse.io/embed/job_app?for=acme&token=12345";
+    const fetchOnce = vi.fn(async () => htmlResponse(embed));
+    const selected = { ...event, queryStringParameters: { leaseToken, resource: "embed" } };
+    const result = await handlePrivateGreenhouseRead(selected, db, config,
+      async () => binding, fetchOnce);
+    expect(result.statusCode).toBe(200);
+    expect(fetchOnce).toHaveBeenCalledWith(embed, expect.objectContaining({ method: "GET" }));
+    fetchOnce.mockClear();
+    for (const queryStringParameters of [
+      { leaseToken, resource: "other" },
+      { leaseToken, resource: "embed", url: "https://evil.example" },
+    ]) {
+      expect((await handlePrivateGreenhouseRead({ ...event, queryStringParameters }, db,
+        config, async () => binding, fetchOnce)).statusCode).toBe(400);
+    }
+    expect(fetchOnce).not.toHaveBeenCalled();
   });
 
   it("rejects non-UTF-8 HTML instead of returning base64 text", async () => {

@@ -40,6 +40,48 @@ function fixture() {
 }
 
 describe("hosted candidate deletion", () => {
+  it("waits for both browser and owner task stop barriers before purging", async () => {
+    const test = fixture();
+    const browserStop = vi.fn(async () => "stopping" as const);
+    const ownerStop = vi.fn(async () => "pending" as "pending" | "stopped");
+    test.deps.stopCandidateTasks = browserStop;
+    test.deps.stopCandidateOwnerTasks = ownerStop;
+    const later = new Date(t0.getTime() + 241_000);
+    expect(await deleteCandidateAccount(subjectId, test.deps, t0)).toEqual({ state: "pending" });
+    expect(browserStop).toHaveBeenCalledExactlyOnceWith(candidateId);
+    expect(ownerStop).toHaveBeenCalledExactlyOnceWith(candidateId);
+    expect(test.purge).not.toHaveBeenCalled();
+    test.deps.stopCandidateTasks = async () => "stopped";
+    expect(await deleteCandidateAccount(subjectId, test.deps, later)).toEqual({ state: "pending" });
+    ownerStop.mockResolvedValue("stopped");
+    expect(await deleteCandidateAccount(subjectId, test.deps, later)).toEqual({ state: "complete" });
+    expect(test.purge).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the deletion tombstone when the owner stop service fails", async () => {
+    const test = fixture();
+    const browserStop = vi.fn(async () => "stopped" as const);
+    test.deps.stopCandidateTasks = browserStop;
+    test.deps.stopCandidateOwnerTasks = async () => { throw new Error("owner stop unavailable"); };
+    await expect(deleteCandidateAccount(subjectId, test.deps, t0))
+      .rejects.toThrow("Candidate task stop unavailable");
+    expect(browserStop).toHaveBeenCalledExactlyOnceWith(candidateId);
+    expect(test.marker()?.state).toBe("pending");
+    expect(test.purge).not.toHaveBeenCalled();
+  });
+
+  it("attempts owner stop even if the browser stop port throws synchronously", async () => {
+    const test = fixture();
+    test.deps.stopCandidateTasks = () => { throw new Error("browser stop unavailable"); };
+    const ownerStop = vi.fn(async () => "pending" as const);
+    test.deps.stopCandidateOwnerTasks = ownerStop;
+    await expect(deleteCandidateAccount(subjectId, test.deps, t0))
+      .rejects.toThrow("Candidate task stop unavailable");
+    expect(ownerStop).toHaveBeenCalledExactlyOnceWith(candidateId);
+    expect(test.marker()?.state).toBe("pending");
+    expect(test.purge).not.toHaveBeenCalled();
+  });
+
   it("waits for candidate-wide STOPPED acknowledgement and the active GRANT fence", async () => {
     const test = fixture();
     test.setUnstoppedTask(true);

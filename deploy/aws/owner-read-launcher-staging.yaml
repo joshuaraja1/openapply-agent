@@ -1,0 +1,184 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disabled operator-only staging launcher for one dedicated owner read task.
+
+Parameters:
+  ProvisionOwnerReadLauncher:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  EnableOwnerReadLaunch:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  OwnerReadClusterArn: { Type: String, Default: '' }
+  OwnerReadTaskDefinitionArn: { Type: String, Default: '' }
+  OwnerReadTaskRoleArn: { Type: String, Default: '' }
+  OwnerReadTaskExecutionRoleArn: { Type: String, Default: '' }
+  ReviewedBrowserTaskDefinitionArn: { Type: String, Default: '' }
+  OwnerReadSubnetId: { Type: String, Default: '' }
+  OwnerReadSecurityGroupId: { Type: String, Default: '' }
+  OwnerReadPrivateApiBaseUrl: { Type: String, Default: '' }
+  OwnerReadPrivateApiEndpointId: { Type: String, Default: '' }
+  OwnerReadReviewerIds: { Type: String, Default: '' }
+  EntitlementTableName: { Type: String, Default: '' }
+  LambdaCodeBucket: { Type: String, Default: '' }
+  LambdaCodeKey: { Type: String, Default: '' }
+  LambdaCodeObjectVersion: { Type: String, Default: '' }
+  ReviewedLambdaZipSha256: { Type: String, Default: '' }
+
+Conditions:
+  Provisioned: !Equals [!Ref ProvisionOwnerReadLauncher, 'true']
+
+Rules:
+  EnabledRequiresProvisioned:
+    RuleCondition: !Equals [!Ref EnableOwnerReadLaunch, 'true']
+    Assertions:
+      - Assert: !Equals [!Ref ProvisionOwnerReadLauncher, 'true']
+        AssertDescription: A launched owner read task requires a provisioned launcher.
+  ProvisionedConfiguration:
+    RuleCondition: !Equals [!Ref ProvisionOwnerReadLauncher, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref OwnerReadClusterArn, '']]
+        AssertDescription: Exact reviewed ECS cluster is required.
+      - Assert: !Not [!Equals [!Ref OwnerReadTaskDefinitionArn, '']]
+        AssertDescription: Dedicated owner read task definition is required.
+      - Assert: !Not [!Equals [!Ref OwnerReadTaskRoleArn, '']]
+        AssertDescription: Dedicated owner read role is required.
+      - Assert: !Not [!Equals [!Ref OwnerReadTaskExecutionRoleArn, '']]
+        AssertDescription: Dedicated owner execution role is required.
+      - Assert: !Not [!Equals [!Ref ReviewedBrowserTaskDefinitionArn, '']]
+        AssertDescription: Different reviewed browser task definition is required.
+      - Assert: !Not [!Equals [!Ref OwnerReadSubnetId, '']]
+        AssertDescription: Isolated owner subnet is required.
+      - Assert: !Not [!Equals [!Ref OwnerReadSecurityGroupId, '']]
+        AssertDescription: Isolated owner security group is required.
+      - Assert: !Not [!Equals [!Ref OwnerReadPrivateApiBaseUrl, '']]
+        AssertDescription: Exact private read API base URL is required.
+      - Assert: !Not [!Equals [!Ref OwnerReadPrivateApiEndpointId, '']]
+        AssertDescription: Exact private read endpoint is required.
+      - Assert: !Not [!Equals [!Ref OwnerReadReviewerIds, '']]
+        AssertDescription: Reviewed permit issuer allowlist is required.
+      - Assert: !Not [!Equals [!Ref EntitlementTableName, '']]
+        AssertDescription: Entitlement table is required.
+      - Assert: !Not [!Equals [!Ref LambdaCodeBucket, '']]
+        AssertDescription: Reviewed Lambda artifact bucket is required.
+      - Assert: !Not [!Equals [!Ref LambdaCodeKey, '']]
+        AssertDescription: Reviewed Lambda artifact key is required.
+      - Assert: !Not [!Equals [!Ref LambdaCodeObjectVersion, '']]
+        AssertDescription: Immutable reviewed Lambda artifact version is required.
+      - Assert: !Not [!Equals [!Ref ReviewedLambdaZipSha256, '']]
+        AssertDescription: Reviewed Lambda ZIP digest is required.
+
+Resources:
+  LauncherLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: Provisioned
+    Properties:
+      LogGroupName: /openapply/staging/owner-read-launcher
+      RetentionInDays: 14
+
+  LauncherRole:
+    Type: AWS::IAM::Role
+    Condition: Provisioned
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ExactOwnerReadLaunch
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem,
+                  dynamodb:UpdateItem, dynamodb:DeleteItem,
+                  dynamodb:ConditionCheckItem]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/openapply-staging-run-ledger'
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EntitlementTableName}'
+              - Effect: Allow
+                Action: ecs:RunTask
+                Resource: !Ref OwnerReadTaskDefinitionArn
+                Condition:
+                  ArnEquals: { 'ecs:cluster': !Ref OwnerReadClusterArn }
+              - Effect: Allow
+                Action: [ecs:DescribeTasks, ecs:StopTask]
+                Resource: !Sub
+                  - 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${ClusterName}/*'
+                  - ClusterName: !Select [1, !Split ['/', !Ref OwnerReadClusterArn]]
+                Condition:
+                  ArnEquals: { 'ecs:cluster': !Ref OwnerReadClusterArn }
+              - Effect: Allow
+                Action: ecs:ListTasks
+                Resource: '*'
+                Condition:
+                  ArnEquals: { 'ecs:cluster': !Ref OwnerReadClusterArn }
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: [!Ref OwnerReadTaskRoleArn, !Ref OwnerReadTaskExecutionRoleArn]
+                Condition:
+                  StringEquals: { 'iam:PassedToService': ecs-tasks.amazonaws.com }
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt LauncherLogGroup.Arn
+
+  LauncherFunction:
+    Type: AWS::Lambda::Function
+    Condition: Provisioned
+    Properties:
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Code:
+        S3Bucket: !Ref LambdaCodeBucket
+        S3Key: !Ref LambdaCodeKey
+        S3ObjectVersion: !Ref LambdaCodeObjectVersion
+      Role: !GetAtt LauncherRole.Arn
+      MemorySize: 512
+      Timeout: 60
+      Environment:
+        Variables:
+          OWNER_READ_LAUNCH_ENABLED: !Ref EnableOwnerReadLaunch
+          OWNER_READ_CLUSTER_ARN: !Ref OwnerReadClusterArn
+          OWNER_READ_TASK_DEFINITION_ARN: !Ref OwnerReadTaskDefinitionArn
+          OWNER_READ_TASK_ROLE_ARN: !Ref OwnerReadTaskRoleArn
+          REVIEWED_BROWSER_TASK_DEFINITION_ARN: !Ref ReviewedBrowserTaskDefinitionArn
+          OWNER_READ_SUBNET_ID: !Ref OwnerReadSubnetId
+          OWNER_READ_SECURITY_GROUP_ID: !Ref OwnerReadSecurityGroupId
+          OWNER_READ_PRIVATE_API_BASE_URL: !Ref OwnerReadPrivateApiBaseUrl
+          OWNER_READ_PRIVATE_API_ENDPOINT_ID: !Ref OwnerReadPrivateApiEndpointId
+          OWNER_READ_REVIEWER_IDS: !Ref OwnerReadReviewerIds
+          ENTITLEMENT_TABLE_NAME: !Ref EntitlementTableName
+          AWS_REGION: !Ref 'AWS::Region'
+
+  OwnerReadSweepRule:
+    Type: AWS::Events::Rule
+    Condition: Provisioned
+    Properties:
+      Description: Reconcile owner read reservations and revoked or expired tasks.
+      ScheduleExpression: rate(1 minute)
+      State: ENABLED
+      Targets:
+        - Id: owner-read-slot-sweep
+          Arn: !GetAtt LauncherFunction.Arn
+          Input: '{"action":"sweep"}'
+
+  OwnerReadSweepPermission:
+    Type: AWS::Lambda::Permission
+    Condition: Provisioned
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref LauncherFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt OwnerReadSweepRule.Arn
+
+Outputs:
+  LauncherArn:
+    Condition: Provisioned
+    Value: !GetAtt LauncherFunction.Arn
+  ReviewedCodeSha256:
+    Condition: Provisioned
+    Value: !Ref ReviewedLambdaZipSha256

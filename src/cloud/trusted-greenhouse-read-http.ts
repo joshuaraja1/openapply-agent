@@ -14,6 +14,10 @@ const roleArn = z.string().regex(
 const clusterArn = z.string().regex(
   /^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:cluster\/[A-Za-z0-9_-]+$/);
 const taskRow = z.object({ candidateId: uuid, runId: uuid,
+  state: z.literal("started"), purpose: z.literal("provider-read"),
+  taskArn, taskDefinitionArn, taskRoleArn: roleArn,
+  expiresAt: z.number().int().positive() });
+const browserTaskRow = z.object({ candidateId: uuid, runId: uuid,
   state: z.literal("started"), realSubmission: z.literal(true),
   taskArn, taskDefinitionArn });
 
@@ -49,9 +53,10 @@ function taskIdFromIamIdentity(raw: unknown, reviewedTaskRoleArn: string): strin
 
 /** Resolves identity from AWS's IAM-authenticated request context and a
  * strongly consistent task record. Request headers and claimed ARN are ignored. */
-export async function authenticatePrivateReadCaller(event: PrivateReadEvent,
+async function authenticatePrivateTaskCaller(event: PrivateReadEvent,
   candidateIdInput: string, runIdInput: string,
-  db: Pick<DynamoDBDocumentClient, "send">, config: PrivateReadConfig):
+  db: Pick<DynamoDBDocumentClient, "send">, config: PrivateReadConfig,
+  kind: "owner-read" | "browser-post"):
   Promise<AuthenticatedReviewedTask | null> {
   const candidateId = uuid.safeParse(candidateIdInput);
   const runId = uuid.safeParse(runIdInput);
@@ -68,16 +73,34 @@ export async function authenticatePrivateReadCaller(event: PrivateReadEvent,
     + `/${callerTaskId}`;
   try {
     const raw = (await db.send(new GetCommand({ TableName: config.ledgerTable,
-      Key: { pk: `CANDIDATE#${candidateId.data}`, sk: `TASK#${runId.data}` },
+      Key: { pk: `CANDIDATE#${candidateId.data}`,
+        sk: `${kind === "owner-read" ? "OWNER_TASK" : "TASK"}#${runId.data}` },
       ConsistentRead: true }))).Item;
-    const task = taskRow.safeParse(raw);
+    const task = (kind === "owner-read" ? taskRow : browserTaskRow).safeParse(raw);
     if (!task.success || task.data.candidateId !== candidateId.data
       || task.data.runId !== runId.data
       || task.data.taskDefinitionArn !== config.reviewedTaskDefinitionArn
+      || (kind === "owner-read" && "taskRoleArn" in task.data
+        && task.data.taskRoleArn !== config.reviewedTaskRoleArn)
       || task.data.taskArn !== expectedTaskArn) return null;
     return { candidateId: task.data.candidateId, runId: task.data.runId,
       taskDefinitionArn: task.data.taskDefinitionArn, taskArn: task.data.taskArn };
   } catch { return null; }
+}
+
+export function authenticatePrivateReadCaller(event: PrivateReadEvent,
+  candidateId: string, runId: string, db: Pick<DynamoDBDocumentClient, "send">,
+  config: PrivateReadConfig): Promise<AuthenticatedReviewedTask | null> {
+  return authenticatePrivateTaskCaller(event, candidateId, runId, db, config, "owner-read");
+}
+
+/** POST retains the separately owned browser TASK row and never accepts an
+ * OWNER_TASK identity. Keeping these checks distinct prevents the owner read
+ * role from inheriting the one-send route. */
+export function authenticatePrivatePostCaller(event: PrivateReadEvent,
+  candidateId: string, runId: string, db: Pick<DynamoDBDocumentClient, "send">,
+  config: PrivateReadConfig): Promise<AuthenticatedReviewedTask | null> {
+  return authenticatePrivateTaskCaller(event, candidateId, runId, db, config, "browser-post");
 }
 
 export type PrivateReadResponse = { statusCode: number; headers: Record<string, string>;
@@ -99,13 +122,18 @@ export async function handlePrivateGreenhouseRead(event: PrivateReadEvent,
   const candidateId = event.pathParameters?.candidateId;
   const runId = event.pathParameters?.runId;
   const leaseToken = event.queryStringParameters?.leaseToken;
+  const resource = event.queryStringParameters?.resource;
   if (typeof candidateId !== "string" || typeof runId !== "string"
-    || typeof leaseToken !== "string" || !uuid.safeParse(leaseToken).success) return denied(400);
+    || typeof leaseToken !== "string" || !uuid.safeParse(leaseToken).success
+    || resource !== undefined && resource !== "posting" && resource !== "embed"
+    || Object.keys(event.queryStringParameters ?? {}).some(key =>
+      key !== "leaseToken" && key !== "resource")) return denied(400);
   const caller = await authenticatePrivateReadCaller(event, candidateId, runId, db, config);
   if (!caller) return denied(403);
   try {
     const result = await readTrustedGreenhousePosting({ candidateId, runId,
-      leaseToken, method: event.httpMethod }, {
+      leaseToken, method: event.httpMethod,
+      ...(resource === undefined ? {} : { resource }) }, {
       authenticateCaller: async () => caller, loadBinding, fetchOnce });
     if (!result) return denied(403);
     // REST Lambda proxy responses without BinaryMediaTypes must return text.

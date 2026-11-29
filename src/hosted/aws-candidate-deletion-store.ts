@@ -209,6 +209,12 @@ export class DynamoCandidateDeletionStore implements CandidateDeletionStore {
 
   async hasUnstoppedTasks(candidateId: string): Promise<boolean> {
     const pk = key(candidateId).pk;
+    // The dedicated owner-read launcher has one global active slot. A stopped
+    // historical OWNER_TASK tombstone is not active, but a slot for this
+    // candidate must block deletion even if its stop bridge is misconfigured.
+    const ownerSlot = await this.db.send(new GetCommand({ TableName: this.tableName,
+      Key: { pk: "LAUNCHER#staging", sk: "OWNER_READ_SLOT#0" }, ConsistentRead: true }));
+    if (ownerSlot.Item?.candidateId === candidateId) return true;
     let cursor: Record<string, unknown> | undefined;
     for (let page = 0; page < 100; page++) {
       const result = await this.db.send(new QueryCommand({ TableName: this.tableName,

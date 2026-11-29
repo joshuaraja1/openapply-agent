@@ -4,6 +4,7 @@ import { KMSClient } from "@aws-sdk/client-kms";
 import { S3Client } from "@aws-sdk/client-s3";
 import { STSClient } from "@aws-sdk/client-sts";
 import { ECSClient } from "@aws-sdk/client-ecs";
+import { LambdaClient } from "@aws-sdk/client-lambda";
 import { candidateIdForSubject } from "../cloud/hosted-run-creator.js";
 import { CandidateVault } from "../cloud/candidate-vault.js";
 import { KmsDataKeys, S3ArtifactStore } from "../cloud/aws-artifact-store.js";
@@ -15,6 +16,7 @@ import { handleCandidateOnboardingHttp } from "./candidate-onboarding-http.js";
 import { handleCandidateDeletionHttp } from "./candidate-deletion-http.js";
 import { retryCandidateDeletions } from "./candidate-deletion.js";
 import { DynamoFargateLaunchStore, stopCandidateFargateTask } from "../cloud/fargate-launcher.js";
+import { stopCandidateOwnerTasksViaLambda } from "./owner-read-deletion-stop.js";
 import { createOidcSubjectVerifier } from "./checkout-http.js";
 import { handleHttpApiEvent, type HttpApiEvent } from "./aws-lambda-adapter.js";
 import { AwsJobDiscoveryPorts } from "./aws-job-discovery-ports.js";
@@ -54,9 +56,14 @@ function runtime() {
       { store: new DynamoFargateLaunchStore(db, required("RUN_LEDGER_TABLE_NAME")),
         ecs: new ECSClient({}) })
     : undefined;
+  const stopCandidateOwnerTasks = process.env.OWNER_READ_DELETION_STOP_ENABLED === "true"
+    ? (candidate: string) => stopCandidateOwnerTasksViaLambda(candidate,
+      required("OWNER_READ_LAUNCHER_ARN"), new LambdaClient({}))
+    : undefined;
   const deletionDeps = { appOrigin, verifySubject, store: deletion, vault: deletionVault,
     candidateIdForSubject: candidateId,
-    ...(stopCandidateTasks ? { stopCandidateTasks } : {}) };
+    ...(stopCandidateTasks ? { stopCandidateTasks } : {}),
+    ...(stopCandidateOwnerTasks ? { stopCandidateOwnerTasks } : {}) };
   const jobDiscovery = process.env.JOB_DISCOVERY_ENABLED === "true"
     ? { appOrigin, issuer, verifySubject,
       candidateIdForSubject, ports: new AwsJobDiscoveryPorts(db, vault,

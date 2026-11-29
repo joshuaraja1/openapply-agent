@@ -12,6 +12,8 @@ const taskArn = z.string().regex(
   /^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task-definition\/[A-Za-z0-9_-]+:\d+$/);
 const taskInstanceArn = z.string().regex(
   /^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task\/[A-Za-z0-9_-]+\/[A-Za-z0-9-]+$/);
+const taskRoleArn = z.string().regex(
+  /^arn:aws[a-z-]*:iam::\d{12}:role\/[A-Za-z0-9+=,.@_\/-]+$/);
 const reviewerArn = z.string().regex(
   /^arn:aws[a-z-]*:(?:iam|sts)::\d{12}:(?:user|assumed-role)\/[A-Za-z0-9+=,.@_\/-]{1,180}$/);
 const job = z.object({ provider: z.literal("greenhouse"), employerId: z.string().min(1),
@@ -21,6 +23,12 @@ const runRow = z.object({ candidateId: uuid, runId: uuid, subjectId: z.string().
   jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/), job });
 const taskRow = z.object({ candidateId: uuid, runId: uuid, state: z.literal("started"),
   realSubmission: z.literal(true), taskDefinitionArn: taskArn, taskArn: taskInstanceArn });
+const ownerTaskRow = z.object({ candidateId: uuid, runId: uuid,
+  state: z.literal("started"), purpose: z.literal("provider-read"),
+  leaseToken: uuid, jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/),
+  leadId: uuid, consentVersion: z.number().int().positive(),
+  taskDefinitionArn: taskArn, taskRoleArn, taskArn: taskInstanceArn,
+  expiresAt: z.number().int().positive() });
 const consentRow = z.object({ runId: uuid, version: z.number().int().positive(),
   state: z.literal("granted") });
 const dispatchRow = z.object({ candidateId: uuid, runId: uuid,
@@ -72,10 +80,12 @@ function exactPostingUrl(raw: string, employerId: string,
 export class DynamoTrustedGreenhouseReadBinding {
   constructor(private readonly db: Pick<DynamoDBDocumentClient, "send">,
     private readonly ledgerTable: string, private readonly entitlementTable: string,
-    private readonly reviewedTaskArn: string, private readonly reviewerIds: readonly string[],
+    private readonly reviewedOwnerTaskArn: string, private readonly reviewedOwnerRoleArn: string,
+    private readonly reviewerIds: readonly string[],
     private readonly now: () => number = Date.now) {
     if (ledgerTable !== "openapply-staging-run-ledger" || !entitlementTable.trim()
-      || !taskArn.safeParse(reviewedTaskArn).success || reviewerIds.length < 1
+      || !taskArn.safeParse(reviewedOwnerTaskArn).success
+      || !taskRoleArn.safeParse(reviewedOwnerRoleArn).success || reviewerIds.length < 1
       || reviewerIds.some(id => !reviewerArn.safeParse(id).success)) {
       throw new Error("Trusted read binding unavailable");
     }
@@ -100,26 +110,38 @@ export class DynamoTrustedGreenhouseReadBinding {
     const nowMs = this.now();
     const nowEpoch = Math.floor(nowMs / 1000);
     if (!Number.isSafeInteger(nowEpoch) || nowEpoch < 0) return null;
-    const [taskRaw, consentRaw, dispatchRaw, leaseRaw, permitRaw, leadRaw, intentRaw]
+    const [taskRaw, ownerTaskRaw, consentRaw, dispatchRaw, leaseRaw, permitRaw, leadRaw, intentRaw]
       = await Promise.all([
-        read(pk, `TASK#${runId}`), read(pk, `CONSENT#${runId}`),
+        read(pk, `TASK#${runId}`), read(pk, `OWNER_TASK#${runId}`),
+        read(pk, `CONSENT#${runId}`),
         read(pk, `DISPATCH#${runId}`), read(pk, "LEASE"),
         read(pk, `REAL_SUBMISSION_PERMIT#${runId}`),
         read(`LEAD#${identity.leadId}`, "VERIFIED"), read(pk, identity.jobKey),
       ]);
     const task = taskRow.safeParse(taskRaw);
+    const ownerTask = ownerTaskRow.safeParse(ownerTaskRaw);
     const consent = consentRow.safeParse(consentRaw);
     const dispatch = dispatchRow.safeParse(dispatchRaw);
     const lease = leaseRow.safeParse(leaseRaw);
     const permit = permitRow.safeParse(permitRaw);
     const lead = leadRow.safeParse(leadRaw);
-    if (intentRaw || !task.success || !consent.success || !dispatch.success
+    if (intentRaw || !task.success || !ownerTask.success || !consent.success || !dispatch.success
       || !lease.success || !permit.success || !lead.success) return null;
     const p = permit.data;
     const l = lead.data;
     if (task.data.candidateId !== candidateId || task.data.runId !== runId
-      || task.data.taskDefinitionArn !== this.reviewedTaskArn
-      || task.data.taskArn !== callerTaskArn
+      || ownerTask.data.candidateId !== candidateId
+      || ownerTask.data.runId !== runId
+      || ownerTask.data.taskDefinitionArn !== this.reviewedOwnerTaskArn
+      || ownerTask.data.taskRoleArn !== this.reviewedOwnerRoleArn
+      || ownerTask.data.taskArn !== callerTaskArn
+      || ownerTask.data.expiresAt <= nowEpoch
+      || ownerTask.data.leaseToken !== leaseToken
+      || ownerTask.data.jobKey !== identity.jobKey
+      || ownerTask.data.leadId !== identity.leadId
+      || ownerTask.data.consentVersion !== identity.consentVersion
+      || task.data.taskDefinitionArn === this.reviewedOwnerTaskArn
+      || task.data.taskArn === callerTaskArn
       || consent.data.runId !== runId || consent.data.version !== identity.consentVersion
       || dispatch.data.candidateId !== candidateId || dispatch.data.runId !== runId
       || lease.data.ownerToken !== leaseToken || lease.data.runId !== runId
@@ -127,7 +149,7 @@ export class DynamoTrustedGreenhouseReadBinding {
       || p.candidateId !== candidateId || p.runId !== runId
       || p.jobKey !== identity.jobKey || p.leadId !== identity.leadId
       || p.consentVersion !== identity.consentVersion
-      || p.taskDefinitionArn !== this.reviewedTaskArn
+      || p.taskDefinitionArn !== task.data.taskDefinitionArn
       || !this.reviewerIds.includes(p.approvedBy)
       || p.approvedAtEpoch > nowEpoch || p.expiresAtEpoch <= nowEpoch
       || p.expiresAtEpoch - p.approvedAtEpoch > 900
@@ -148,7 +170,7 @@ export class DynamoTrustedGreenhouseReadBinding {
         `ENTITLEMENT#${access.kind}#${access.sourceId}`);
       if (selected.length !== 1 || selected[0]?.pk !== `SUBJECT#${identity.subjectId}`) return null;
       return { candidateId, runId, subjectId: identity.subjectId, leaseToken,
-        taskDefinitionArn: this.reviewedTaskArn, taskArn: callerTaskArn,
+        taskDefinitionArn: this.reviewedOwnerTaskArn, taskArn: callerTaskArn,
         jobKey: identity.jobKey,
         leadId: identity.leadId, postingUrl: l.canonicalUrl,
         reviewedLeadFingerprint: p.reviewedLeadFingerprint,
@@ -172,6 +194,7 @@ export interface TrustedGreenhouseReadRequest {
   runId: string;
   leaseToken: string;
   method: "GET" | "HEAD";
+  resource?: "posting" | "embed";
 }
 export interface TrustedGreenhouseReadPorts {
   authenticateCaller(): Promise<AuthenticatedReviewedTask | null>;
@@ -180,8 +203,9 @@ export interface TrustedGreenhouseReadPorts {
   fetchOnce(url: string, init: RequestInit): Promise<TrustedReadResponse>;
 }
 
-/** The browser chooses only a run and method; the trusted lead supplies URL.
- * This function has no POST path, cookie forwarding, redirects, or receipt. */
+/** The owner task chooses only a run and one of two exact read resources. The
+ * trusted lead supplies the posting URL and its board/requisition derive the
+ * classic Greenhouse form embed. No caller-selected URL reaches the network. */
 export async function readTrustedGreenhousePosting(request: TrustedGreenhouseReadRequest,
   ports: TrustedGreenhouseReadPorts): Promise<{ status: 200; url: string;
     contentType: "text/html"; body: Uint8Array } | null> {
@@ -199,10 +223,15 @@ export async function readTrustedGreenhousePosting(request: TrustedGreenhouseRea
   if (!URL.canParse(binding.postingUrl)) return null;
   const path = new URL(binding.postingUrl).pathname.match(/^\/([A-Za-z0-9_-]+)\/jobs\/(\d{1,20})$/);
   if (!path || !exactPostingUrl(binding.postingUrl, path[1]!, path[2]!)) return null;
-  const response = await ports.fetchOnce(binding.postingUrl, { method: request.method,
+  if (request.resource !== undefined && request.resource !== "posting"
+    && request.resource !== "embed") return null;
+  const destination = request.resource === "embed"
+    ? `https://job-boards.greenhouse.io/embed/job_app?for=${encodeURIComponent(path[1]!)}&token=${path[2]}`
+    : binding.postingUrl;
+  const response = await ports.fetchOnce(destination, { method: request.method,
     redirect: "manual", headers: { accept: "text/html" },
     signal: AbortSignal.timeout(15_000) });
-  if (response.status !== 200 || response.url !== binding.postingUrl
+  if (response.status !== 200 || response.url !== destination
     || response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
       !== "text/html") {
     await response.body?.cancel().catch(() => {});
@@ -226,6 +255,6 @@ export async function readTrustedGreenhousePosting(request: TrustedGreenhouseRea
   // suppresses the response. Exact revalidation still does not authorize POST.
   const current = await ports.loadBinding(candidateId, runId, leaseToken, caller.taskArn);
   if (!current || JSON.stringify(current) !== JSON.stringify(binding)) return null;
-  return { status: 200, url: binding.postingUrl, contentType: "text/html",
+  return { status: 200, url: destination, contentType: "text/html",
     body: request.method === "HEAD" ? new Uint8Array() : Buffer.concat(chunks, total) };
 }
