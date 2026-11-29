@@ -39,9 +39,13 @@ did not visit an employer, create a real receipt, or enable real submission.
 
 The first rollback attempt exposed a CLI parsing error for a missing DynamoDB
 slot row. It was fixed and the restore completed. Fixture cleanup correctly
-waits for short-lived artifact credential grants to expire before deleting
-stored objects. The retry message was clarified. Final cleanup and its evidence
-must be appended once those grants expire.
+waited for short-lived artifact credential grants to expire before deleting
+stored objects. The retry message was clarified. After grant expiry, cleanup
+completed. A read-only check found only the deletion marker in each disposable
+subject's ledger partition, zero object versions or delete markers in their
+private artifact prefixes, no staging entitlement rows, and no fixture lead
+rows. The launcher remained on the preview task at capacity one with no running
+ECS tasks.
 
 This establishes a bounded synthetic backlog and pre-intent restart in staging.
 It does not establish employer-site reliability, post-intent/post-click crash
