@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from "node:fs/promises";
+import { createSocket } from "node:dgram";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -17,9 +18,7 @@ function state(now = new Date()): HostedHandoffState {
     blockerCodes: ["unknown-required-field"], browserState: {
       cookies: [{ name: "session", value: "private", domain: "jobs.example.test", path: "/",
         expires: -1, httpOnly: false, secure: true, sameSite: "Lax" }],
-      origins: [{ origin: "https://jobs.example.test", localStorage: [
-        { name: "draft", value: "private" },
-      ] }],
+      origins: [{ origin: "https://jobs.example.test", localStorage: [] }],
     } };
 }
 
@@ -30,6 +29,7 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")("read-only hosted hand
     const root = await mkdtemp(join(tmpdir(), "openapply-handoff-reopen-"));
     let foreignRequests = 0;
     let foreignFailures = 0;
+    let sessionCookieSeen = false;
     let closed = false;
     try {
       const snapshot = await inspectReadOnlyHandoff({ state: state(), expected,
@@ -42,21 +42,22 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")("read-only hosted hand
           foreignRequests++;
           await route.fulfill({ body: "leaked" });
         });
-        await runtime.context.route("https://jobs.example.test/**", route => route.fulfill({
+        await runtime.context.route("https://jobs.example.test/**", route => {
+          sessionCookieSeen = route.request().headers().cookie?.includes("session=private") ?? false;
+          return route.fulfill({
           contentType: "text/html", body: `<!doctype html><title>Exact job</title>
-            <h1>Exact job</h1><p id="restored"></p><input aria-label="Answer" value="pending">
-            <img src="https://evil.example.test/pixel">
-            <script>document.getElementById('restored').textContent =
-              document.cookie.includes('session=private') && localStorage.getItem('draft') === 'private'
-                ? 'state restored' : 'state missing';</script>`,
-        }));
+            <h1>Exact job</h1><input aria-label="Answer" value="pending">
+            <img src="https://evil.example.test/pixel">`,
+          });
+        });
         return { context: runtime.context, async close() {
           closed = true;
           await runtime.close();
         } };
       });
       expect(snapshot.url).toBe(formUrl);
-      expect(snapshot.visibleText).toContain("state restored");
+      expect(snapshot.visibleText).toContain("Exact job");
+      expect(sessionCookieSeen).toBe(true);
       expect(foreignRequests).toBe(0);
       expect(foreignFailures).toBe(1);
       expect(closed).toBe(true);
@@ -73,31 +74,46 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")("read-only hosted hand
       expected: { ...expected, candidateId: runId }, privateBrowserDirectory: "/tmp/unused" },
     async options => { launched = true; return launchBrowser(options); })).rejects.toThrow();
     expect(launched).toBe(false);
+    await expect(inspectReadOnlyHandoff({ state: state(),
+      expected: { ...expected, employerHost: "boards.greenhouse.io" },
+      privateBrowserDirectory: "/tmp/unused" },
+    async options => { launched = true; return launchBrowser(options); }))
+      .rejects.toThrow("synthetic-only");
+    expect(launched).toBe(false);
+    await expect(inspectReadOnlyHandoff({ state: { ...state(), browserState: {
+      ...state().browserState, origins: [{ origin: "https://jobs.example.test",
+        localStorage: [{ name: "draft", value: "private" }] }],
+    } }, expected, privateBrowserDirectory: "/tmp/unused" },
+    async options => { launched = true; return launchBrowser(options); }))
+      .rejects.toThrow("script-dependent local storage");
+    expect(launched).toBe(false);
   });
 
-  it("stops review when the reopened page attempts a script POST", async () => {
+  it("does not execute page-script POST or same-host fetch GET", async () => {
     const root = await mkdtemp(join(tmpdir(), "openapply-handoff-write-"));
     let posted = 0;
     try {
-      await expect(inspectReadOnlyHandoff({ state: state(), expected,
+      const snapshot = await inspectReadOnlyHandoff({ state: state(), expected,
         privateBrowserDirectory: join(root, "browser") }, async options => {
         const runtime = await launchBrowser(options);
         await runtime.context.route("https://jobs.example.test/**", route => {
           if (route.request().method() === "POST") posted++;
           return route.fulfill({ contentType: "text/html", body: `<!doctype html><title>Exact job</title>
-            <h1>Exact job</h1><script>fetch('/write', { method: 'POST' }).catch(() => {})</script>` });
+            <h1>Exact job</h1><script>fetch('/write', { method: 'POST' }).catch(() => {});
+            fetch('/write-by-get').catch(() => {})</script>` });
         });
         return runtime;
-      })).rejects.toThrow("Handoff employer form changed");
+      });
+      expect(snapshot.url).toBe(formUrl);
       expect(posted).toBe(0);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it("does not treat a same-host script GET as a safe static resource", async () => {
+  it("does not run a same-host script GET", async () => {
     const root = await mkdtemp(join(tmpdir(), "openapply-handoff-get-"));
     let fetched = 0;
     try {
-      await expect(inspectReadOnlyHandoff({ state: state(), expected,
+      const snapshot = await inspectReadOnlyHandoff({ state: state(), expected,
         privateBrowserDirectory: join(root, "browser") }, async options => {
         const runtime = await launchBrowser(options);
         await runtime.context.route("https://jobs.example.test/**", route => {
@@ -106,17 +122,68 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")("read-only hosted hand
             <h1>Exact job</h1><script>fetch('/write-by-get').catch(() => {})</script>` });
         });
         return runtime;
-      })).rejects.toThrow("Handoff employer form changed");
+      });
+      expect(snapshot.url).toBe(formUrl);
       expect(fetched).toBe(0);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
+
+  it("blocks the WebRTC STUN UDP path that bypasses Playwright routes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-handoff-rtc-"));
+    const udp = createSocket("udp4");
+    await new Promise<void>(resolve => udp.bind(0, "127.0.0.1", resolve));
+    let packets = 0;
+    udp.on("message", () => { packets++; });
+    const port = (udp.address() as { port: number }).port;
+    const html = `<!doctype html><title>Exact job</title><h1>Exact job</h1>
+      <script>window.pc = new RTCPeerConnection({iceServers:[{urls:'stun:127.0.0.1:${port}'}]});
+      pc.createDataChannel('probe'); pc.createOffer().then(offer => pc.setLocalDescription(offer));</script>`;
+    try {
+      // Reproduce the bypass in a normal browser. No Playwright HTTP route sees
+      // the ICE/STUN UDP packet.
+      const baseline = await launchBrowser({ profileDirectory: join(root, "baseline"),
+        headless: true, serviceWorkers: "block" });
+      try {
+        await baseline.context.route("https://jobs.example.test/**", route =>
+          route.fulfill({ contentType: "text/html", body: html }));
+        const page = await baseline.context.newPage();
+        await page.goto(formUrl);
+        await expect.poll(() => packets, { timeout: 5_000 }).toBeGreaterThan(0);
+      } finally { await baseline.close(); }
+
+      packets = 0;
+      await expect(inspectReadOnlyHandoff({ state: state(), expected,
+        privateBrowserDirectory: join(root, "ignored-flag") }, async options => {
+        const runtime = await launchBrowser({ ...options, javaScriptEnabled: true });
+        await runtime.context.route("https://jobs.example.test/**", route =>
+          route.fulfill({ contentType: "text/html", body: html }));
+        return runtime;
+      })).rejects.toThrow("page JavaScript to be disabled");
+      expect(packets).toBe(0);
+
+      const snapshot = await inspectReadOnlyHandoff({ state: state(), expected,
+        privateBrowserDirectory: join(root, "guarded") }, async options => {
+        expect(options.javaScriptEnabled).toBe(false);
+        const runtime = await launchBrowser(options);
+        await runtime.context.route("https://jobs.example.test/**", route =>
+          route.fulfill({ contentType: "text/html", body: html }));
+        return runtime;
+      });
+      expect(snapshot.url).toBe(formUrl);
+      await new Promise(resolve => setTimeout(resolve, 500));
+      expect(packets).toBe(0);
+    } finally {
+      udp.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 15_000);
 
   it("rejects a profile that already contains another session", async () => {
     const root = await mkdtemp(join(tmpdir(), "openapply-handoff-dirty-"));
     const profileDirectory = join(root, "browser");
     try {
       const runtime = await launchBrowser({ profileDirectory, headless: true,
-        serviceWorkers: "block" });
+        serviceWorkers: "block", javaScriptEnabled: false });
       await runtime.context.addCookies([{ name: "other", value: "tenant",
         url: "https://jobs.example.test/", secure: true }]);
       await expect(inspectReadOnlyHandoff({ state: state(), expected,

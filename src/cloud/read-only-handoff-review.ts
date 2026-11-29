@@ -19,6 +19,13 @@ export interface ReadOnlyHandoffReviewInput {
  * authorizes a form action, or produces submission evidence. */
 export async function inspectReadOnlyHandoff(input: ReadOnlyHandoffReviewInput,
   launch: typeof launchBrowser = launchBrowser): Promise<BrowserSnapshot> {
+  // This fixture-only check cannot be promoted to a public employer site by
+  // passing a different URL. Playwright routes do not cover every browser
+  // transport; live review needs the task-bound no-public-route network gate
+  // and a reviewed outbound HTTPS read proxy.
+  if (!input.expected.employerHost.toLowerCase().endsWith(".test")) {
+    throw new Error("Read-only handoff is synthetic-only until network egress is enforced");
+  }
   if (!isAbsolute(input.privateBrowserDirectory)) {
     throw new Error("Read-only handoff requires a private absolute browser path");
   }
@@ -32,12 +39,26 @@ export async function inspectReadOnlyHandoff(input: ReadOnlyHandoffReviewInput,
   let state: HostedHandoffState;
   try { state = decodeHostedHandoff(encoded, input.expected, input.now); }
   finally { encoded.fill(0); }
+  if (state.browserState.origins.some(item =>
+    (item as { localStorage: unknown[] }).localStorage.length > 0)) {
+    throw new Error("Static handoff review cannot restore script-dependent local storage");
+  }
   const origin = `https://${input.expected.employerHost.toLowerCase()}`;
   const runtime = await launch({ profileDirectory: input.privateBrowserDirectory,
-    headless: true, serviceWorkers: "block" });
+    headless: true, serviceWorkers: "block", javaScriptEnabled: false });
   try {
     const context = runtime.context;
     assertServiceWorkersBlocked(context);
+    // Verify the actual context, not merely the requested launch option. A
+    // custom launcher that ignores javaScriptEnabled must fail before it sees
+    // an employer cookie or page. WebRTC ICE/STUN bypasses Playwright routes.
+    const probe = await context.newPage();
+    try {
+      await probe.setContent("<script>document.documentElement.dataset.openapplyJs='on'</script>");
+      if (await probe.locator("html").getAttribute("data-openapply-js") === "on") {
+        throw new Error("Read-only handoff requires page JavaScript to be disabled");
+      }
+    } finally { await probe.close(); }
     // A previous tenant's profile must never be reused, even if Chromium had
     // no page open when this task started.
     const existing = await context.storageState({ indexedDB: true });
@@ -71,15 +92,6 @@ export async function inspectReadOnlyHandoff(input: ReadOnlyHandoffReviewInput,
       await route.fallback();
     });
     await context.addCookies(state.browserState.cookies as Parameters<BrowserContext["addCookies"]>[0]);
-    const entries = (state.browserState.origins[0] as {
-      origin: string; localStorage: Array<{ name: string; value: string }>;
-    } | undefined)?.localStorage ?? [];
-    if (entries.length) {
-      await context.addInitScript(({ expectedOrigin, values }) => {
-        if (location.origin !== expectedOrigin) return;
-        for (const value of values) localStorage.setItem(value.name, value.value);
-      }, { expectedOrigin: origin, values: entries });
-    }
     const snapshot = await browser.navigate(state.formUrl);
     browser.assertReadOnlyManualReview();
     if (blockedActiveRequest || snapshot.url !== state.formUrl

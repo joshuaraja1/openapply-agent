@@ -34,16 +34,21 @@ handoff and end-to-end pause/resume test. A newly started task must re-open
 the exact job and re-read the form; it cannot restore unsent field values
 from cookies alone.
 
-`inspectReadOnlyHandoff` now performs that fresh re-open as a bounded
-prerequisite. It validates the candidate, run, exact job, host, and age of a
-lease-scoped handoff; requires a new empty browser profile; restores only
-same-host cookies and local storage; and arms network write and cross-host
-request fences before navigating. It returns a fresh snapshot and closes the
-browser. The caller must have loaded the encrypted handoff under the active
-run lease and keep the returned snapshot out of logs. This check does not
-restore unsent form values, expose an editing connection to the job seeker,
-approve answers, or permit a final click. It is not wired into the deployed
-preview task yet. Same-host static GETs for scripts, styles, fonts, and images
-are still permitted to render the form; the network fence cannot prove that
-an employer does not attach a side effect to those GETs. Script fetch/XHR and
-all writes stop the review.
+`inspectReadOnlyHandoff` is a **synthetic-only** fresh re-open check. It rejects
+public employer hosts, validates the job seeker, run, exact job, host, and age
+of a lease-scoped handoff, and requires a new empty browser profile. It
+restores same-host cookies but rejects checkpoints with local storage, because
+page JavaScript is disabled for this static inspection. The helper verifies
+that the actual Chromium context ignored page scripts before loading cookies,
+then arms write and cross-host request fences, takes a fresh snapshot, and
+closes the browser. A regression proves that ordinary Chromium can send a
+WebRTC STUN UDP packet outside Playwright routing while this static browser
+cannot. The caller must keep the snapshot out of logs.
+
+This does not reopen real Greenhouse forms, restore unsent form values, expose
+an editing connection, approve answers, or permit a final click. A live
+version needs a task-bound network boundary that denies UDP and all unapproved
+egress, plus a reviewed outbound HTTPS read path to the employer. Same-host
+static GETs are still permitted in the synthetic check; request routing alone
+cannot prove that an employer has no side effect attached to a GET. No
+deployed task calls this helper.
