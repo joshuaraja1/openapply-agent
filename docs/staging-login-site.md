@@ -71,6 +71,14 @@ deletion routes to their configured AWS origins. It also has three separate,
   It creates one new exact-job run from a durable `needs_human` handoff; it does
   not restore unsent employer form fields. The normal enqueue route still
   starts the new run after its own payment and consent checks.
+- `APPLICATION_HANDOFF_REVIEW_ENABLED=true` allows only authenticated
+  `GET /api/applications/handoffs` to the run-creator origin. The response
+  contains at most ten safe reason codes and exact official posting summaries;
+  browser checkpoints, cookies, and form answers remain private. Build the page
+  with `OPENAPPLY_STAGING_HANDOFF_REVIEW_ENABLED=true` only when onboarding and
+  the reviewed-retry route are also enabled. The page requires a complete newly
+  reviewed profile and explicit action before creating a new run. Creating a
+  run does not queue it or restore unsent employer form edits.
 
 Keep the Worker switches unset until an official-source lead writer has
 created a current `LEAD#<id>/VERIFIED` row, onboarding has written a reviewed

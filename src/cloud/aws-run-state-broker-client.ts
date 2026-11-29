@@ -35,7 +35,8 @@ export function createBrokeredRunState(lambda: Pick<LambdaClient, "send">, funct
     dispatch: { read(): Promise<z.infer<typeof dispatch>>; markCompleted(): Promise<void>;
       readStatus(): Promise<"pending_queue" | "queued" | "launched" | "preview_complete"
         | "needs_human" | "completed" | "blocked" | "needs_reconciliation">;
-      markNeedsHuman(leaseToken: string, target: z.infer<typeof job>): Promise<void> };
+      markNeedsHuman(leaseToken: string, target: z.infer<typeof job>,
+        blockerCodes: readonly string[]): Promise<void> };
     preview: { loadBinding(leaseToken: string): Promise<z.infer<typeof previewBinding>>;
       recordOutcome(leaseToken: string, target: z.infer<typeof job>, outcome: {
         status: "ready-for-review" | "needs-human"; blockerCount: number;
@@ -107,9 +108,9 @@ export function createBrokeredRunState(lambda: Pick<LambdaClient, "send">, funct
         "preview_complete", "needs_human", "completed", "blocked", "needs_reconciliation"])
         .parse(await call({ operation: "readDispatchStatus" })); },
       async markCompleted() { await call({ operation: "markDispatchCompleted" }); },
-      async markNeedsHuman(leaseToken, target) {
+      async markNeedsHuman(leaseToken, target, blockerCodes) {
         await call({ operation: "markDispatchNeedsHuman", leaseToken: uuid.parse(leaseToken),
-          job: job.parse(target) });
+          job: job.parse(target), blockerCodes: [...blockerCodes] });
       },
     },
     preview: { async loadBinding(leaseToken) {
