@@ -237,6 +237,19 @@ describe("cloud candidate vault", () => {
     await vault.deleteCandidate(alice);
     expect([...objects.versions.keys()]).toEqual([artifactObjectKey(bob, resume)]);
   });
+
+  it("purges every orphan receipt version after a delayed trusted write", async () => {
+    const objects = new FakeObjects();
+    const vault = new CandidateVault(new FakeKeys(), objects);
+    const lateReceipt = receiptObjectKey(alice, bob, profile);
+    const otherReceipt = receiptObjectKey(bob, alice, profile);
+    await vault.putReceipt(alice, bob, profile, Buffer.from("late confirmation"));
+    objects.injectVersion(lateReceipt, await objects.get(lateReceipt));
+    await vault.putReceipt(bob, alice, profile, Buffer.from("other tenant"));
+    await vault.deleteCandidate(alice);
+    expect(objects.versions.has(lateReceipt)).toBe(false);
+    expect(objects.versions.has(otherReceipt)).toBe(true);
+  });
 });
 
 describe("S3 version purge", () => {
