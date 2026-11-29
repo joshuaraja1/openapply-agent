@@ -43,12 +43,15 @@ function fixture() {
   const grantFence = { reserve: vi.fn(async () => {}) };
   const handoffs = { readReviewedRetryPointer: vi.fn(async () => ({
     artifactId: receiptId, sha256: digest })) };
+  const reviewedTask = { loadPointer: vi.fn(async () => ({
+    sourceRunId, artifactId: receiptId, sha256: digest })) };
   const send = vi.fn(async (command: AssumeRoleCommand) => {
     expect(command).toBeInstanceOf(AssumeRoleCommand);
     return { Credentials: { AccessKeyId: "ASIATEST", SecretAccessKey: "secret",
       SessionToken: "session", Expiration: new Date((nowEpoch + 900) * 1000) } };
   });
-  return { admission, billing, grantFence, handoffs, clock: vi.fn(() => nowEpoch),
+  return { admission, billing, grantFence, handoffs, reviewedTask,
+    clock: vi.fn(() => nowEpoch),
     sts: { send } as unknown as Pick<STSClient, "send">, send };
 }
 
@@ -160,7 +163,7 @@ describe("candidate-scoped artifact credentials", () => {
     const wrong = fixture();
     await expect(issueCandidateArtifactCredentials(token, leaseToken, secret,
       nowEpoch, config, wrong, { sourceRunId, artifactId: profileArtifactId, sha256: digest }))
-      .rejects.toThrow("Handoff pointer unavailable");
+      .rejects.toThrow("Reviewed retry task unavailable");
     expect(wrong.send).not.toHaveBeenCalled();
     const unlinked = fixture();
     unlinked.admission.loadReviewedHandoffSource.mockResolvedValueOnce(undefined as never);
@@ -168,6 +171,12 @@ describe("candidate-scoped artifact credentials", () => {
       nowEpoch, config, unlinked, { sourceRunId, artifactId: receiptId, sha256: digest }))
       .rejects.toThrow("Handoff run binding unavailable");
     expect(unlinked.send).not.toHaveBeenCalled();
+    const previewTask = fixture();
+    previewTask.reviewedTask.loadPointer.mockResolvedValueOnce(null as never);
+    await expect(issueCandidateArtifactCredentials(token, leaseToken, secret,
+      nowEpoch, config, previewTask, { sourceRunId, artifactId: receiptId, sha256: digest }))
+      .rejects.toThrow("Reviewed retry task unavailable");
+    expect(previewTask.send).not.toHaveBeenCalled();
     const changed = fixture();
     changed.handoffs.readReviewedRetryPointer.mockResolvedValueOnce({ artifactId: receiptId,
       sha256: digest }).mockResolvedValueOnce(undefined as never);

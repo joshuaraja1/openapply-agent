@@ -45,14 +45,15 @@ export async function handler(event: unknown) {
     const admission = new DynamoHostedRunAdmission(dynamo, env.RUN_LEDGER_TABLE_NAME!);
     const grantFence = new DynamoArtifactGrantFence(dynamo, env.RUN_LEDGER_TABLE_NAME!);
     const billing = new DynamoCandidatePlanStatus(dynamo, env.ENTITLEMENT_TABLE_NAME!);
+    const runStateConfig = { ledgerTable: env.RUN_LEDGER_TABLE_NAME!,
+      entitlementTable: env.ENTITLEMENT_TABLE_NAME!,
+      ...(env.ECS_REVIEWED_GREENHOUSE_TASK_DEFINITION_ARN
+        ? { reviewedGreenhouseTaskArn: env.ECS_REVIEWED_GREENHOUSE_TASK_DEFINITION_ARN } : {}),
+      ...(env.FARGATE_REVIEWED_OPERATOR_IDS
+        ? { reviewedOperatorIds: env.FARGATE_REVIEWED_OPERATOR_IDS.split(",") } : {}) };
     if (kind === "run-state") {
       return await executeRunStateRequest((event as { request?: unknown }).request,
-        token, secret, nowEpoch, dynamo, { ledgerTable: env.RUN_LEDGER_TABLE_NAME!,
-          entitlementTable: env.ENTITLEMENT_TABLE_NAME!,
-          ...(env.ECS_REVIEWED_GREENHOUSE_TASK_DEFINITION_ARN
-            ? { reviewedGreenhouseTaskArn: env.ECS_REVIEWED_GREENHOUSE_TASK_DEFINITION_ARN } : {}),
-          ...(env.FARGATE_REVIEWED_OPERATOR_IDS
-            ? { reviewedOperatorIds: env.FARGATE_REVIEWED_OPERATOR_IDS.split(",") } : {}) });
+        token, secret, nowEpoch, dynamo, runStateConfig);
     }
     if (kind === "receipt-upload") {
       const artifactId = (event as { artifactId?: unknown }).artifactId;
@@ -100,7 +101,13 @@ export async function handler(event: unknown) {
     return await issueCandidateArtifactCredentials(token, leaseToken as string, secret,
       nowEpoch, config, { admission, grantFence, billing,
         clock: () => Math.floor(Date.now() / 1000), sts: new STSClient({}),
-        handoffs: new DynamoApplicationDispatchStore(dynamo, env.RUN_LEDGER_TABLE_NAME!) },
+        handoffs: new DynamoApplicationDispatchStore(dynamo, env.RUN_LEDGER_TABLE_NAME!),
+        reviewedTask: { async loadPointer(activeLease, checkedEpoch) {
+          return await executeRunStateRequest({ operation: "loadReviewedRetryPointer",
+            leaseToken: activeLease }, token, secret, checkedEpoch, dynamo,
+            runStateConfig) as { sourceRunId: string; artifactId: string;
+              sha256: string } | null;
+        } } },
       handoffPointer as { sourceRunId: string; artifactId: string; sha256: string } | undefined);
   } finally { secret.fill(0); }
 }

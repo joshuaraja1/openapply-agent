@@ -256,6 +256,8 @@ export async function issueCandidateArtifactCredentials(token: string, leaseToke
     sts: Pick<STSClient, "send">;
     handoffs?: { readReviewedRetryPointer(candidateId: string, sourceRunId: string,
       retryRunId: string): Promise<{ artifactId: string; sha256: string } | undefined> };
+    reviewedTask?: { loadPointer(leaseToken: string, nowEpoch: number): Promise<{
+      sourceRunId: string; artifactId: string; sha256: string } | null> };
   }, handoffPointer?: { sourceRunId: string; artifactId: string;
     sha256: string }): Promise<ScopedArtifactCredentials> {
   const claims = verifyArtifactRunCapability(token, secret, nowEpoch);
@@ -280,6 +282,12 @@ export async function issueCandidateArtifactCredentials(token: string, leaseToke
     }
     if (!/^[a-f0-9]{64}$/.test(handoffPointer.sha256)) {
       throw new Error("Handoff pointer unavailable");
+    }
+    const permitted = await ports.reviewedTask?.loadPointer(leaseToken,
+      freshEpoch(ports.clock));
+    if (permitted?.sourceRunId !== sourceRunId || permitted.artifactId !== artifactId
+      || permitted.sha256 !== handoffPointer.sha256) {
+      throw new Error("Reviewed retry task unavailable");
     }
     const stored = await ports.handoffs?.readReviewedRetryPointer(claims.candidateId,
       sourceRunId, claims.runId);
