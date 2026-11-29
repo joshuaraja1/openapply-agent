@@ -6,10 +6,19 @@ import { captureTrustedGreenhousePost, type TrustedEmployerPostPorts }
 const candidateId = "00000000-0000-4000-8000-000000000001";
 const runId = "00000000-0000-4000-8000-000000000002";
 const artifactId = "00000000-0000-4000-8000-000000000003";
+const leaseToken = "00000000-0000-4000-8000-000000000004";
+const leadId = "00000000-0000-4000-8000-000000000005";
 const job = { provider: "greenhouse", employerId: "acme", requisitionId: "123456" };
 const url = "https://boards.greenhouse.io/acme/jobs/123456/apply";
-const binding = { candidateId, runId, job, postUrl: url, receiptArtifactId: artifactId };
-const request = () => ({ candidateId, runId, url, contentType: "application/x-www-form-urlencoded",
+const binding = { candidateId, runId, leaseToken, job, leadId,
+  leadVerifiedAtEpoch: 1_800_000_000,
+  reviewedLeadFingerprint: "a".repeat(64), consentVersion: 1,
+  taskDefinitionArn: "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-staging-greenhouse:7",
+  permitApprovedBy: "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh",
+  formActionApprovedBy: "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh",
+  formActionReviewedAtEpoch: 1_800_000_000,
+  postUrl: url, receiptArtifactId: artifactId };
+const request = () => ({ candidateId, runId, leaseToken, url, contentType: "application/x-www-form-urlencoded",
   body: new TextEncoder().encode("first_name=Taylor") });
 
 function fixture() {
@@ -54,6 +63,14 @@ describe("trusted employer POST capture contract", () => {
     await expect(captureTrustedGreenhousePost({ ...request(), ...patch }, f.ports)).rejects.toThrow();
     expect(f.ports.claimOneSend).not.toHaveBeenCalled();
     expect(f.ports.sendOnce).not.toHaveBeenCalled();
+  });
+
+  it("rejects a request whose lease differs from the trusted run binding", async () => {
+    const f = fixture();
+    await expect(captureTrustedGreenhousePost({ ...request(),
+      leaseToken: "00000000-0000-4000-8000-000000000099" }, f.ports))
+      .rejects.toThrow("not bound");
+    expect(f.ports.claimOneSend).not.toHaveBeenCalled();
   });
 
   it("rejects oversized form bytes and header injection before loading a run", async () => {
