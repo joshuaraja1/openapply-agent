@@ -48,7 +48,7 @@ On 2026-11-29 the following ran in the isolated integration worktree:
 | `npx vitest run test/local-demo-workflow.test.ts test/local-demo-email.e2e.test.ts` | 10 passed, one browser-gated email test skipped. Includes durable pause before Submit, revocation before the final browser click, in-flight outcome preservation, and per-user requisition deduplication. |
 | `OPENAPPLY_BROWSER_E2E=1 npx vitest run test/demo-browser-owner-rpc.e2e.test.ts` | Passed on the browser-owner branch. A's Chromium session survived worker exits while B completed; stale worker/human tokens were rejected. The combined branch is tested separately below. |
 | `npx vitest run test/gmail-watch.test.ts` | Passed on the Gmail branch with deterministic fake transport and OIDC verifier; live Gmail and Pub/Sub were not contacted. |
-| `npm run check` | Passed on the email plus revocation branch: typecheck, 1,459 standard tests, 36 Node preflight/sandbox tests, and build. The standard suite skipped 350 tests; browser-gated tests above were enabled separately. |
+| `npm run check` | Passed on the email plus revocation branch: typecheck, 1,460 standard tests, 36 Node preflight/sandbox tests, and build. The standard suite skipped 350 tests; browser-gated tests above were enabled separately. |
 | `docker compose -f compose.demo.yaml config` | Passed syntax/configuration validation. |
 | `docker compose -f compose.demo.yaml build` and `docker compose -f compose.demo.yaml run --rm fictional-demo` | Passed after starting Docker Desktop. The network-isolated container produced two exact-job fixture receipts and one Submit request per application; output was saved under ignored `demo-output/`. |
 
