@@ -1,0 +1,134 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disabled independent ECS StopTask sweeper for synthetic owner tasks only.
+
+Parameters:
+  EnableSyntheticOwnerStopWatchdog:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  EnableSchedule:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  OwnerTaskDefinitionArn:
+    Type: String
+    Default: ''
+  CodeBucket:
+    Type: String
+    Default: ''
+  CodeKey:
+    Type: String
+    Default: ''
+  CodeObjectVersion:
+    Type: String
+    Default: ''
+
+Conditions:
+  Enabled: !Equals [!Ref EnableSyntheticOwnerStopWatchdog, 'true']
+  ScheduleEnabled: !Equals [!Ref EnableSchedule, 'true']
+
+Rules:
+  EnabledConfiguration:
+    RuleCondition: !Equals [!Ref EnableSyntheticOwnerStopWatchdog, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref OwnerTaskDefinitionArn, '']]
+        AssertDescription: Exact synthetic owner task definition revision is required.
+      - Assert: !Not [!Equals [!Ref CodeBucket, '']]
+        AssertDescription: Versioned reviewed code bucket is required.
+      - Assert: !Not [!Equals [!Ref CodeKey, '']]
+        AssertDescription: Reviewed code key is required.
+      - Assert: !Not [!Equals [!Ref CodeObjectVersion, '']]
+        AssertDescription: Immutable reviewed code object version is required.
+
+Resources:
+  OwnerCluster:
+    Type: AWS::ECS::Cluster
+    Condition: Enabled
+    Properties:
+      ClusterName: openapply-staging-synthetic-owner
+
+  OwnerStopRole:
+    Type: AWS::IAM::Role
+    Condition: Enabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ListOnlyOwnerCluster
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecs:ListTasks
+                Resource: '*'
+                Condition:
+                  ArnEquals:
+                    ecs:cluster: !GetAtt OwnerCluster.Arn
+        - PolicyName: DescribeAndStopOnlyOwnerClusterTasks
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [ecs:DescribeTasks, ecs:StopTask]
+                Resource: !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/openapply-staging-synthetic-owner/*'
+                Condition:
+                  ArnEquals:
+                    ecs:cluster: !GetAtt OwnerCluster.Arn
+
+  OwnerStopFunction:
+    Type: AWS::Lambda::Function
+    Condition: Enabled
+    Properties:
+      FunctionName: openapply-staging-synthetic-owner-stop
+      Runtime: nodejs22.x
+      Handler: aws-owner-stop-watchdog-lambda.handler
+      Role: !GetAtt OwnerStopRole.Arn
+      Timeout: 45
+      MemorySize: 256
+      ReservedConcurrentExecutions: 1
+      Code:
+        S3Bucket: !Ref CodeBucket
+        S3Key: !Ref CodeKey
+        S3ObjectVersion: !Ref CodeObjectVersion
+      Environment:
+        Variables:
+          ENABLE_SYNTHETIC_OWNER_WATCHDOG: 'true'
+          OWNER_CLUSTER_ARN: !GetAtt OwnerCluster.Arn
+          OWNER_TASK_DEFINITION_ARN: !Ref OwnerTaskDefinitionArn
+
+  OwnerStopRule:
+    Type: AWS::Events::Rule
+    Condition: Enabled
+    Properties:
+      Description: Synthetic-only owner task age sweep; disabled until live drill is reviewed.
+      ScheduleExpression: rate(1 minute)
+      State: !If [ScheduleEnabled, ENABLED, DISABLED]
+      Targets:
+        - Arn: !GetAtt OwnerStopFunction.Arn
+          Id: SyntheticOwnerStop
+
+  OwnerStopPermission:
+    Type: AWS::Lambda::Permission
+    Condition: Enabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref OwnerStopFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt OwnerStopRule.Arn
+
+Outputs:
+  OwnerClusterArn:
+    Condition: Enabled
+    Value: !GetAtt OwnerCluster.Arn
+  WatchdogArn:
+    Condition: Enabled
+    Value: !GetAtt OwnerStopFunction.Arn
+  ScheduleState:
+    Condition: Enabled
+    Value: !If [ScheduleEnabled, ENABLED, DISABLED]

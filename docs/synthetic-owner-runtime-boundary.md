@@ -13,10 +13,18 @@ The watchdog kills the synthetic child process group after 880 seconds and
 gives five seconds to reap it. The receipt deletion hold is 960 seconds, so the
 process deadline leaves a margin. This is a **process limit**, not a proven
 independent task lifetime limit. Before any real capture owner is activated,
-an independent controller must schedule and verify `ecs:StopTask` no later
-than 900 seconds from `RunTask`, even if the process or host hangs. A missing
-or failed stop schedule must prevent launch. Prove an actual 960-second late
-write and deletion race rather than advancing timestamps in a fixture.
+the separate `synthetic-owner-stop-watchdog-staging.yaml` stack can create a
+dedicated owner ECS cluster and a once-per-minute Lambda sweep, both disabled
+by default. The sweeper scans only the synthetic owner task family in that
+dedicated cluster and immediately stops a non-current revision. It stops the
+current revision at 780 seconds from ECS `createdAt`,
+or immediately if its synthetic mode or UUID lease tag is absent or differs
+from ECS `startedBy`. This is an
+independent controller, but a scheduled sweep is not a hard delivery guarantee:
+its activation requires measured schedule latency and an alert for missed
+invocations. A missing or failed stop controller must prevent launch. Prove
+an actual 960-second late-write and deletion race rather than advancing
+timestamps in a fixture.
 
 The owner task security group has only TCP edges to private AWS endpoints,
 the S3 gateway endpoint prefix list, and the private synthetic gateway
@@ -32,3 +40,12 @@ The next integration must provide a separate owner signing role and current-run
 read only after a private control-plane interface, key rotation, exact-job
 binding, deletion coordination, and independent egress/runtime proofs are in
 place. Do not pass an owner signing secret or role to the browser worker.
+
+The synthetic owner task can be launched only into the watchdog stack's
+dedicated cluster, with `openapply:owner-runtime=synthetic` and a fresh
+`openapply:owner-lease` UUID tag matching ECS `startedBy`, while the schedule
+is confirmed `ENABLED`.
+The watchdog Lambda ignores its event payload and binds to stack-owned cluster
+and task-definition ARNs. A future launch API must fail closed if these
+preconditions cannot be read back and must never launch into the shared
+preview cluster.
