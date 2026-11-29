@@ -1,0 +1,151 @@
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import { describe, expect, it, vi } from "vitest";
+import { officialJobKey } from "../src/cloud/durable-journal.js";
+import { DynamoQuestionPromptStore } from "../src/hosted/aws-question-prompt-store.js";
+
+const candidateId = "00000000-0000-4000-8000-000000000001";
+const runId = "00000000-0000-4000-8000-000000000002";
+const promptId = "00000000-0000-4000-8000-000000000003";
+const leaseToken = "00000000-0000-4000-8000-000000000004";
+const reviewer = "arn:aws:iam::123456789012:user/prompt-reviewer";
+const job = { provider: "greenhouse" as const, employerId: "example",
+  requisitionId: "12345" };
+const jobKey = officialJobKey(job);
+const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+const question = { name: "question_1", id: "question_1", kind: "text",
+  inputType: "text", multiple: false, accept: null, group: null,
+  label: "Work authorization", question: "Are you authorized to work?",
+  required: true, choices: [] };
+const digest = (value: unknown) => createHash("sha256")
+  .update(JSON.stringify(value)).digest("hex");
+const formFingerprint = "a".repeat(64);
+const questionFingerprint = digest({ version: 1, formFingerprint, question });
+const snapshot = { jobKey,
+  embedUrl: "https://job-boards.greenhouse.io/embed/job_app?for=example&token=12345",
+  postUrl: "https://boards.greenhouse.io/example/jobs/12345/apply",
+  formFingerprint, questions: [{ ...question, fingerprint: questionFingerprint }] };
+const base = {
+  candidateId, runId, subjectId: "user-1", promptId, leaseToken,
+  consentVersion: 1, jobKey,
+  embedUrl: "https://job-boards.greenhouse.io/embed/job_app?for=example&token=12345",
+  postUrl: "https://boards.greenhouse.io/example/jobs/12345/apply",
+  formFingerprint, snapshotSha256: digest(snapshot), snapshot,
+  question, questionFingerprint,
+  capturedAtEpoch: 1_800_000_000, expiresAtEpoch: 1_800_000_900,
+  attestedBy: reviewer,
+};
+function signed(payload: typeof base = base) {
+  return { payload, signatureBase64: sign(null, Buffer.from(JSON.stringify(payload)),
+    privateKey).toString("base64") };
+}
+function fixture(overrides: { deleted?: boolean; action?: Record<string, unknown>;
+  consent?: Record<string, unknown>; prompt?: Record<string, unknown>; now?: number } = {}) {
+  const run = { candidateId, runId, subjectId: base.subjectId, jobKey,
+    consentVersion: 1, job };
+  const action = overrides.action ?? { state: "reviewed", candidateId, runId,
+    jobKey, ownerToken: leaseToken, postUrl: base.postUrl, consentVersion: 1,
+    reviewedAtEpoch: 1_800_000_000, expiresAtEpoch: 1_800_000_900 };
+  const send = vi.fn(async (command: GetCommand | TransactWriteCommand): Promise<unknown> => {
+    if (command instanceof GetCommand) {
+      const sk = command.input.Key?.sk;
+      if (sk === "DELETED") return { Item: overrides.deleted ? { pk: "deleted" } : undefined };
+      if (sk === `RUN#${runId}`) return { Item: run };
+      if (sk === `CONSENT#${runId}`) return { Item: overrides.consent ?? {
+        runId, version: 1, state: "granted", scope: "apply-one-job" } };
+      if (sk === `QUESTION_PROMPT#${runId}#${promptId}`) return { Item: overrides.prompt };
+      if (sk === `REVIEWED_FORM_ACTION#${runId}`) return { Item: action };
+      return { Item: undefined };
+    }
+    return {};
+  });
+  const store = new DynamoQuestionPromptStore({ send } as unknown as
+    Pick<DynamoDBDocumentClient, "send">, "ledger", new Map([
+      [reviewer, publicKey.export({ type: "spki", format: "pem" }).toString()],
+    ]), () => overrides.now ?? 1_800_000_100);
+  return { store, send };
+}
+
+describe("trusted question prompt ledger", () => {
+  it("requires an independent signature and create-only transaction with all run fences", async () => {
+    const { store, send } = fixture();
+    await store.createSignedPrompt(signed());
+    const tx = send.mock.calls.find(([command]) => command instanceof TransactWriteCommand)?.[0] as TransactWriteCommand;
+    expect(tx.input.TransactItems?.map(part => part.ConditionCheck?.Key?.sk
+      ?? part.Put?.Item?.sk)).toEqual(["DELETED", `RUN#${runId}`,
+      `CONSENT#${runId}`, "LEASE", `REVIEWED_FORM_ACTION#${runId}`,
+      `QUESTION_PROMPT#${runId}#${promptId}`]);
+    expect(tx.input.TransactItems?.[5]?.Put?.ConditionExpression)
+      .toBe("attribute_not_exists(pk)");
+    expect(tx.input.TransactItems?.[5]?.Put?.Item).toMatchObject({
+      candidateId, runId, subjectId: base.subjectId, promptId, jobKey,
+      questionText: question.question, attestedBy: reviewer,
+      state: "needs_human" });
+  });
+
+  it("rejects unsigned, modified, expired, and mismatched captures before writing", async () => {
+    const altered = structuredClone(signed());
+    altered.payload.question.question = "Changed question";
+    const cases: unknown[] = [base, altered, signed({ ...base,
+      questionFingerprint: "c".repeat(64) }), signed({ ...base,
+      snapshotSha256: "d".repeat(64) }), signed({ ...base,
+      expiresAtEpoch: base.capturedAtEpoch + 3601 })];
+    for (const item of cases) {
+      const { store, send } = fixture();
+      await expect(store.createSignedPrompt(item)).rejects.toThrow();
+      expect(send.mock.calls.some(([command]) => command instanceof TransactWriteCommand)).toBe(false);
+    }
+  });
+
+  it("rejects deletion and changed reviewed form action", async () => {
+    for (const options of [{ deleted: true }, { action: { state: "revoked" } }]) {
+      const { store, send } = fixture(options);
+      await expect(store.createSignedPrompt(signed())).rejects.toThrow();
+      expect(send.mock.calls.some(([command]) => command instanceof TransactWriteCommand)).toBe(false);
+    }
+  });
+
+
+  it("reads only a matching current prompt and suppresses stale or deleted rows", async () => {
+    const prompt = { pk: `CANDIDATE#${candidateId}`,
+      sk: `QUESTION_PROMPT#${runId}#${promptId}`,
+      candidateId, runId, subjectId: base.subjectId, promptId, job, jobKey,
+      formFingerprint: base.formFingerprint,
+      questionFingerprint: base.questionFingerprint, questionText: question.question,
+      capturedAtEpoch: base.capturedAtEpoch, expiresAtEpoch: base.expiresAtEpoch,
+      consentVersion: 1, state: "needs_human", attestedBy: reviewer,
+      snapshotSha256: base.snapshotSha256, leaseToken,
+      reviewedFormActionEpoch: base.capturedAtEpoch };
+    const active = fixture({ prompt });
+    expect(await active.store.loadTrustedPrompt(candidateId, runId, promptId))
+      .toMatchObject({ candidateId, runId, promptId, questionText: question.question });
+    for (const options of [
+      { prompt, deleted: true },
+      { prompt, consent: { runId, version: 1, state: "revoked", scope: "apply-one-job" } },
+      { prompt: { ...prompt, questionText: "" } },
+      { prompt, now: base.expiresAtEpoch },
+    ]) {
+      const { store } = fixture(options);
+      expect(await store.loadTrustedPrompt(candidateId, runId, promptId)).toBeUndefined();
+    }
+  });
+
+  it("does not retry a changed or duplicate prompt after a conditional collision", async () => {
+    const { store, send } = fixture();
+    send.mockImplementation(async command => {
+      if (command instanceof TransactWriteCommand) throw Object.assign(new Error("collision"),
+        { name: "TransactionCanceledException" });
+      const sk = (command as GetCommand).input.Key?.sk;
+      if (sk === `RUN#${runId}`) return { Item: { candidateId, runId,
+        subjectId: base.subjectId, jobKey, consentVersion: 1, job } };
+      if (sk === `REVIEWED_FORM_ACTION#${runId}`) return { Item: {
+        state: "reviewed", candidateId, runId, jobKey, ownerToken: leaseToken,
+        postUrl: base.postUrl, consentVersion: 1, reviewedAtEpoch: base.capturedAtEpoch,
+        expiresAtEpoch: base.expiresAtEpoch } };
+      return { Item: undefined };
+    });
+    await expect(store.createSignedPrompt(signed())).rejects.toThrow("collision");
+    expect(send.mock.calls.filter(([command]) => command instanceof TransactWriteCommand))
+      .toHaveLength(1);
+  });
+});
