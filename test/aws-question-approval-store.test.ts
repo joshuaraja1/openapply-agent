@@ -102,6 +102,27 @@ describe("Dynamo question approval store", () => {
     expect(deleteArtifact).toHaveBeenCalledTimes(2);
   });
 
+  it("recovers when encrypted storage reports an ambiguous failure", async () => {
+    let now = record.createdAtEpoch + 1;
+    let pending: Record<string, unknown> | undefined;
+    const { store, put, deleteArtifact } = fixture(async command => {
+      if (command instanceof PutCommand) { pending = command.input.Item as Record<string, unknown>; }
+      if (command instanceof GetCommand) {
+        return command.input.Key?.sk?.toString().startsWith("QUESTION_APPROVAL_ATTEMPT#")
+          ? { Item: pending } : {};
+      }
+      if (command instanceof UpdateCommand) pending = { ...pending, state: "reconciling" };
+      return {};
+    }, () => now);
+    put.mockRejectedValueOnce(new Error("S3 response lost"));
+    await expect(store.createApproval(record, answer)).rejects.toThrow("S3 response lost");
+    expect(deleteArtifact).not.toHaveBeenCalled();
+    expect(pending?.artifactId).toMatch(/^[0-9a-f-]{36}$/);
+    now += 1000;
+    expect(await store.reconcileApprovalArtifact(candidateId, runId, promptId)).toBe("purged");
+    expect(deleteArtifact).toHaveBeenCalledWith(candidateId, pending?.artifactId);
+  });
+
   it("preserves an object still referenced by a committed exact approval", async () => {
     const artifactId = "00000000-0000-4000-8000-000000000010";
     const pending = { pk, sk: `QUESTION_APPROVAL_ATTEMPT#${runId}#${promptId}`,
