@@ -6,7 +6,8 @@ import { DynamoTrustedApprovedFormReader }
   from "../src/cloud/trusted-approved-form-reader.js";
 import { captureTrustedGreenhousePost, type TrustedEmployerPostPorts,
   type TrustedPostBinding } from "../src/cloud/trusted-employer-post.js";
-import { sendGreenhousePostOnce } from "../src/cloud/trusted-greenhouse-transport.js";
+import { composeTrustedGreenhousePostPorts }
+  from "../src/cloud/aws-trusted-greenhouse-post-lambda.js";
 
 const candidateId = "00000000-0000-4000-8000-000000000001";
 const runId = "00000000-0000-4000-8000-000000000002";
@@ -55,11 +56,11 @@ function fixture() {
   const postPinned = vi.fn(async (destination: URL, address: string) => {
     expect(destination.href).toBe(postUrl);
     expect(address).toBe("8.8.8.8");
-    return { status: 200, url: postUrl,
-      body: Buffer.from("Application received for requisition 123456") };
+    return { status: 200, url: postUrl, contentType: "text/html; charset=utf-8",
+      body: Buffer.from("<!doctype html><html><body><main><h1>Application received for requisition 123456</h1></main></body></html>") };
   });
   const transport = { resolve4: vi.fn(async () => ["8.8.8.8"]), postPinned };
-  const ports: TrustedEmployerPostPorts = {
+  const ports: TrustedEmployerPostPorts = composeTrustedGreenhousePostPorts({
     loadAuthorizedBinding: vi.fn(async () => binding),
     loadApprovedFormManifest: value => reader.loadApprovedFormManifest(value),
     claimOneSend: vi.fn(async () => {
@@ -67,18 +68,12 @@ function fixture() {
       claimed = true;
       return true;
     }),
-    sendOnce: (url, body, contentType, cookie) => sendGreenhousePostOnce(
-      url, body, contentType, cookie, transport),
-    // Synthetic response only. A real parser requires a consented exact-job fixture.
-    parseExactConfirmation: vi.fn(async response =>
-      new TextDecoder().decode(response.body).includes("requisition 123456")
-        ? { job, confirmation: "Application received for requisition 123456" } : null),
     writeReceiptCreateOnly: vi.fn(async (_binding, plaintext) => {
       receipt = Buffer.from(plaintext);
     }),
     attestCreateOnly: vi.fn(async (_binding, digest) => { attested = digest; }),
     triggerVerifier: vi.fn(async () => {}),
-  };
+  }, transport);
   return { ports, postPinned, source, row, vault, receipt: () => receipt,
     attested: () => attested, hideManifest: () => { available = false; } };
 }

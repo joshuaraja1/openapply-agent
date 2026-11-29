@@ -1,0 +1,261 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disabled private IAM-authenticated Greenhouse sender. Employer POST remains hard-disabled in this template.
+
+Parameters:
+  EnableTrustedPostRoute:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  VpcId: { Type: String, Default: '' }
+  GatewayNatSubnetId: { Type: String, Default: '' }
+  PrivateApiEndpointId: { Type: String, Default: '' }
+  ReviewedTaskRoleArn: { Type: String, Default: '' }
+  ReviewedTaskDefinitionArn: { Type: String, Default: '' }
+  ReviewedClusterArn: { Type: String, Default: '' }
+  ReviewedOperatorIds: { Type: String, Default: '' }
+  RunLedgerTableName:
+    Type: String
+    Default: openapply-staging-run-ledger
+    AllowedValues: [openapply-staging-run-ledger]
+  EntitlementTableName: { Type: String, Default: '' }
+  EmployerAttestationTableName: { Type: String, Default: '' }
+  PrivateArtifactBucketName: { Type: String, Default: '' }
+  ArtifactKmsKeyArn: { Type: String, Default: '' }
+  TrustedVerifierFunctionArn: { Type: String, Default: '' }
+  LambdaCodeBucket: { Type: String, Default: '' }
+  LambdaCodeKey: { Type: String, Default: '' }
+
+Conditions:
+  RouteEnabled: !Equals [!Ref EnableTrustedPostRoute, 'true']
+
+Rules:
+  EnabledConfiguration:
+    RuleCondition: !Equals [!Ref EnableTrustedPostRoute, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref VpcId, '']]
+        AssertDescription: Dedicated VPC is required.
+      - Assert: !Not [!Equals [!Ref GatewayNatSubnetId, '']]
+        AssertDescription: Separate sender NAT subnet is required.
+      - Assert: !Not [!Equals [!Ref PrivateApiEndpointId, '']]
+        AssertDescription: Reviewed execute-api VPC endpoint is required.
+      - Assert: !Not [!Equals [!Ref ReviewedTaskRoleArn, '']]
+        AssertDescription: Exact reviewed task role ARN is required.
+      - Assert: !Not [!Equals [!Ref ReviewedTaskDefinitionArn, '']]
+        AssertDescription: Exact reviewed task definition is required.
+      - Assert: !Not [!Equals [!Ref ReviewedClusterArn, '']]
+        AssertDescription: Exact reviewed cluster is required.
+      - Assert: !Not [!Equals [!Ref ReviewedOperatorIds, '']]
+        AssertDescription: Reviewed permit issuers are required.
+      - Assert: !Not [!Equals [!Ref EntitlementTableName, '']]
+        AssertDescription: Entitlement table is required.
+      - Assert: !Not [!Equals [!Ref EmployerAttestationTableName, '']]
+        AssertDescription: Employer attestation table is required.
+      - Assert: !Not [!Equals [!Ref PrivateArtifactBucketName, '']]
+        AssertDescription: Private artifact bucket is required.
+      - Assert: !Not [!Equals [!Ref ArtifactKmsKeyArn, '']]
+        AssertDescription: Artifact KMS key is required.
+      - Assert: !Not [!Equals [!Ref TrustedVerifierFunctionArn, '']]
+        AssertDescription: Exact trusted verifier is required.
+      - Assert: !Not [!Equals [!Ref LambdaCodeBucket, '']]
+        AssertDescription: Reviewed Lambda code bucket is required.
+      - Assert: !Not [!Equals [!Ref LambdaCodeKey, '']]
+        AssertDescription: Reviewed Lambda code key is required.
+
+Resources:
+  SenderLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: RouteEnabled
+    Properties:
+      LogGroupName: /openapply/staging/trusted-greenhouse-post
+      RetentionInDays: 14
+
+  SenderSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: RouteEnabled
+    Properties:
+      GroupDescription: Isolated trusted Greenhouse POST Lambda outbound TLS
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+
+  SenderRole:
+    Type: AWS::IAM::Role
+    Condition: RouteEnabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: TrustedExactPostEvidence
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:ConditionCheckItem]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerTableName}'
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:ConditionCheckItem]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EntitlementTableName}'
+              - Effect: Allow
+                Action: [dynamodb:PutItem, dynamodb:ConditionCheckItem]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EmployerAttestationTableName}'
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${PrivateArtifactBucketName}/candidates/*/runs/*/approved-forms/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${PrivateArtifactBucketName}/candidates/*/runs/*/receipts/*'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${PrivateArtifactBucketName}/candidates/*/runs/*/receipts/*'
+              - Effect: Allow
+                Action: [kms:Decrypt, kms:GenerateDataKey]
+                Resource: !Ref ArtifactKmsKeyArn
+                Condition:
+                  StringEquals:
+                    kms:EncryptionContext:application: openapply
+                    kms:EncryptionContext:version: '1'
+                  'Null':
+                    kms:EncryptionContext:candidateId: 'false'
+                    kms:EncryptionContext:artifactId: 'false'
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Ref TrustedVerifierFunctionArn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt SenderLogGroup.Arn
+              - Effect: Allow
+                Action: [ec2:CreateNetworkInterface, ec2:DescribeNetworkInterfaces, ec2:DeleteNetworkInterface]
+                Resource: '*'
+
+  SenderLambda:
+    Type: AWS::Lambda::Function
+    Condition: RouteEnabled
+    Properties:
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Code: { S3Bucket: !Ref LambdaCodeBucket, S3Key: !Ref LambdaCodeKey }
+      Role: !GetAtt SenderRole.Arn
+      MemorySize: 512
+      Timeout: 60
+      VpcConfig:
+        SecurityGroupIds: [!GetAtt SenderSecurityGroup.GroupId]
+        SubnetIds: [!Ref GatewayNatSubnetId]
+      Environment:
+        Variables:
+          TRUSTED_POST_SEND_ENABLED: 'false'
+          RUN_LEDGER_TABLE_NAME: !Ref RunLedgerTableName
+          ENTITLEMENT_TABLE_NAME: !Ref EntitlementTableName
+          EMPLOYER_ATTESTATION_TABLE_NAME: !Ref EmployerAttestationTableName
+          ARTIFACT_BUCKET_NAME: !Ref PrivateArtifactBucketName
+          ARTIFACT_KMS_KEY_ARN: !Ref ArtifactKmsKeyArn
+          TRUSTED_VERIFIER_FUNCTION_ARN: !Ref TrustedVerifierFunctionArn
+          REVIEWED_TASK_ROLE_ARN: !Ref ReviewedTaskRoleArn
+          REVIEWED_TASK_DEFINITION_ARN: !Ref ReviewedTaskDefinitionArn
+          REVIEWED_CLUSTER_ARN: !Ref ReviewedClusterArn
+          PRIVATE_EXECUTE_API_VPCE_ID: !Ref PrivateApiEndpointId
+          REVIEWED_OPERATOR_IDS: !Ref ReviewedOperatorIds
+
+  PrivateApi:
+    Type: AWS::ApiGateway::RestApi
+    Condition: RouteEnabled
+    Properties:
+      Name: openapply-staging-trusted-greenhouse-post
+      EndpointConfiguration:
+        Types: [PRIVATE]
+        VpcEndpointIds: [!Ref PrivateApiEndpointId]
+      Policy:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !Ref ReviewedTaskRoleArn }
+            Action: execute-api:Invoke
+            Resource: execute-api:/staging/POST/greenhouse/*
+            Condition:
+              StringEquals:
+                aws:SourceVpce: !Ref PrivateApiEndpointId
+
+  GreenhouseResource:
+    Type: AWS::ApiGateway::Resource
+    Condition: RouteEnabled
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ParentId: !GetAtt PrivateApi.RootResourceId
+      PathPart: greenhouse
+  CandidateResource:
+    Type: AWS::ApiGateway::Resource
+    Condition: RouteEnabled
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ParentId: !Ref GreenhouseResource
+      PathPart: '{candidateId}'
+  RunResource:
+    Type: AWS::ApiGateway::Resource
+    Condition: RouteEnabled
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ParentId: !Ref CandidateResource
+      PathPart: '{runId}'
+
+  PostMethod:
+    Type: AWS::ApiGateway::Method
+    Condition: RouteEnabled
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ResourceId: !Ref RunResource
+      HttpMethod: POST
+      AuthorizationType: AWS_IAM
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${SenderLambda.Arn}/invocations'
+
+  SenderApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Condition: RouteEnabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref SenderLambda
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateApi}/staging/POST/greenhouse/*'
+
+  ReviewedTaskInvokePolicy:
+    Type: AWS::IAM::Policy
+    Condition: RouteEnabled
+    Properties:
+      PolicyName: InvokeOnlyPrivateGreenhousePost
+      Roles:
+        - !Select [1, !Split ['/', !Ref ReviewedTaskRoleArn]]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: execute-api:Invoke
+            Resource: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateApi}/staging/POST/greenhouse/*'
+
+  PostDeployment:
+    Type: AWS::ApiGateway::Deployment
+    Condition: RouteEnabled
+    DependsOn: [PostMethod]
+    Properties:
+      RestApiId: !Ref PrivateApi
+  PostStage:
+    Type: AWS::ApiGateway::Stage
+    Condition: RouteEnabled
+    Properties:
+      StageName: staging
+      RestApiId: !Ref PrivateApi
+      DeploymentId: !Ref PostDeployment
+      MethodSettings:
+        - { ResourcePath: '/*', HttpMethod: '*', ThrottlingBurstLimit: 1,
+            ThrottlingRateLimit: 0.5, MetricsEnabled: true }
+
+Outputs:
+  PrivatePostBaseUrl:
+    Condition: RouteEnabled
+    Value: !Sub 'https://${PrivateApi}-${PrivateApiEndpointId}.execute-api.${AWS::Region}.amazonaws.com/staging'
+  SenderFunctionArn:
+    Condition: RouteEnabled
+    Value: !GetAtt SenderLambda.Arn
