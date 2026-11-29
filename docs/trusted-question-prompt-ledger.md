@@ -6,7 +6,10 @@ approval flow. It does not expose an HTTP route, grant browser-task IAM, deploy
 an attester, or enable an employer submission.
 
 The input is an Ed25519-signed, bounded capture of one question from a
-#334-style Greenhouse snapshot. The signature covers the job seeker, signed-in
+#334-style Greenhouse snapshot. `canonicalQuestionPromptPayload` exports the v1 signing bytes: parse the strict
+payload schema, recursively sort object keys, retain array order, JSON encode,
+and sign the UTF-8 bytes. `questionSnapshotDigest` gives the matching
+canonical digest for the complete snapshot. The signature covers the job seeker, signed-in
 subject, exact run and job, prompt ID, lease token, consent version, embed and
 reviewed POST URLs, form and question fingerprints, full selected question and complete #334 snapshot,
 full-snapshot digest, capture and expiry times, and reviewer ARN. The writer
@@ -16,8 +19,11 @@ read the live employer frame and verify the complete snapshot** before signing;
 signing data merely forwarded from the browser task would defeat this boundary.
 The private key must never be supplied to a browser task or frontend.
 
-The writer also recomputes the snapshot digest and every selected question
-fingerprint, rejecting changed or duplicated questions. After signature
+The writer also recomputes the #334 form fingerprint from the signed
+`hiddenNames` and raw questions, the snapshot digest, and every question
+fingerprint. It rejects changed hidden fields, duplicate field names, and
+duplicate question fingerprints. #334 must expose its sorted `hiddenNames`
+in the snapshot result before this contract can be wired. After signature
 verification, the writer reads the run and reviewed form action
 consistently. It verifies the Greenhouse embed and POST URL against the run's
 official job identity. Its DynamoDB transaction checks the deletion marker,
@@ -26,7 +32,9 @@ before creating the prompt row. The Put requires the key not to exist. A
 changed or duplicate prompt fails instead of silently replacing an earlier
 question. The reader rejects malformed or expired rows and suppresses prompts
 after deletion, consent withdrawal, run replacement, or form-action revocation.
-The downstream approval transaction still rechecks consent and the prompt.
+The downstream approval transaction also checks the active lease, current
+consent, and exact prompt in one DynamoDB transaction. A stale read cannot
+authorize a stored answer after lease loss.
 
 **Remaining production work:** build and isolate the trusted browser owner
 that acquires the complete #334 snapshot itself, computes its digest, signs the

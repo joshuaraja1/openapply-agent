@@ -10,13 +10,14 @@ const subject = "user-1";
 const candidateId = candidateIdForSubject(issuer, subject);
 const runId = "00000000-0000-4000-8000-000000000001";
 const promptId = "00000000-0000-4000-8000-000000000002";
+const leaseToken = "00000000-0000-4000-8000-000000000003";
 const fingerprint = "a".repeat(64);
 const questionFingerprint = "b".repeat(64);
 const prompt: TrustedQuestionPrompt = { candidateId, runId, subjectId: subject,
   promptId, job: { provider: "greenhouse", employerId: "acme", requisitionId: "123" },
   formFingerprint: fingerprint, questionFingerprint,
   questionText: "How many years of paid Python experience do you have?",
-  capturedAtEpoch: 100, expiresAtEpoch: 200, consentVersion: 1,
+  capturedAtEpoch: 100, expiresAtEpoch: 200, consentVersion: 1, leaseToken,
   state: "needs_human" };
 const approval = { runId, promptId, formFingerprint: fingerprint, questionFingerprint,
   answer: "2", acknowledgement: "I reviewed this exact answer for this job" };
