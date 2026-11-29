@@ -49,23 +49,46 @@ export async function saveHostedSiteSession(candidateId: string, handoffId: stri
     await ports.intents.reserveSave(candidateId, handoffId, siteHost, artifactId, nowEpoch);
   } catch (error) { plaintext.fill(0); throw error; }
   let activated = false;
+  let activationUncertain = false;
   try {
     await ports.vault.putSiteSession(candidateId, artifactId, plaintext);
     await ports.assertCandidateActive(candidateId);
     await ports.intents.requireSaving(candidateId, handoffId, siteHost,
       artifactId, intent.ownerTaskArn, Math.floor(clock().getTime() / 1000));
     const activationEpoch = Math.floor(clock().getTime() / 1000);
-    if (!prior) await ports.registry.activateFirst(candidateId, siteHost, artifactId,
-      activationEpoch, Math.floor(Date.parse(expiresAt) / 1000));
-    else await ports.registry.activateAfterPurge(candidateId, siteHost, prior.revision,
-      artifactId, activationEpoch, Math.floor(Date.parse(expiresAt) / 1000));
-    activated = true;
+    try {
+      if (!prior) await ports.registry.activateFirst(candidateId, siteHost, artifactId,
+        activationEpoch, Math.floor(Date.parse(expiresAt) / 1000));
+      else await ports.registry.activateAfterPurge(candidateId, siteHost, prior.revision,
+        artifactId, activationEpoch, Math.floor(Date.parse(expiresAt) / 1000));
+      activated = true;
+    } catch (activationError) {
+      // DynamoDB can commit a conditional write and lose its response. A
+      // failed strong read must leave the encrypted object and saving intent
+      // intact for reconciliation, rather than destroying an active session.
+      activationUncertain = true;
+      const current = await ports.registry.read(candidateId, siteHost);
+      if (current?.artifactId === artifactId) {
+        if (current.state !== "active" || current.revision !== (prior?.revision ?? 0) + 1) {
+          throw new Error("Site session activation requires reconciliation", { cause: activationError });
+        }
+        activated = true;
+      } else if (activationError instanceof Error
+        && activationError.name === "ConditionalCheckFailedException") {
+        // Only a definite Dynamo condition failure proves this write cannot
+        // commit after the read. A transport timeout may still be in flight.
+        activationUncertain = false;
+        throw activationError;
+      } else {
+        throw new Error("Site session activation requires reconciliation", { cause: activationError });
+      }
+    }
     await ports.intents.markSaved(candidateId, handoffId, artifactId, activationEpoch);
     return { artifactId, expiresAt };
   } catch (error) {
-    if (!activated) {
-      // An ambiguous put may have created a version. Keep the durable saving
-      // intent if purge fails so cleanup can find the exact object later.
+    if (!activated && !activationUncertain) {
+      // A strong read established that no registry row points to this object,
+      // or activation was never attempted. Keep saving on a failed purge.
       await ports.vault.deleteSiteSession(candidateId, artifactId);
       await ports.intents.abortSave(candidateId, handoffId, artifactId);
     }

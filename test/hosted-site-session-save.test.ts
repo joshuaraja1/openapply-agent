@@ -21,7 +21,9 @@ function fixture() {
     markSaved: vi.fn(async () => { events.push("saved"); }),
     abortSave: vi.fn(async () => { events.push("abort"); }) };
   const registry = { read: vi.fn(async () => null as unknown),
-    activateFirst: vi.fn(async () => { events.push("activate"); }),
+    activateFirst: vi.fn(async (_candidate: string, _host: string, _artifact: string) => {
+      events.push("activate");
+    }),
     activateAfterPurge: vi.fn(async () => { events.push("reconnect"); }) };
   const vault = { putSiteSession: vi.fn(async (_candidate: string, _artifact: string, plaintext: Uint8Array) => {
     events.push("encrypt"); bytes = plaintext;
@@ -62,7 +64,8 @@ describe("trusted hosted site session save", () => {
   it("purges every orphan version before restoring retryable consent after activation fails", async () => {
     const value = fixture();
     value.registry.activateFirst.mockImplementationOnce(async () => {
-      value.events.push("activate"); throw new Error("conditional race");
+      value.events.push("activate");
+      throw Object.assign(new Error("conditional race"), { name: "ConditionalCheckFailedException" });
     });
     await expect(saveHostedSiteSession(candidate, handoff, host, value.ports, () => now))
       .rejects.toThrow("conditional race");
@@ -73,10 +76,53 @@ describe("trusted hosted site session save", () => {
 
   it("keeps the saving intent when orphan purge is uncertain", async () => {
     const value = fixture();
-    value.registry.activateFirst.mockRejectedValueOnce(new Error("conditional race"));
+    value.registry.activateFirst.mockRejectedValueOnce(
+      Object.assign(new Error("conditional race"), { name: "ConditionalCheckFailedException" }));
     value.vault.deleteSiteSession.mockRejectedValueOnce(new Error("purge unavailable"));
     await expect(saveHostedSiteSession(candidate, handoff, host, value.ports, () => now))
       .rejects.toThrow("purge unavailable");
+    expect(value.intents.abortSave).not.toHaveBeenCalled();
+  });
+
+  it("retains a committed session and marks it saved when activation response is lost", async () => {
+    const value = fixture();
+    let committedArtifact = "";
+    value.registry.activateFirst.mockImplementationOnce(async (_candidate, _host, artifact) => {
+      committedArtifact = artifact;
+      throw new Error("transport response lost");
+    });
+    value.registry.read.mockImplementationOnce(async () => null);
+    value.registry.read.mockImplementationOnce(async () => ({ artifactId: committedArtifact,
+      revision: 1, state: "active" }));
+    const result = await saveHostedSiteSession(candidate, handoff, host, value.ports, () => now);
+    expect(result.artifactId).toBe(committedArtifact);
+    expect(value.registry.read).toHaveBeenCalledTimes(2);
+    expect(value.intents.markSaved).toHaveBeenCalledOnce();
+    expect(value.vault.deleteSiteSession).not.toHaveBeenCalled();
+    expect(value.intents.abortSave).not.toHaveBeenCalled();
+    expect(value.getBytes()?.every(byte => byte === 0)).toBe(true);
+  });
+
+  it("preserves encrypted state and saving intent when activation status cannot be read", async () => {
+    const value = fixture();
+    value.registry.activateFirst.mockRejectedValueOnce(new Error("transport response lost"));
+    value.registry.read.mockImplementationOnce(async () => null);
+    value.registry.read.mockRejectedValueOnce(new Error("Dynamo read unavailable"));
+    await expect(saveHostedSiteSession(candidate, handoff, host, value.ports, () => now))
+      .rejects.toThrow("Dynamo read unavailable");
+    expect(value.vault.deleteSiteSession).not.toHaveBeenCalled();
+    expect(value.intents.abortSave).not.toHaveBeenCalled();
+    expect(value.intents.markSaved).not.toHaveBeenCalled();
+    expect(value.getBytes()?.every(byte => byte === 0)).toBe(true);
+  });
+
+  it("retains the object after an ambiguous transport failure even if the first read is old", async () => {
+    const value = fixture();
+    value.registry.activateFirst.mockRejectedValueOnce(new Error("transport response lost"));
+    await expect(saveHostedSiteSession(candidate, handoff, host, value.ports, () => now))
+      .rejects.toThrow("requires reconciliation");
+    expect(value.registry.read).toHaveBeenCalledTimes(2);
+    expect(value.vault.deleteSiteSession).not.toHaveBeenCalled();
     expect(value.intents.abortSave).not.toHaveBeenCalled();
   });
 });
