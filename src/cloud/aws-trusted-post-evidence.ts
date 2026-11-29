@@ -137,12 +137,12 @@ export class AwsTrustedPostEvidence implements EvidencePorts {
     ] }));
   }
 
-  async triggerVerifier(candidateId: string, runId: string): Promise<void> {
+  async triggerVerifier(candidateId: string, runId: string, leaseToken: string): Promise<void> {
     const response = await this.lambda.send(new InvokeCommand({
       FunctionName: this.verifierArn,
       InvocationType: "RequestResponse",
       Payload: Buffer.from(JSON.stringify({ candidateId: uuid.parse(candidateId),
-        runId: uuid.parse(runId) })),
+        runId: uuid.parse(runId), leaseToken: uuid.parse(leaseToken) })),
     }));
     if (response.StatusCode !== 200 || response.FunctionError ||
         !response.Payload || response.Payload.byteLength === 0 ||

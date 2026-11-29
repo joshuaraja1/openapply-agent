@@ -71,6 +71,7 @@ describe("trusted employer POST capture contract", () => {
     expect(f.attested()).toBe(createHash("sha256").update(f.receipt()!).digest("hex"));
     expect(JSON.parse(new TextDecoder().decode(f.receipt())).job).toEqual(job);
     expect(f.ports.triggerVerifier).toHaveBeenCalledOnce();
+    expect(f.ports.triggerVerifier).toHaveBeenCalledWith(candidateId, runId, leaseToken);
   });
 
   it.each([
@@ -222,6 +223,7 @@ describe("trusted employer POST capture contract", () => {
     expect(await capture(request(), f.ports)).toBe("needs_reconciliation");
     expect(f.ports.sendOnce).toHaveBeenCalledOnce();
     expect(f.ports.triggerVerifier).toHaveBeenCalledOnce();
+    expect(f.ports.triggerVerifier).toHaveBeenCalledWith(candidateId, runId, leaseToken);
   });
 
   it("does not attest a redirect, wrong-job confirmation, or missing confirmation", async () => {

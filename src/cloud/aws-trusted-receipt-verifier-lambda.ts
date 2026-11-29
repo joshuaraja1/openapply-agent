@@ -11,7 +11,8 @@ import { verifyReservedGreenhouseReceipt, type EmployerConfirmationPort,
   type IndependentEmployerConfirmation } from "./trusted-receipt-verifier.js";
 
 const uuid = z.uuid();
-const request = z.strictObject({ candidateId: uuid, runId: uuid });
+const request = z.strictObject({ candidateId: uuid, runId: uuid,
+  leaseToken: uuid.optional() });
 const attestation = z.strictObject({
   pk: z.string(), sk: z.string(),
   source: z.literal("first-party-greenhouse"),
@@ -42,7 +43,7 @@ export class DynamoEmployerConfirmation implements EmployerConfirmationPort {
  * capability. The first-party attestation table is deliberately empty until a
  * separately reviewed capture source is provisioned, so this fails closed. */
 export async function handler(event: unknown) {
-  const { candidateId, runId } = request.parse(event);
+  const { candidateId, runId, leaseToken } = request.parse(event);
   const ledger = process.env.RUN_LEDGER_TABLE_NAME;
   const attestations = process.env.EMPLOYER_ATTESTATION_TABLE_NAME;
   const bucket = process.env.ARTIFACT_BUCKET;
@@ -55,5 +56,5 @@ export async function handler(event: unknown) {
     vault: new CandidateVault(new KmsDataKeys(new KMSClient({}), kmsKey),
       new S3ArtifactStore(new S3Client({}), bucket)),
     employer: new DynamoEmployerConfirmation(db, attestations),
-  });
+  }, leaseToken);
 }
