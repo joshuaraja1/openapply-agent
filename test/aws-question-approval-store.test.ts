@@ -21,12 +21,12 @@ const sk = `QUESTION_APPROVAL#${runId}#${promptId}`;
 
 function fixture(send: (command: GetCommand | TransactWriteCommand | UpdateCommand) => Promise<unknown>,
   nowEpoch: () => number = () => record.createdAtEpoch + 1) {
-  const put = vi.fn(async (_candidateId: string, _artifactId: string, _bytes: Uint8Array) => {});
-  const deleteArtifact = vi.fn(async (_candidateId: string, _artifactId: string) => {});
+  const putQuestionApproval = vi.fn(async (_candidateId: string, _artifactId: string, _bytes: Uint8Array) => {});
+  const deleteQuestionApproval = vi.fn(async (_candidateId: string, _artifactId: string) => {});
   const store = new DynamoQuestionApprovalStore({ send } as unknown as
-    Pick<DynamoDBDocumentClient, "send">, "ledger", { put, deleteArtifact } as unknown as
-    Pick<CandidateVault, "put" | "deleteArtifact">, nowEpoch);
-  return { store, put, deleteArtifact };
+    Pick<DynamoDBDocumentClient, "send">, "ledger", { putQuestionApproval, deleteQuestionApproval } as unknown as
+    Pick<CandidateVault, "putQuestionApproval" | "deleteQuestionApproval">, nowEpoch);
+  return { store, put: putQuestionApproval, deleteArtifact: deleteQuestionApproval };
 }
 
 function conditionalFailure(at = 4): Error {

@@ -48,6 +48,11 @@ export function artifactObjectKey(candidateId: string, artifactId: string): stri
   return `${candidatePrefix(candidateId)}artifacts/${canonicalId(artifactId)}`;
 }
 
+/** Trusted question capture only. Browser artifact grants exclude this prefix. */
+export function questionApprovalObjectKey(candidateId: string, artifactId: string): string {
+  return `${candidatePrefix(candidateId)}question-approvals/${canonicalId(artifactId)}`;
+}
+
 /** Browser workers may create receipts here but cannot write reviewed inputs. */
 export function receiptObjectKey(candidateId: string, runId: string, artifactId: string): string {
   return `${candidatePrefix(candidateId)}runs/${canonicalId(runId)}/receipts/${canonicalId(artifactId)}`;
@@ -63,12 +68,14 @@ export function approvedFormObjectKey(candidateId: string, runId: string, artifa
   return `${candidatePrefix(candidateId)}runs/${canonicalId(runId)}/approved-forms/${canonicalId(artifactId)}`;
 }
 
-function encryptionContext(candidateId: string, artifactId: string): Record<string, string> {
-  return { application: "openapply", version: "1", candidateId, artifactId };
+function encryptionContext(candidateId: string, artifactId: string,
+  purpose?: "question-approval"): Record<string, string> {
+  return { application: "openapply", version: "1", candidateId, artifactId,
+    ...(purpose ? { purpose } : {}) };
 }
 
-function aad(candidateId: string, artifactId: string): Buffer {
-  return Buffer.from(`openapply:v1:${candidateId}:${artifactId}`, "utf8");
+function aad(candidateId: string, artifactId: string, purpose?: "question-approval"): Buffer {
+  return Buffer.from(`openapply:v1:${candidateId}:${artifactId}${purpose ? `:${purpose}` : ""}`, "utf8");
 }
 
 function decodeBase64(value: string, maxBytes: number): Buffer {
@@ -86,6 +93,16 @@ export class CandidateVault {
 
   async put(candidateIdInput: string, artifactIdInput: string, plaintext: Uint8Array): Promise<void> {
     return this.putAtKey(candidateIdInput, artifactIdInput, plaintext, artifactObjectKey);
+  }
+
+  /** Trusted writer only; never store reviewed answers through put(). */
+  async putQuestionApproval(candidateId: string, artifactId: string,
+    plaintext: Uint8Array): Promise<void> {
+    if (plaintext.byteLength < 1 || plaintext.byteLength > 8_000) {
+      throw new Error("Question approval answer exceeds the staging size limit");
+    }
+    return this.putAtKey(candidateId, artifactId, plaintext, questionApprovalObjectKey,
+      "question-approval");
   }
 
   async putReceipt(candidateIdInput: string, runId: string, artifactIdInput: string,
@@ -112,11 +129,12 @@ export class CandidateVault {
   }
 
   private async putAtKey(candidateIdInput: string, artifactIdInput: string, plaintext: Uint8Array,
-    objectKey: (candidateId: string, artifactId: string) => string): Promise<void> {
+    objectKey: (candidateId: string, artifactId: string) => string,
+    purpose?: "question-approval"): Promise<void> {
     const candidateId = canonicalId(candidateIdInput);
     const artifactId = canonicalId(artifactIdInput);
     if (plaintext.byteLength > MAX_PLAINTEXT_BYTES) throw new Error("Artifact exceeds the staging size limit");
-    const context = encryptionContext(candidateId, artifactId);
+    const context = encryptionContext(candidateId, artifactId, purpose);
     const dataKey = await this.keys.generate(context);
     try {
       if (dataKey.plaintext.byteLength !== 32 || dataKey.wrapped.byteLength === 0) {
@@ -124,7 +142,7 @@ export class CandidateVault {
       }
       const nonce = randomBytes(12);
       const cipher = createCipheriv("aes-256-gcm", dataKey.plaintext, nonce);
-      cipher.setAAD(aad(candidateId, artifactId));
+      cipher.setAAD(aad(candidateId, artifactId, purpose));
       const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
       const body = Buffer.from(JSON.stringify({
         version: 1,
@@ -143,6 +161,17 @@ export class CandidateVault {
 
   async read(candidateIdInput: string, artifactIdInput: string): Promise<Buffer> {
     return this.readAtKey(candidateIdInput, artifactIdInput, artifactObjectKey);
+  }
+
+  /** Trusted approval consumer only. Caller must zero the returned buffer. */
+  async readQuestionApproval(candidateId: string, artifactId: string): Promise<Buffer> {
+    const plaintext = await this.readAtKey(candidateId, artifactId,
+      questionApprovalObjectKey, 16_000, "question-approval");
+    if (plaintext.byteLength < 1 || plaintext.byteLength > 8_000) {
+      plaintext.fill(0);
+      throw new Error("Question approval answer exceeds the staging size limit");
+    }
+    return plaintext;
   }
 
   /** Trusted verifier only: read the exact reserved receipt before its digest
@@ -199,7 +228,8 @@ export class CandidateVault {
 
   private async readAtKey(candidateIdInput: string, artifactIdInput: string,
     objectKey: (candidateId: string, artifactId: string) => string,
-    maxEnvelopeBytes = MAX_ENVELOPE_BYTES): Promise<Buffer> {
+    maxEnvelopeBytes = MAX_ENVELOPE_BYTES,
+    purpose?: "question-approval"): Promise<Buffer> {
     const candidateId = canonicalId(candidateIdInput);
     const artifactId = canonicalId(artifactIdInput);
     const bytes = await this.objects.get(objectKey(candidateId, artifactId), maxEnvelopeBytes);
@@ -215,11 +245,11 @@ export class CandidateVault {
     if (nonce.length !== 12 || tag.length !== 16 || wrapped.length === 0) {
       throw new Error("Encrypted artifact header is malformed");
     }
-    const key = await this.keys.unwrap(wrapped, encryptionContext(candidateId, artifactId));
+    const key = await this.keys.unwrap(wrapped, encryptionContext(candidateId, artifactId, purpose));
     try {
       if (key.byteLength !== 32) throw new Error("KMS returned an invalid data key");
       const decipher = createDecipheriv("aes-256-gcm", key, nonce);
-      decipher.setAAD(aad(candidateId, artifactId));
+      decipher.setAAD(aad(candidateId, artifactId, purpose));
       decipher.setAuthTag(tag);
       return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     } finally {
@@ -249,6 +279,10 @@ export class CandidateVault {
 
   async deleteArtifact(candidateId: string, artifactId: string): Promise<void> {
     await this.objects.purgeVersions(artifactObjectKey(candidateId, artifactId), true);
+  }
+
+  async deleteQuestionApproval(candidateId: string, artifactId: string): Promise<void> {
+    await this.objects.purgeVersions(questionApprovalObjectKey(candidateId, artifactId), true);
   }
 
   /** Caller must first stop candidate workers and revoke writes. */

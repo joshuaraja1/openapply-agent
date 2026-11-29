@@ -54,7 +54,7 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
   "createApproval" | "revokeApproval"> {
   constructor(private readonly db: Pick<DynamoDBDocumentClient, "send">,
     private readonly table: string,
-    private readonly vault: Pick<CandidateVault, "put" | "deleteArtifact">,
+    private readonly vault: Pick<CandidateVault, "putQuestionApproval" | "deleteQuestionApproval">,
     private readonly nowEpoch: () => number = () => Math.floor(Date.now() / 1000)) {
     if (!table) throw new Error("Question approval table required");
   }
@@ -71,14 +71,14 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
     const key = keys(record.candidateId, record.runId, record.promptId);
     const artifactId = randomUUID();
     try {
-      await this.vault.put(record.candidateId, artifactId, answer);
+      await this.vault.putQuestionApproval(record.candidateId, artifactId, answer);
       try {
         // Capture time here, after potentially slow S3/KMS writes. A prompt
         // that expires during encryption cannot pass this transaction.
         const transactionEpoch = this.nowEpoch();
         if (!Number.isSafeInteger(transactionEpoch)
           || transactionEpoch < record.createdAtEpoch) {
-          await this.vault.deleteArtifact(record.candidateId, artifactId);
+          await this.vault.deleteQuestionApproval(record.candidateId, artifactId);
           throw new Error("Question approval clock unavailable");
         }
         await this.db.send(new TransactWriteCommand({ TransactItems: [
@@ -118,7 +118,7 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
         if (!conditional(error)) throw error;
         // A failed condition means this transaction did not commit. Remove its
         // private object; an identical winner owns a different artifact ID.
-        await this.vault.deleteArtifact(record.candidateId, artifactId);
+        await this.vault.deleteQuestionApproval(record.candidateId, artifactId);
         if (!approvalPutCollisionOnly(error)) {
           throw new Error("Question approval unavailable");
         }
@@ -166,7 +166,7 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
       || parsed.data.promptId !== promptId
       || parsed.data.state !== "revoked") return false;
     if (parsed.data.answerArtifactId) {
-      await this.vault.deleteArtifact(candidateId, parsed.data.answerArtifactId);
+      await this.vault.deleteQuestionApproval(candidateId, parsed.data.answerArtifactId);
     }
     return true;
   }
