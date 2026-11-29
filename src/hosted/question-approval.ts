@@ -50,6 +50,8 @@ export interface QuestionApprovalPorts {
   /** Must read a trusted browser-owner capture, never a client-written prompt. */
   loadTrustedPrompt(candidateId: string, runId: string, promptId: string): Promise<TrustedQuestionPrompt | undefined>;
   hasCurrentConsent(candidateId: string, runId: string, version: number): Promise<boolean>;
+  /** Fail fast on an expired account; the storage transaction also fences paid access. */
+  hasCurrentAccess(subjectId: string): Promise<boolean>;
   /** Must encrypt answer and atomically create a run/prompt pointer; no plaintext answer in ledger. */
   /** "identical" requires equality with the persisted identity, scope, consent
    * version, and answer digest. A different existing answer is "conflict". */
@@ -78,7 +80,8 @@ export async function approveExactQuestion(candidateId: string, subjectId: strin
     || !Number.isSafeInteger(prompt.expiresAtEpoch) || !Number.isSafeInteger(nowEpoch)
     || nowEpoch < prompt.capturedAtEpoch || nowEpoch >= prompt.expiresAtEpoch
     || prompt.expiresAtEpoch - prompt.capturedAtEpoch > 7 * 24 * 60 * 60
-    || !await ports.hasCurrentConsent(candidateId, input.runId, prompt.consentVersion)) {
+    || !await ports.hasCurrentConsent(candidateId, input.runId, prompt.consentVersion)
+    || !await ports.hasCurrentAccess(subjectId)) {
     throw new Error("Exact question approval unavailable");
   }
   const answer = Buffer.from(input.answer, "utf8");

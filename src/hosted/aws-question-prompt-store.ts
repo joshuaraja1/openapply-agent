@@ -300,7 +300,8 @@ export class DynamoQuestionPromptStore implements Pick<QuestionApprovalPorts, "l
       || consent?.runId !== runId || consent.version !== value.consentVersion
       || consent.state !== "granted" || consent.scope !== "apply-one-job"
       || dispatch?.candidateId !== candidateId || dispatch.runId !== runId
-      || dispatch.state !== "needs_human" || dispatch.reviewedRetryRunId !== undefined
+      || dispatch.state !== "needs_human" || dispatch.handoffStatus !== "needs-human"
+      || dispatch.reviewedRetryRunId !== undefined
       || dispatch.handoffLeaseToken !== value.leaseToken
       || !uuid.safeParse(dispatch.handoffArtifactId).success
       || !digest.safeParse(dispatch.handoffSha256).success) return undefined;
