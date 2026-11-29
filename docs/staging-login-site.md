@@ -79,6 +79,20 @@ deletion routes to their configured AWS origins. It also has three separate,
   the reviewed-retry route are also enabled. The page requires a complete newly
   reviewed profile and explicit action before creating a new run. Creating a
   run does not queue it or restore unsent employer form edits.
+- `SITE_CONNECTIONS_ENABLED=true` forwards only authenticated, same-origin
+  `GET /api/candidates/site-connections` and bounded `POST` calls to its exact
+  `/connect` and `/disconnect` subpaths. The page separately requires
+  `OPENAPPLY_STAGING_SITE_CONNECTIONS_ENABLED=true` at build time. Both switches
+  remain **off** until the onboarding API implements the authenticated contract,
+  the live private browser handoff page exists, and disconnect is bound to the
+  registry tombstone, confirmed ECS stop, and S3 version purge. The response
+  may contain only supported site names/hosts and safe connection status and
+  expiry; never cookies, tokens, artifact IDs, or browser storage. Connect
+  returns only a same-origin `/site-connect/<handoff-id>` path. The UI requires
+  a second explicit click before disconnect. A `pending` result is shown as
+  pending, not as completed deletion. The HTTP handler in
+  `src/hosted/site-connections-http.ts` is an unwired contract, not an active
+  endpoint.
 
 Keep the Worker switches unset until an official-source lead writer has
 created a current `LEAD#<id>/VERIFIED` row, onboarding has written a reviewed

@@ -118,6 +118,19 @@
         <button id="handoffs-create-retry" type="button" disabled>Create a new run from my reviewed profile</button>
       </div>
     </section>
+    <section id="site-connections" hidden aria-labelledby="site-connections-heading">
+      <h2 id="site-connections-heading">Connected job sites</h2>
+      <p class="note">Connect a supported site in your private cloud browser. OpenApply never asks for the site's password here. You can disconnect a saved session at any time.</p>
+      <p id="site-connections-status" role="status" aria-live="polite"></p>
+      <div id="site-connections-list"></div>
+      <label>Site to connect
+        <select id="site-connections-choice"><option value="">Choose a supported site</option></select>
+      </label>
+      <div class="actions">
+        <button id="site-connections-connect" type="button" disabled>Connect site</button>
+        <button id="site-connections-refresh" type="button" class="secondary">Refresh sites</button>
+      </div>
+    </section>
     <section id="candidate-deletion" hidden aria-labelledby="deletion-heading">
       <h2 id="deletion-heading">Delete your data</h2>
       <p class="note">This stops future application work and starts deletion of your profile and uploaded files. Payment records follow a separate retention policy.</p>

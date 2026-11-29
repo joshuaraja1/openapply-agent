@@ -74,6 +74,14 @@ task must recheck the active registry revision immediately before using the
 restored session. DynamoDB TTL is asynchronous and never grants or denies
 access by itself.
 
+The staging account page now includes a feature-flagged **Connected job sites**
+panel and an unwired authenticated HTTP contract. It lists only safe metadata,
+starts a connection through a same-origin handoff path, and requires a second
+click to disconnect. Both the page and Cloudflare proxy switches remain off
+until a real login handoff, per-site save, task-stop adapter, and authenticated
+account service are deployed. The panel must never be described as an active
+browser connection while those gates are missing.
+
 ## Previously applied jobs
 
 Cookies and cache do not reliably say whether a job application was submitted.
