@@ -21,6 +21,10 @@ jobs:
       # Disabled-by-default task stacks intentionally use empty optional ARNs.
       # CloudFormation Rules reject those values when either task is enabled.
       - run: cfn-lint -i W1030 -- deploy/aws/fargate-launcher-staging.yaml deploy/aws/synthetic-queue-task.yaml deploy/aws/preview-task-staging.yaml deploy/aws/synthetic-gateway-staging.yaml
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - run: node --test scripts/aws-fictional-acceptance-drill.test.mjs
 
   hosted-billing-lambda:
     runs-on: ubuntu-latest

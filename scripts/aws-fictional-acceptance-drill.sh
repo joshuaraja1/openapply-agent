@@ -58,17 +58,58 @@ echo "Starting from 0 RUNNING and 0 PENDING tasks. Maximum drill lifetime: 10 mi
 run_id="fictional-$(date +%s)-${RANDOM}${RANDOM}"
 task_arn=''
 cleanup() {
-  # startedBy also finds a task if ECS accepted RunTask but the response was lost.
-  local found
-  found=$("${aws_cmd[@]}" ecs list-tasks --cluster "$cluster" --started-by "$run_id" \
-    --output json 2>/dev/null | jq -r '.taskArns[]?' || true)
-  for task in $found; do
-    "${aws_cmd[@]}" ecs stop-task --cluster "$cluster" --task "$task" \
-      --reason 'Fictional acceptance drill cleanup' >/dev/null 2>&1 || true
-    "${aws_cmd[@]}" ecs wait tasks-stopped --cluster "$cluster" --tasks "$task" >/dev/null 2>&1 || true
+  local original_status=$?
+  trap - EXIT
+  local -a tasks=()
+  local discovered='' task task_status='' running_now='' pending_now='' cleanup_failed=0
+  [[ -n $task_arn ]] && tasks+=("$task_arn")
+  # A lost RunTask response leaves no known ARN. Retry startedBy while ECS
+  # converges; report the marker if the control plane cannot be reconciled.
+  for _ in {1..12}; do
+    if discovered=$("${aws_cmd[@]}" ecs list-tasks --cluster "$cluster" --started-by "$run_id" \
+      --output json 2>/dev/null | jq -r '.taskArns[]?'); then
+      if [[ -n $discovered ]]; then
+        while IFS= read -r task; do [[ -n $task ]] && tasks+=("$task"); done <<< "$discovered"
+        break
+      fi
+    fi
+    [[ -n $task_arn ]] && break
+    sleep 5
   done
+  for task in "${tasks[@]}"; do
+    task_status=''
+    for _ in {1..12}; do
+      task_status=$("${aws_cmd[@]}" ecs describe-tasks --cluster "$cluster" --tasks "$task" \
+        --query 'tasks[0].lastStatus' --output text 2>/dev/null) || task_status=''
+      [[ $task_status == STOPPED ]] && break
+      "${aws_cmd[@]}" ecs stop-task --cluster "$cluster" --task "$task" \
+        --reason 'Fictional acceptance drill cleanup' >/dev/null 2>&1 || true
+      sleep 5
+    done
+    if [[ $task_status != STOPPED ]]; then
+      echo "Could not confirm task stopped: $task" >&2
+      cleanup_failed=1
+    fi
+  done
+  for _ in {1..12}; do
+    running_now=$("${aws_cmd[@]}" ecs list-tasks --cluster "$cluster" --desired-status RUNNING \
+      --query 'length(taskArns)' --output text 2>/dev/null) || running_now=''
+    pending_now=$("${aws_cmd[@]}" ecs list-tasks --cluster "$cluster" --desired-status PENDING \
+      --query 'length(taskArns)' --output text 2>/dev/null) || pending_now=''
+    [[ $running_now == 0 && $pending_now == 0 ]] && break
+    sleep 5
+  done
+  [[ $running_now == 0 && $pending_now == 0 ]] || {
+    echo "Cluster did not return to zero; inspect ECS startedBy=$run_id immediately" >&2
+    cleanup_failed=1
+  }
+  [[ -n ${log_file:-} ]] && rm -f "$log_file"
+  if (( cleanup_failed )); then exit 1; fi
+  return "$original_status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 run_json=$("${aws_cmd[@]}" ecs run-task --cluster "$cluster" --launch-type FARGATE \
   --task-definition "$task_definition" --count 1 --started-by "$run_id" --client-token "$run_id" \
   --network-configuration "awsvpcConfiguration={subnets=[$subnet],securityGroups=[$security_group],assignPublicIp=DISABLED}" \
