@@ -1,6 +1,13 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { updateParameters, reconcileThenRestore } from './aws-synthetic-drill-rollback.mjs';
+import { updateParameters, reconcileThenRestore, parseAwsJson } from './aws-synthetic-drill-rollback.mjs';
+
+test('rollback accepts an empty DynamoDB slot read but rejects other empty AWS responses', () => {
+  assert.deepEqual(parseAwsJson(['dynamodb', 'get-item'], ''), {});
+  assert.deepEqual(parseAwsJson(['dynamodb', 'get-item'], '{"Item":{"pk":{"S":"x"}}}'),
+    { Item: { pk: { S: 'x' } } });
+  assert.throws(() => parseAwsJson(['ecs', 'list-tasks'], ''), SyntaxError);
+});
 
 test('rollback replaces only requested launcher parameters', () => {
   const current = [
