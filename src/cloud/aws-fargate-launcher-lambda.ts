@@ -40,12 +40,13 @@ async function configForRun(config: FargateLaunchConfig, db: DynamoDBDocumentCli
   if (process.env.FARGATE_REAL_SUBMISSION_ENABLED !== "true") return config;
   const taskDefinitionArn = process.env.ECS_REVIEWED_GREENHOUSE_TASK_DEFINITION_ARN?.trim();
   if (!taskDefinitionArn) throw new Error("Reviewed Greenhouse task is unavailable");
+  const taskRoleArn = required("ECS_REVIEWED_GREENHOUSE_TASK_ROLE_ARN");
   const operatorIds = required("FARGATE_REVIEWED_OPERATOR_IDS").split(",");
   const identity = await new DynamoHostedRunAdmission(db, config.ledgerTable)
     .loadIdentity(candidateId, runId);
   const allowed = await new DynamoRealSubmissionPermit(db, config.ledgerTable, operatorIds)
     .allows(candidateId, runId, identity.job, identity.consentVersion, taskDefinitionArn);
-  return allowed ? { ...config, realSubmission: { taskDefinitionArn, runId } } : config;
+  return allowed ? { ...config, realSubmission: { taskDefinitionArn, taskRoleArn, runId } } : config;
 }
 
 async function readSigningKey(): Promise<Buffer> {

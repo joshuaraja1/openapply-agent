@@ -31,7 +31,7 @@ export interface FargateLaunchConfig {
   maxConcurrentTasks?: number;
   environment: "staging";
   /** Selected only for one operator-reviewed run; omitted means preview. */
-  realSubmission?: { taskDefinitionArn: string; runId: string };
+  realSubmission?: { taskDefinitionArn: string; taskRoleArn: string; runId: string };
 }
 
 export interface FargateStopConfig {
@@ -64,6 +64,7 @@ function validated(config: FargateLaunchConfig): FargateLaunchConfig {
   }
   if (config.realSubmission && (!/^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task-definition\/[A-Za-z0-9_-]+:\d+$/.test(config.realSubmission.taskDefinitionArn)
     || config.realSubmission.taskDefinitionArn === config.taskDefinitionArn
+    || !/^arn:aws[a-z-]*:iam::\d{12}:role\/[A-Za-z0-9_+=,.@\/-]+$/.test(config.realSubmission.taskRoleArn)
     || !uuid.safeParse(config.realSubmission.runId).success)) {
     throw new Error("Invalid real submission task configuration");
   }
@@ -300,7 +301,8 @@ export async function launchQueuedFargateRun(candidateId: string, runId: string,
   if (!await ports.authorize(candidateId, runId)) throw new Error("Run launch unauthorized");
   const configHash = createHash("sha256").update(JSON.stringify({
     cluster: config.clusterArn, task: selectedTask,
-    role: config.taskRoleArn, subnets: [...config.subnets].sort(),
+    role: config.realSubmission?.taskRoleArn ?? config.taskRoleArn,
+    subnets: [...config.subnets].sort(),
     securityGroup: config.securityGroupId, container: config.containerName,
     queue: config.queueUrl,
   })).digest("hex");
@@ -336,7 +338,7 @@ export async function launchQueuedFargateRun(candidateId: string, runId: string,
       subnets: [...config.subnets].sort(), securityGroups: [config.securityGroupId],
       assignPublicIp: "DISABLED",
     } },
-    overrides: { taskRoleArn: config.taskRoleArn,
+    overrides: { taskRoleArn: config.realSubmission?.taskRoleArn ?? config.taskRoleArn,
       containerOverrides: [{ name: config.containerName, environment: [
         { name: "OPENAPPLY_RUN_CAPABILITY", value: row.capability },
         { name: "OPENAPPLY_CANDIDATE_ID", value: candidateId },

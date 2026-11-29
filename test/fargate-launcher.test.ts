@@ -269,12 +269,15 @@ describe("bounded Fargate run launch", () => {
   it("binds one reviewed run to its immutable Greenhouse task and rejects preview replay", async () => {
     const h = harness();
     const reviewedArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-staging-greenhouse:7";
-    const reviewed = { ...config, realSubmission: { taskDefinitionArn: reviewedArn, runId } };
+    const reviewedRole = "arn:aws:iam::123456789012:role/openapply-staging-reviewed-greenhouse";
+    const reviewed = { ...config, realSubmission: { taskDefinitionArn: reviewedArn,
+      taskRoleArn: reviewedRole, runId } };
     const ports = { ...h, signingKey: Buffer.alloc(32, 7), authorize: async () => true };
     expect(await launchQueuedFargateRun(candidateId, runId, reviewed, ports, 1_800_000_000))
       .toBe("started");
     const command = h.sends[0] as RunTaskCommand;
     expect(command.input.taskDefinition).toBe(reviewedArn);
+    expect(command.input.overrides?.taskRoleArn).toBe(reviewedRole);
     expect(command.input.overrides?.containerOverrides?.[0]?.environment)
       .toContainEqual({ name: "OPENAPPLY_SUBMISSION_MODE", value: "enabled" });
     expect(h.row).toMatchObject({ taskDefinitionArn: reviewedArn, realSubmission: true });

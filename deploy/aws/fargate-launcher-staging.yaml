@@ -41,6 +41,12 @@ Parameters:
     Type: String
     Default: ''
     AllowedPattern: '^$|^arn:aws[a-z-]*:ecs:[a-z0-9-]+:[0-9]{12}:task-definition/[A-Za-z0-9_-]+:[0-9]+$'
+  EcsReviewedGreenhouseTaskRoleArn:
+    Type: String
+    Default: ''
+  EcsReviewedGreenhouseExecutionRoleArn:
+    Type: String
+    Default: ''
   ReviewedOperatorIds:
     Type: String
     Default: ''
@@ -88,6 +94,10 @@ Rules:
         AssertDescription: An immutable reviewed Greenhouse task revision is required.
       - Assert: !Not [!Equals [!Ref ReviewedOperatorIds, '']]
         AssertDescription: An explicit operator allowlist is required.
+      - Assert: !Not [!Equals [!Ref EcsReviewedGreenhouseTaskRoleArn, '']]
+        AssertDescription: The reviewed task role is required.
+      - Assert: !Not [!Equals [!Ref EcsReviewedGreenhouseExecutionRoleArn, '']]
+        AssertDescription: The reviewed execution role is required.
   EnabledConfiguration:
     RuleCondition: !Equals [!Ref EnableFargateLauncher, 'true']
     Assertions:
@@ -184,6 +194,15 @@ Resources:
                 Condition:
                   StringEquals:
                     iam:PassedToService: ecs-tasks.amazonaws.com
+              - !If
+                - ReviewedGreenhouseEnabled
+                - Effect: Allow
+                  Action: iam:PassRole
+                  Resource: [!Ref EcsReviewedGreenhouseTaskRoleArn, !Ref EcsReviewedGreenhouseExecutionRoleArn]
+                  Condition:
+                    StringEquals:
+                      iam:PassedToService: ecs-tasks.amazonaws.com
+                - !Ref 'AWS::NoValue'
 
   FargateLauncherFunction:
     Type: AWS::Lambda::Function
@@ -208,6 +227,7 @@ Resources:
           ECS_TASK_DEFINITION_ARN: !Ref EcsTaskDefinitionArn
           FARGATE_REAL_SUBMISSION_ENABLED: !Ref EnableReviewedGreenhouseRuns
           ECS_REVIEWED_GREENHOUSE_TASK_DEFINITION_ARN: !Ref EcsReviewedGreenhouseTaskDefinitionArn
+          ECS_REVIEWED_GREENHOUSE_TASK_ROLE_ARN: !Ref EcsReviewedGreenhouseTaskRoleArn
           FARGATE_REVIEWED_OPERATOR_IDS: !Ref ReviewedOperatorIds
           ECS_TASK_ROLE_ARN: !Ref EcsTaskRoleArn
           PRIVATE_SUBNET_IDS: !Join [',', !Ref PrivateSubnetIds]
