@@ -42,6 +42,21 @@ describe("signed private Greenhouse read client", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  it("signs the embed selector as part of the exact private request", async () => {
+    const fetcher = vi.fn(async (target: URL, init: RequestInit) => {
+      expect(target.searchParams.get("resource")).toBe("embed");
+      expect(target.searchParams.get("leaseToken")).toBe(scope.leaseToken);
+      const headers = init.headers as Record<string, string>;
+      expect(headers.authorization).toContain("SignedHeaders=");
+      expect(headers.cookie).toBeUndefined();
+      return reply(target, "<form></form>");
+    });
+    await expect(readPrivateGreenhousePosting(config, scope, "GET", {
+      credentials, fetcher: fetcher as unknown as typeof fetch,
+    }, "embed")).resolves.toEqual(Buffer.from("<form></form>"));
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
   it("rejects wrong endpoint, method, or lease before any request", async () => {
     const fetcher = vi.fn();
     const ports = { credentials, fetcher: fetcher as unknown as typeof fetch };

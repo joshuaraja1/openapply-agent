@@ -122,13 +122,18 @@ export async function handlePrivateGreenhouseRead(event: PrivateReadEvent,
   const candidateId = event.pathParameters?.candidateId;
   const runId = event.pathParameters?.runId;
   const leaseToken = event.queryStringParameters?.leaseToken;
+  const resource = event.queryStringParameters?.resource;
   if (typeof candidateId !== "string" || typeof runId !== "string"
-    || typeof leaseToken !== "string" || !uuid.safeParse(leaseToken).success) return denied(400);
+    || typeof leaseToken !== "string" || !uuid.safeParse(leaseToken).success
+    || resource !== undefined && resource !== "posting" && resource !== "embed"
+    || Object.keys(event.queryStringParameters ?? {}).some(key =>
+      key !== "leaseToken" && key !== "resource")) return denied(400);
   const caller = await authenticatePrivateReadCaller(event, candidateId, runId, db, config);
   if (!caller) return denied(403);
   try {
     const result = await readTrustedGreenhousePosting({ candidateId, runId,
-      leaseToken, method: event.httpMethod }, {
+      leaseToken, method: event.httpMethod,
+      ...(resource === undefined ? {} : { resource }) }, {
       authenticateCaller: async () => caller, loadBinding, fetchOnce });
     if (!result) return denied(403);
     // REST Lambda proxy responses without BinaryMediaTypes must return text.

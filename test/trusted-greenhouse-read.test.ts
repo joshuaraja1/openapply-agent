@@ -134,6 +134,7 @@ const binding: TrustedGreenhouseReadBinding = { candidateId, runId,
   entitlementSk: "ENTITLEMENT#semester#cs_fixture", entitlementRevision: revision };
 const request = { candidateId, runId, leaseToken, method: "GET" as const };
 const html = "<html>Official job</html>";
+const embedUrl = "https://job-boards.greenhouse.io/embed/job_app?for=acme&token=123456";
 function htmlResponse(status = 200, url = postingUrl, contentType = "text/html") {
   const response = new Response(html, { status, headers: { "content-type": contentType } });
   Object.defineProperty(response, "url", { value: url });
@@ -158,6 +159,28 @@ describe("trusted read-only transport", () => {
       method: "GET", redirect: "manual", headers: { accept: "text/html" },
     }));
     expect(ports.loadBinding).toHaveBeenCalledTimes(2);
+  });
+
+  it("derives the exact classic form embed from the reviewed posting", async () => {
+    const ports = readPorts();
+    ports.fetchOnce.mockImplementation(async () => htmlResponse(200, embedUrl));
+    await expect(readTrustedGreenhousePosting({ ...request, resource: "embed" }, ports))
+      .resolves.toMatchObject({ status: 200, url: embedUrl, body: Buffer.from(html) });
+    expect(ports.fetchOnce).toHaveBeenCalledWith(embedUrl, expect.objectContaining({
+      method: "GET", redirect: "manual", headers: { accept: "text/html" },
+    }));
+    expect(ports.loadBinding).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a changed or redirected embed without returning form bytes", async () => {
+    const ports = readPorts();
+    ports.fetchOnce.mockImplementation(async () => htmlResponse(200, `${embedUrl}&other=1`));
+    await expect(readTrustedGreenhousePosting({ ...request, resource: "embed" }, ports))
+      .resolves.toBeNull();
+    ports.fetchOnce.mockImplementation(async () => htmlResponse(200, embedUrl));
+    ports.loadBinding.mockResolvedValueOnce(binding).mockResolvedValueOnce(null);
+    await expect(readTrustedGreenhousePosting({ ...request, resource: "embed" }, ports))
+      .resolves.toBeNull();
   });
 
   it("cannot use POST or an unauthenticated or cross-run caller", async () => {

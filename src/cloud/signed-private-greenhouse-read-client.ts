@@ -44,22 +44,26 @@ function privateBase(config: PrivateGreenhouseReadConfig): URL {
  * derives the employer URL and validates task/run/lease/permit independently. */
 export async function readPrivateGreenhousePosting(config: PrivateGreenhouseReadConfig,
   scope: PrivateGreenhouseReadScope, method: "GET" | "HEAD" = "GET",
-  ports: PrivateGreenhouseReadPorts = {}): Promise<Buffer> {
+  ports: PrivateGreenhouseReadPorts = {},
+  resource: "posting" | "embed" = "posting"): Promise<Buffer> {
   const base = privateBase(config);
   const candidateId = uuid.parse(scope.candidateId);
   const runId = uuid.parse(scope.runId);
   const leaseToken = uuid.parse(scope.leaseToken);
-  if (method !== "GET" && method !== "HEAD") {
+  if ((method !== "GET" && method !== "HEAD")
+    || (resource !== "posting" && resource !== "embed")) {
     throw new Error("Private Greenhouse read method is unavailable");
   }
   const path = `/staging/greenhouse/${candidateId}/${runId}`;
+  const query = { leaseToken, ...(resource === "embed" ? { resource: "embed" } : {}) };
   const signer = new SignatureV4({ service: "execute-api", region: config.region,
     credentials: ports.credentials ?? defaultProvider(), sha256: Sha256 });
   const signed = await signer.sign({ method, protocol: "https:", hostname: base.hostname,
-    path, query: { leaseToken }, headers: { host: base.hostname,
+    path, query, headers: { host: base.hostname,
       accept: "text/html", "accept-encoding": "identity" } });
   const target = new URL(path, base.origin);
   target.searchParams.set("leaseToken", leaseToken);
+  if (resource === "embed") target.searchParams.set("resource", "embed");
   const response = await (ports.fetcher ?? fetch)(target, { method,
     headers: signed.headers, redirect: "manual", credentials: "omit",
     cache: "no-store", signal: AbortSignal.timeout(15_000) });

@@ -32,10 +32,10 @@ const binding: TrustedGreenhouseReadBinding = { candidateId, runId, leaseToken,
   permitApprovedAtEpoch: 1, consentVersion: 1,
   entitlementSk: "ENTITLEMENT#monthly#paid", entitlementRevision: "1" };
 
-function htmlResponse() {
+function htmlResponse(url = binding.postingUrl) {
   const response = new Response("<html>job</html>", { status: 200,
     headers: { "content-type": "text/html" } });
-  Object.defineProperty(response, "url", { value: binding.postingUrl });
+  Object.defineProperty(response, "url", { value: url });
   return response;
 }
 
@@ -93,6 +93,25 @@ describe("private Greenhouse read adapter", () => {
       db, config, loadBinding, fetchOnce);
     expect(head.statusCode).toBe(200);
     expect(head.body).toBe("");
+  });
+
+  it("serves only the derived embed selector and rejects extra query controls", async () => {
+    const embed = "https://job-boards.greenhouse.io/embed/job_app?for=acme&token=12345";
+    const fetchOnce = vi.fn(async () => htmlResponse(embed));
+    const selected = { ...event, queryStringParameters: { leaseToken, resource: "embed" } };
+    const result = await handlePrivateGreenhouseRead(selected, db, config,
+      async () => binding, fetchOnce);
+    expect(result.statusCode).toBe(200);
+    expect(fetchOnce).toHaveBeenCalledWith(embed, expect.objectContaining({ method: "GET" }));
+    fetchOnce.mockClear();
+    for (const queryStringParameters of [
+      { leaseToken, resource: "other" },
+      { leaseToken, resource: "embed", url: "https://evil.example" },
+    ]) {
+      expect((await handlePrivateGreenhouseRead({ ...event, queryStringParameters }, db,
+        config, async () => binding, fetchOnce)).statusCode).toBe(400);
+    }
+    expect(fetchOnce).not.toHaveBeenCalled();
   });
 
   it("rejects non-UTF-8 HTML instead of returning base64 text", async () => {

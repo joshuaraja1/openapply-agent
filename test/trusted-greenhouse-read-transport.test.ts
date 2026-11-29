@@ -3,6 +3,7 @@ import { fetchPinnedGreenhousePostingOnce, pinnedReadOptions,
   type PinnedReadTransport } from "../src/cloud/trusted-greenhouse-read-transport.js";
 
 const url = "https://job-boards.greenhouse.io/acme/jobs/123456";
+const embedUrl = "https://job-boards.greenhouse.io/embed/job_app?for=acme&token=123456";
 const init = { method: "GET", redirect: "manual", headers: { accept: "text/html" },
   signal: AbortSignal.timeout(15_000) } as RequestInit;
 
@@ -35,6 +36,23 @@ describe("pinned Greenhouse read transport", () => {
     await expect(new Promise<string>((resolve, reject) => options.lookup!(destination.hostname,
       { family: 4 }, (error, value) => error ? reject(error) : resolve(value as string))))
       .resolves.toBe(address);
+  });
+
+  it("permits only the canonical same-job classic embed shape", async () => {
+    const transport = fixture();
+    await fetchPinnedGreenhousePostingOnce(embedUrl, init, transport);
+    expect(vi.mocked(transport.getPinned).mock.calls[0]?.[0].href).toBe(embedUrl);
+    for (const attempted of [
+      `${embedUrl}&redirect=https://evil.example`,
+      `${embedUrl}#fragment`,
+      embedUrl.replace("token=123456", "token=bad"),
+      embedUrl.replace("job-boards.greenhouse.io", "job-boards.greenhouse.io.evil.example"),
+      embedUrl.replace("?for=acme&token=123456", "?token=123456&for=acme"),
+    ]) {
+      const denied = fixture();
+      await expect(fetchPinnedGreenhousePostingOnce(attempted, init, denied)).rejects.toThrow();
+      expect(denied.getPinned).not.toHaveBeenCalled();
+    }
   });
 
   it("rejects POST, caller headers, alternate hosts, and mixed DNS before a request", async () => {

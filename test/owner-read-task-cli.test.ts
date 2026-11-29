@@ -30,15 +30,20 @@ function metadataResponse(target: string, overrides: Record<string, unknown> = {
 }
 
 describe("dedicated owner read entry", () => {
-  it("checks exact ECS task identity before requesting one private posting", async () => {
+  it("checks exact ECS task identity before requesting posting and embed", async () => {
     const metadataFetch = vi.fn(async (target: string) => metadataResponse(target));
-    const read = vi.fn(async () => Buffer.from("<title>job</title>"));
+    const read = vi.fn(async (_config: unknown, _scope: unknown, _method: unknown,
+      _ports: unknown, resource: string) =>
+      Buffer.from(resource === "embed" ? "<form></form>" : "<title>job</title>"));
     const digest = await runOwnerReadTask(env, { metadataFetch: metadataFetch as typeof fetch,
       read: read as never });
     expect(digest).toMatch(/^[a-f0-9]{64}$/);
     expect(metadataFetch).toHaveBeenCalledOnce();
     expect(read).toHaveBeenCalledWith(expect.objectContaining({ region: "us-east-1" }),
-      expect.objectContaining({ runId: env.OPENAPPLY_RUN_ID }), "GET");
+      expect.objectContaining({ runId: env.OPENAPPLY_RUN_ID }), "GET", undefined, "posting");
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({ region: "us-east-1" }),
+      expect.objectContaining({ runId: env.OPENAPPLY_RUN_ID }), "GET", undefined, "embed");
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it("fails before read on wrong cluster, task family, or metadata URL", async () => {
