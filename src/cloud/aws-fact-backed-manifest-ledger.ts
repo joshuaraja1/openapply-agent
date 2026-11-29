@@ -16,6 +16,8 @@ import { ManifestVersionRejectedError, type ExactQuestionAnswer,
   type VerifiedProviderMaterials } from "./fact-backed-form-manifest.js";
 import { assertProviderCaptureBinding,
   verifySignedProviderCapture } from "./provider-material-attestation.js";
+import { providerAttemptKey, PROVIDER_ATTEMPT_HOLD_SECONDS,
+  PROVIDER_RECOVERY_PARTITION } from "./provider-material-attempt.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const hex = z.string().regex(/^[a-f0-9]{64}$/);
@@ -204,6 +206,66 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
     } finally { bytes.fill(0); }
   }
 
+  async reserveProviderAttempt(value: VerifiedProviderMaterials,
+    captureArtifactIdInput: string): Promise<void> {
+    const record = providerMaterialsSchema.parse(value);
+    const captureArtifactId = uuid.parse(captureArtifactIdInput);
+    const now = this.nowEpoch();
+    if (!Number.isSafeInteger(now) || now <= 0
+      || now > Number.MAX_SAFE_INTEGER - PROVIDER_ATTEMPT_HOLD_SECONDS
+      || record.expiresAtEpoch <= now) throw new Error("Provider attempt clock unavailable");
+    const key = providerAttemptKey(record.candidateId, record.runId,
+      record.attestationId);
+    await this.db.send(new TransactWriteCommand({ TransactItems: [
+      { ConditionCheck: { TableName: this.ledgerTable,
+        Key: { pk: key.pk, sk: "DELETED" },
+        ConditionExpression: "attribute_not_exists(pk)" } },
+      { ConditionCheck: { TableName: this.ledgerTable,
+        Key: { pk: key.pk, sk: `RUN#${record.runId}` },
+        ConditionExpression: "candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND consentVersion=:version",
+        ExpressionAttributeValues: { ":candidate": record.candidateId,
+          ":run": record.runId, ":job": record.jobKey,
+          ":lead": record.leadId, ":version": record.consentVersion } } },
+      { ConditionCheck: { TableName: this.ledgerTable,
+        Key: { pk: key.pk, sk: `CONSENT#${record.runId}` },
+        ConditionExpression: "#state=:granted AND version=:version AND #scope=:scope",
+        ExpressionAttributeNames: { "#state": "state", "#scope": "scope" },
+        ExpressionAttributeValues: { ":granted": "granted",
+          ":version": record.consentVersion, ":scope": "apply-one-job" } } },
+      { ConditionCheck: { TableName: this.ledgerTable,
+        Key: { pk: key.pk, sk: "LEASE" },
+        ConditionExpression: "runId=:run AND ownerToken=:owner AND expiresAt>:now",
+        ExpressionAttributeValues: { ":run": record.runId,
+          ":owner": record.leaseToken, ":now": now } } },
+      { ConditionCheck: { TableName: this.ledgerTable,
+        Key: { pk: key.pk, sk: `REVIEWED_FORM_ACTION#${record.runId}` },
+        ConditionExpression: "#state=:reviewed AND candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND ownerToken=:owner AND consentVersion=:version AND postUrl=:url AND expiresAtEpoch>:now",
+        ExpressionAttributeNames: { "#state": "state" },
+        ExpressionAttributeValues: { ":reviewed": "reviewed",
+          ":candidate": record.candidateId, ":run": record.runId,
+          ":job": record.jobKey, ":lead": record.leadId,
+          ":owner": record.leaseToken, ":version": record.consentVersion,
+          ":url": record.postUrl, ":now": now } } },
+      { ConditionCheck: { TableName: this.ledgerTable,
+        Key: { pk: key.pk, sk: `REAL_SUBMISSION_PERMIT#${record.runId}` },
+        ConditionExpression: "#state=:approved AND candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND consentVersion=:version AND expiresAtEpoch>:now",
+        ExpressionAttributeNames: { "#state": "state" },
+        ExpressionAttributeValues: { ":approved": "approved",
+          ":candidate": record.candidateId, ":run": record.runId,
+          ":job": record.jobKey, ":lead": record.leadId,
+          ":version": record.consentVersion, ":now": now } } },
+      { Put: { TableName: this.ledgerTable,
+        Item: { ...key, candidateId: record.candidateId, runId: record.runId,
+          attestationId: record.attestationId, captureArtifactId,
+          ...(record.files[0] ? { fileArtifactId: record.files[0].artifactId } : {}),
+          state: "pending", expiresAtEpoch: now + PROVIDER_ATTEMPT_HOLD_SECONDS,
+          approvalRecoveryPk: PROVIDER_RECOVERY_PARTITION,
+          approvalRecoveryDue: now + PROVIDER_ATTEMPT_HOLD_SECONDS,
+          recoveryPass: 0 },
+        ConditionExpression: "attribute_not_exists(pk)" } },
+    ] }));
+  }
+
   async commitProviderMaterials(value: VerifiedProviderMaterials,
     captureArtifactIdInput: string, materialsSha256Input: string): Promise<void> {
     const record = providerMaterialsSchema.parse(value);
@@ -365,6 +427,18 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
           captureArtifactId, state: "attested",
           ...(record.files[0] ? { fileArtifactId: record.files[0].artifactId } : {}) },
         ConditionExpression: "attribute_not_exists(pk)" } },
+      { Update: { TableName: this.ledgerTable,
+        Key: providerAttemptKey(record.candidateId, record.runId,
+          record.attestationId),
+        UpdateExpression: "SET #state=:committed REMOVE approvalRecoveryPk, approvalRecoveryDue, recoveryLeaseToken",
+        ConditionExpression: "#state=:pending AND candidateId=:candidate AND runId=:run AND attestationId=:attestation AND captureArtifactId=:capture AND expiresAtEpoch>:now AND "
+          + (record.files[0] ? "fileArtifactId=:file" : "attribute_not_exists(fileArtifactId)"),
+        ExpressionAttributeNames: { "#state": "state" },
+        ExpressionAttributeValues: { ":pending": "pending", ":committed": "committed",
+          ":candidate": record.candidateId, ":run": record.runId,
+          ":attestation": record.attestationId, ":capture": captureArtifactId,
+          ":now": now,
+          ...(record.files[0] ? { ":file": record.files[0].artifactId } : {}) } } },
     ];
     await this.db.send(new TransactWriteCommand({ TransactItems: checks }));
   }

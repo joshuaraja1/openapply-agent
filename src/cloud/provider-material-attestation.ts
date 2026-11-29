@@ -103,6 +103,9 @@ export interface ProviderMaterialWriterPorts {
     bytes: Uint8Array): Promise<void>;
   putVerifiedJobPdf(candidateId: string, runId: string, artifactId: string,
     bytes: Uint8Array): Promise<void>;
+  /** Durable attempt must exist before either create-only ciphertext write. */
+  reserveProviderAttempt(record: VerifiedProviderMaterials,
+    captureArtifactId: string): Promise<void>;
   /** Atomic create-only row with current run, consent, lease, action, permit,
    * exact lead, and unconfirmed submit intent conditions. */
   commitProviderMaterials(record: VerifiedProviderMaterials,
@@ -165,6 +168,7 @@ export async function issueProviderMaterialAttestation(candidateId: string, runI
   const captureArtifactId = randomUUID();
   const captureBytes = Buffer.from(JSON.stringify({ record, signed }));
   try {
+    await ports.reserveProviderAttempt(record, captureArtifactId);
     await ports.putProviderInputs(candidateId, runId, captureArtifactId, captureBytes);
     if (validatedPdf && pdfArtifactId) {
       await ports.putVerifiedJobPdf(candidateId, runId, pdfArtifactId, validatedPdf);

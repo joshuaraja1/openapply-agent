@@ -1,0 +1,144 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Optional bounded provider material orphan recovery. Disabled by default.
+
+Parameters:
+  EnableProviderRecovery:
+    Type: String
+    AllowedValues: ['false', 'true']
+    Default: 'false'
+  EnableSchedule:
+    Type: String
+    AllowedValues: ['false', 'true']
+    Default: 'false'
+  EnableReservedConcurrency:
+    Type: String
+    AllowedValues: ['false', 'true']
+    Default: 'false'
+  CodeBucket:
+    Type: String
+    Default: ''
+  CodeKey:
+    Type: String
+    Default: ''
+  RunLedgerTableName:
+    Type: String
+    Default: openapply-staging-run-ledger
+    AllowedValues: [openapply-staging-run-ledger]
+  PrivateArtifactBucketName:
+    Type: String
+    Default: ''
+
+Conditions:
+  RecoveryEnabled: !Equals [!Ref EnableProviderRecovery, 'true']
+  ScheduleEnabled: !Equals [!Ref EnableSchedule, 'true']
+  ReserveConcurrency: !Equals [!Ref EnableReservedConcurrency, 'true']
+
+Rules:
+  EnabledConfiguration:
+    RuleCondition: !Equals [!Ref EnableProviderRecovery, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref CodeBucket, '']]
+        AssertDescription: Reviewed Lambda code bucket required.
+      - Assert: !Not [!Equals [!Ref CodeKey, '']]
+        AssertDescription: Reviewed Lambda code key required.
+      - Assert: !Not [!Equals [!Ref PrivateArtifactBucketName, '']]
+        AssertDescription: Private artifact bucket required.
+
+Resources:
+  ProviderRecoveryRole:
+    Type: AWS::IAM::Role
+    Condition: RecoveryEnabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: QueryProviderDueOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerTableName}/index/ApprovalRecoveryDueIndex'
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: ['PROVIDER_DUE']
+                  'Null':
+                    dynamodb:LeadingKeys: 'false'
+        - PolicyName: ReadAndFenceCandidateProviderAttempts
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerTableName}'
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['CANDIDATE#*']
+                  'Null':
+                    dynamodb:LeadingKeys: 'false'
+        - PolicyName: PurgeProviderMaterialVersionsOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucketVersions
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${PrivateArtifactBucketName}'
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - 'candidates/*/runs/*/provider-inputs/*'
+                      - 'candidates/*/runs/*/verified-job-pdfs/*'
+              - Effect: Allow
+                Action: [s3:DeleteObject, s3:DeleteObjectVersion]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${PrivateArtifactBucketName}/candidates/*/runs/*/provider-inputs/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${PrivateArtifactBucketName}/candidates/*/runs/*/verified-job-pdfs/*'
+
+  ProviderRecoveryFunction:
+    Type: AWS::Lambda::Function
+    Condition: RecoveryEnabled
+    Properties:
+      FunctionName: openapply-staging-provider-material-orphan-recovery
+      Runtime: nodejs22.x
+      Handler: aws-provider-material-orphan-recovery-lambda.handler
+      Role: !GetAtt ProviderRecoveryRole.Arn
+      Timeout: 60
+      MemorySize: 256
+      ReservedConcurrentExecutions: !If [ReserveConcurrency, 1, !Ref 'AWS::NoValue']
+      Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey }
+      Environment:
+        Variables:
+          PROVIDER_RECOVERY_ENABLED: 'true'
+          RUN_LEDGER_TABLE_NAME: !Ref RunLedgerTableName
+          PRIVATE_ARTIFACT_BUCKET: !Ref PrivateArtifactBucketName
+
+  ProviderRecoveryRule:
+    Type: AWS::Events::Rule
+    Condition: RecoveryEnabled
+    Properties:
+      Description: Bounded provider material orphan recovery; enable only after hard owner runtime gate.
+      ScheduleExpression: rate(5 minutes)
+      State: !If [ScheduleEnabled, ENABLED, DISABLED]
+      Targets:
+        - Arn: !GetAtt ProviderRecoveryFunction.Arn
+          Id: ProviderRecovery
+
+  ProviderRecoveryPermission:
+    Type: AWS::Lambda::Permission
+    Condition: RecoveryEnabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ProviderRecoveryFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt ProviderRecoveryRule.Arn
+
+Outputs:
+  ProviderRecoveryArn:
+    Condition: RecoveryEnabled
+    Value: !GetAtt ProviderRecoveryFunction.Arn

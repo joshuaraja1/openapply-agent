@@ -47,6 +47,7 @@ function fixture(includePdf = true) {
       profileArtifactId, filename: "resume.pdf", sha256: pdfSha256, bytes: pdf })),
     putProviderInputs: vi.fn(async () => {}),
     putVerifiedJobPdf: vi.fn(async () => {}),
+    reserveProviderAttempt: vi.fn(async () => {}),
     commitProviderMaterials: vi.fn(async () => {}),
   };
   return { payload, ports };
@@ -62,6 +63,7 @@ describe("trusted provider materials", () => {
       sha256: pdfSha256, sizeBytes: pdf.byteLength })]);
     expect(ports.putVerifiedJobPdf).toHaveBeenCalledWith(candidateId, runId,
       issued.files[0]!.artifactId, expect.any(Uint8Array));
+    expect(ports.reserveProviderAttempt).toHaveBeenCalledWith(issued, expect.any(String));
     expect(ports.commitProviderMaterials).toHaveBeenCalledWith(issued,
       expect.any(String), expect.stringMatching(/^[a-f0-9]{64}$/));
   });
@@ -72,6 +74,16 @@ describe("trusted provider materials", () => {
     await expect(issueProviderMaterialAttestation(candidateId, runId,
       trusted, ports, now)).rejects.toThrow("Trusted job PDF source unavailable");
     expect(ports.putProviderInputs).not.toHaveBeenCalled();
+  });
+
+  it("does not write ciphertext if the durable attempt cannot be reserved", async () => {
+    const { ports } = fixture();
+    ports.reserveProviderAttempt = vi.fn(async () => { throw new Error("attempt unavailable"); });
+    await expect(issueProviderMaterialAttestation(candidateId, runId,
+      trusted, ports, now)).rejects.toThrow("attempt unavailable");
+    expect(ports.putProviderInputs).not.toHaveBeenCalled();
+    expect(ports.putVerifiedJobPdf).not.toHaveBeenCalled();
+    expect(ports.commitProviderMaterials).not.toHaveBeenCalled();
   });
 
   it("rejects a signature changed after owner capture", async () => {
