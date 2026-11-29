@@ -158,9 +158,13 @@ export async function startFixtureBrowserOwner(options: {
           adapter = new FixtureBrowserAdapter(options.fixtureBaseUrl, { context });
           adapters.set(sessionId, adapter);
         }
-        return command === "prepare" ? await adapter.prepare(stored.application)
-          : await adapter.submit(stored.application, data.attemptId as string,
-            () => { manager.renewController(ownerId, sessionId, data.token as string, 30_000); });
+        if (command === "prepare") {
+          const prepared = await adapter.prepare(stored.application);
+          stored.application = { ...stored.application, checkpoint: prepared.checkpoint };
+          return prepared;
+        }
+        return adapter.submit(stored.application, data.attemptId as string,
+          () => { manager.renewController(ownerId, sessionId, data.token as string, 30_000); });
       });
     }
     if (command === "find-receipt") {
@@ -180,7 +184,8 @@ export async function startFixtureBrowserOwner(options: {
       if (!ids(data.token)) throw new Error("Handoff token required");
       return manager.runHandoffAction(ownerId, sessionId, data.token, async page => {
         await page.goto(`${options.fixtureBaseUrl}/apply/${stored.application.jobId}/review?applicationId=${stored.application.id}`);
-        await page.getByRole("button", { name: "I completed the simulated challenge" }).click();
+        manager.assertHandoffActive(ownerId, sessionId, data.token as string);
+        await page.getByRole("button", { name: "I completed the simulated challenge" }).click({ timeout: 5000 });
         await page.locator("#challenge").waitFor({ state: "detached" });
         return { resolved: true, simulation: true };
       });

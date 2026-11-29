@@ -79,4 +79,34 @@ describe("independent browser session manager", () => {
     })).rejects.toThrow("Stale browser controller");
     expect(externalSubmitCount).toBe(0);
   });
+
+  it("rejects a delayed human challenge click after handoff expiry", async () => {
+    let time = 1_000;
+    const { manager } = fixture(() => time);
+    const session = await manager.open("person-1", "application-a", { profileDirectory: "/tmp/a" });
+    const handoff = manager.acquireHandoff("person-1", session.id, 1_000);
+    let challengeClicks = 0;
+    await expect(manager.runHandoffAction("person-1", session.id, handoff.token, async () => {
+      time += 1_001;
+      manager.assertHandoffActive("person-1", session.id, handoff.token);
+      challengeClicks++;
+    })).rejects.toThrow("Handoff access expired or revoked");
+    expect(challengeClicks).toBe(0);
+  });
+
+  it("retains an expired session record if browser cleanup fails and retries cleanup", async () => {
+    let time = 1_000;
+    let closes = 0;
+    const launch = vi.fn(async (): Promise<BrowserRuntime> => ({
+      context: { newPage: async () => ({ url: () => "about:blank" }) } as unknown as BrowserContext,
+      async close() { closes++; if (closes === 1) throw new Error("transient close failure"); },
+    }));
+    const manager = new LocalBrowserSessionManager(launch, () => time, 1, 100);
+    const session = await manager.open("person-1", "application-a", { profileDirectory: "/tmp/a" });
+    time += 101;
+    await expect(manager.sweepExpired()).rejects.toThrow("transient close failure");
+    expect(closes).toBe(1);
+    expect(await manager.sweepExpired()).toEqual([session.id]);
+    expect(closes).toBe(2);
+  });
 });

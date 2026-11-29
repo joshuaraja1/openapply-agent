@@ -66,7 +66,8 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("separate browser own
     try {
       const pdf = await PDFDocument.create(); pdf.addPage();
       const resumePath = join(root, "fictional-resume.pdf");
-      await writeFile(resumePath, await pdf.save());
+      const originalResume = await pdf.save();
+      await writeFile(resumePath, originalResume);
       const applicant = { name: "Avery Example", email: "avery@example.invalid" };
       const a: FixtureApplication = { id: "application-a", jobId: "fixture-a", applicant, resumePath };
       const b: FixtureApplication = { id: "application-b", jobId: "fixture-b", applicant, resumePath };
@@ -116,6 +117,12 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("separate browser own
 
       const preparedAgain = await worker(started.url, token, "fictional-user", aSession.id, "prepare") as { kind: string };
       expect(preparedAgain.kind).toBe("ready");
+      const alteredPdf = await PDFDocument.create(); alteredPdf.addPage([250, 250]);
+      await writeFile(resumePath, await alteredPdf.save());
+      await expect(worker(started.url, token, "fictional-user", aSession.id, "submit", "attempt-a"))
+        .rejects.toThrow("Fixture resume changed after preparation");
+      expect(fixture.submissionRequests.get(a.id)).toBeUndefined();
+      await writeFile(resumePath, originalResume);
       const receiptA = await worker(started.url, token, "fictional-user", aSession.id,
         "submit", "attempt-a") as { jobId: string };
       expect(receiptA.jobId).toBe("fixture-a");

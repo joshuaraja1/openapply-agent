@@ -34,6 +34,9 @@ worker submit B, simulates a worker dying while it holds A's short lease, reject
 the stale token after expiry, performs an exclusive simulated human handoff,
 and starts a later worker to submit A once. A second case joins the owner RPC
 to the durable SQLite journal across three worker process lifetimes.
+The owner retains the prepared PDF hash and rejects a changed résumé before
+its fixture Submit click. Delayed controller and handoff checks prevent fixture
+actions once their corresponding lease or handoff has expired.
 
 This local proof has a single trusted fictional owner and a simulated handoff
 action. It is not a production tenant-authenticated service, remote browser UI,
@@ -42,3 +45,8 @@ restart-durable; after an owner crash, the workflow must reconstruct a browser
 from its saved checkpoint. Production deployment needs authenticated user
 handoff, stricter network isolation, encrypted profile storage, owner recovery,
 and independent security validation before any real submission is enabled.
+The fixture Submit RPC currently trusts a worker-supplied attempt ID and does
+not independently validate a journal-backed submit permit. It must not be
+reused for a real employer site until the owner verifies a durable, scoped
+submission authorization bound to the exact application, job, profile and
+document versions, and attempt ID.
