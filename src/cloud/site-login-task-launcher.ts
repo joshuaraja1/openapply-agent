@@ -191,7 +191,8 @@ export class DynamoSiteLoginLaunchStore {
  * is released only after exact identity checks and a STOPPED description. */
 export async function reconcileSiteLoginSlot(config: SiteLoginLaunchConfig,
   ports: { store: Pick<DynamoSiteLoginLaunchStore,
-    "readSlot" | "read" | "markStopped">; ecs: Pick<ECSClient, "send"> }
+    "readSlot" | "read" | "markStopped">; ecs: Pick<ECSClient, "send"> },
+  options: { forceStop?: boolean; nowEpoch?: number } = {}
 ): Promise<"clear" | "pending" | "stopped"> {
   const occupied = await ports.store.readSlot();
   if (!occupied) return "clear";
@@ -201,6 +202,13 @@ export async function reconcileSiteLoginSlot(config: SiteLoginLaunchConfig,
   const row = await ports.store.read(scope);
   if (!row || row.clientToken !== occupied.clientToken
     || row.state === "stopped") throw new Error("Site login slot disagrees with reservation");
+  const nowEpoch = options.nowEpoch ?? Math.floor(Date.now() / 1000);
+  if (!Number.isSafeInteger(nowEpoch) || nowEpoch < 1) throw new Error("Invalid reconcile clock");
+  // A healthy admitted handoff owns this slot until its task exits. Only a
+  // deletion barrier or expiry may interrupt that browser session.
+  if (!options.forceStop && row.state === "started" && row.expiresAtEpoch > nowEpoch) {
+    return "pending";
+  }
   let observedArn = row.taskArn;
   if (!observedArn) {
     const listed = await ports.ecs.send(new ListTasksCommand({ cluster: config.clusterArn,
@@ -245,7 +253,7 @@ export async function stopCandidateSiteLoginTasks(candidateIdInput: string,
   const candidateId = uuid.parse(candidateIdInput);
   const occupied = await ports.store.readSlot();
   if (!occupied || occupied.candidateId !== candidateId) return "stopped";
-  const outcome = await reconcileSiteLoginSlot(config, ports);
+  const outcome = await reconcileSiteLoginSlot(config, ports, { forceStop: true });
   return outcome === "pending" ? "pending" : "stopped";
 }
 

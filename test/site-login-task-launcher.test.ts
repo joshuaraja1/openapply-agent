@@ -143,6 +143,19 @@ describe("disabled site login ECS launcher", () => {
       { ...config, enabled: false }, { store, ecs } as never)).toBe("stopped");
   });
 
+  it("does not interrupt a healthy started sign-in during a routine sweep", async () => {
+    const clientToken = createHash("sha256")
+      .update(`site-login:${scope.candidateId}:${scope.handoffId}`).digest("hex");
+    const store = { readSlot: vi.fn(async () => ({ ...scope, clientToken })),
+      read: vi.fn(async () => ({ ...scope, state: "started", clientToken,
+        taskArn, createdAtEpoch: now, expiresAtEpoch: now + 600 })),
+      markStopped: vi.fn() };
+    const ecs = { send: vi.fn() };
+    expect(await reconcileSiteLoginSlot(config, { store, ecs } as never,
+      { nowEpoch: now + 100 })).toBe("pending");
+    expect(ecs.send).not.toHaveBeenCalled();
+  });
+
   it("stops an exact bound task and waits for ECS STOPPED before deletion", async () => {
     const clientToken = createHash("sha256")
       .update(`site-login:${scope.candidateId}:${scope.handoffId}`).digest("hex");

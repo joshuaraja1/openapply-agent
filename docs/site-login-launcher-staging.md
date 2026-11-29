@@ -38,7 +38,8 @@ Before enabling this path:
 3. Add a private, authenticated live browser handoff and user click for Save.
    Never log private registration or capture events.
 4. Schedule `reconcileSiteLoginSlot` and wire
-   `stopCandidateSiteLoginTasks` into deletion. The library discovers a task
+   `stopCandidateSiteLoginTasks` and `EcsExactSiteSignInTaskStop` into deletion.
+   Routine sweeps leave a healthy, unexpired started handoff running. The library discovers a task
    after an ambiguous RunTask response using the deterministic start marker,
    verifies its exact definition and tags, requests stop, and releases the slot
    only after ECS reports `STOPPED`. If no task is found, it retains the slot
