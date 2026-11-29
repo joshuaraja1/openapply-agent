@@ -124,6 +124,9 @@ test("accepts only the exact regional S3 gateway route", () => {
     PolicyDocument: JSON.stringify({ Statement: [{ Effect: "Allow", Principal: "*",
       Action: "s3:GetObject",
       Resource: `arn:aws:s3:::prod-${region}-starport-layer-bucket/*` }] }) }] };
+  s.managedPrefixList = { PrefixLists: [{ PrefixListId: "pl-123",
+    PrefixListName: `com.amazonaws.${region}.s3`, OwnerId: "AWS",
+    State: "create-complete" }] };
   s.routes.RouteTables[0].Routes.push({ DestinationPrefixListId: "pl-123",
     GatewayId: "vpce-123", State: "active" });
   assert.doesNotThrow(() => assertDedicatedOwnerDnsBoundary(s));
@@ -144,6 +147,9 @@ test("requires VPC-local private endpoints owned by the service stack", () => {
     PolicyDocument: JSON.stringify({ Statement: [{ Effect: "Allow", Principal: "*",
       Action: "s3:GetObject",
       Resource: `arn:aws:s3:::prod-${region}-starport-layer-bucket/*` }] }) }] };
+  s.managedPrefixList = { PrefixLists: [{ PrefixListId: "pl-s3",
+    PrefixListName: `com.amazonaws.${region}.s3`, OwnerId: "AWS",
+    State: "create-complete" }] };
   s.routes.RouteTables[0].Routes.push({ DestinationPrefixListId: "pl-s3",
     GatewayId: "vpce-s3", State: "active" });
   s.services = {
@@ -168,5 +174,24 @@ test("requires VPC-local private endpoints owned by the service stack", () => {
   };
   assert.doesNotThrow(() => assertDedicatedOwnerDnsBoundary(s));
   s.services.endpoints.VpcEndpoints[0].VpcId = "vpc-other";
+  assert.throws(() => assertDedicatedOwnerDnsBoundary(s));
+});
+
+test("rejects a gateway route without the exact AWS-owned regional S3 prefix list", () => {
+  const s = fixture();
+  s.gateway = { VpcEndpoints: [{ VpcEndpointId: "vpce-s3", VpcId: vpcId,
+    VpcEndpointType: "Gateway", State: "available",
+    ServiceName: `com.amazonaws.${region}.s3`, RouteTableIds: ["rtb-12345678"],
+    PolicyDocument: JSON.stringify({ Statement: [{ Effect: "Allow", Principal: "*",
+      Action: "s3:GetObject", Resource: `arn:aws:s3:::prod-${region}-starport-layer-bucket/*` }] }) }] };
+  s.routes.RouteTables[0].Routes.push({ DestinationPrefixListId: "pl-s3",
+    GatewayId: "vpce-s3", State: "active" });
+  s.managedPrefixList = { PrefixLists: [{ PrefixListId: "pl-s3",
+    PrefixListName: `com.amazonaws.${region}.s3`, OwnerId: "AWS", State: "create-complete" }] };
+  assert.doesNotThrow(() => assertDedicatedOwnerDnsBoundary(s));
+  s.managedPrefixList.PrefixLists[0].OwnerId = accountId;
+  assert.throws(() => assertDedicatedOwnerDnsBoundary(s));
+  s.managedPrefixList.PrefixLists[0].OwnerId = "AWS";
+  s.managedPrefixList.PrefixLists[0].PrefixListName = `com.amazonaws.${region}.dynamodb`;
   assert.throws(() => assertDedicatedOwnerDnsBoundary(s));
 });

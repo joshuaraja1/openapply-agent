@@ -75,7 +75,7 @@ export function assertDedicatedOwnerDnsBoundary(snapshot) {
         && row.Groups?.length === 1 && row.Groups[0].GroupId === serviceOutputs.EndpointSecurityGroupId;
     }), "private interface endpoints are absent or changed");
     assert(serviceOutputs.S3GatewayEndpointId === gateway?.VpcEndpointId
-      && serviceOutputs.S3PrefixListId === gateway.PrefixListId
+      && serviceOutputs.S3PrefixListId === snapshot.managedPrefixList?.PrefixLists?.[0]?.PrefixListId
       && snapshot.services.resources?.StackResources?.some(item =>
         item.LogicalResourceId === "EcrLayerGatewayEndpoint"
           && item.PhysicalResourceId === gateway.VpcEndpointId),
@@ -100,6 +100,7 @@ export function assertDedicatedOwnerDnsBoundary(snapshot) {
     && route.GatewayId === "local" && route.State === "active");
   const gatewayRoute = routeList.find(route => route.DestinationPrefixListId
     && route.GatewayId === gateway?.VpcEndpointId && route.State === "active");
+  const managedPrefix = snapshot.managedPrefixList?.PrefixLists?.[0];
   assert(Array.isArray(routes) && routes.length === 1
     && routes[0].VpcId === vpcId
     && routes[0].Associations?.some(item => item.SubnetId === subnetId
@@ -110,7 +111,9 @@ export function assertDedicatedOwnerDnsBoundary(snapshot) {
       && gateway.State === "available"
       && gateway.ServiceName === `com.amazonaws.${snapshot.region}.s3`
       && gateway.RouteTableIds?.includes(routes[0].RouteTableId)
-      && gatewayRoute.DestinationPrefixListId === gateway.PrefixListId
+      && managedPrefix?.PrefixListId === gatewayRoute.DestinationPrefixListId
+      && managedPrefix.PrefixListName === `com.amazonaws.${snapshot.region}.s3`
+      && managedPrefix.OwnerId === "AWS" && managedPrefix.State === "create-complete"
       && gatewayStatements?.length === 1
       && gatewayStatements[0].Effect === "Allow"
       && gatewayStatements[0].Principal === "*"
@@ -217,6 +220,8 @@ export function readDedicatedOwnerDnsBoundary(stackName, region, privateServices
         "--group-ids", serviceOutputs.EndpointSecurityGroupId),
     };
   }
+  const prefixListId = servicesSnapshot?.stack?.Outputs?.find(row =>
+    row.OutputKey === "S3PrefixListId")?.OutputValue;
   return { stack,
     region, accountId,
     gateway,
@@ -226,6 +231,8 @@ export function readDedicatedOwnerDnsBoundary(stackName, region, privateServices
     subnet: aws(region, "ec2", "describe-subnets", "--subnet-ids", subnetId),
     routes: aws(region, "ec2", "describe-route-tables", "--filters",
       `Name=association.subnet-id,Values=${subnetId}`),
+    managedPrefixList: prefixListId ? aws(region, "ec2", "describe-managed-prefix-lists",
+      "--prefix-list-ids", prefixListId) : undefined,
     association: aws(region, "route53resolver", "get-firewall-rule-group-association",
       "--firewall-rule-group-association-id", outputs.OwnerDnsFirewallAssociationId),
     allAssociations: aws(region, "route53resolver", "list-firewall-rule-group-associations",
