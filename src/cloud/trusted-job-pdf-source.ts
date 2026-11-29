@@ -83,6 +83,9 @@ export async function renderTrustedJobPdf(run: FactBackedRun, ports: TrustedJobP
   try { candidate = parseApprovedHostedProfile(profileBytes, expected.candidateId); }
   finally { profileBytes.fill(0); }
   const work = await mkdtemp(join(root, "trusted-job-pdf-"));
+  // Keep ownership of the plaintext buffer through file close and removal of
+  // the temporary work tree. Either operation can fail after a successful read.
+  let bytes = Buffer.alloc(0);
   try {
     const source = createJakeResumeSource(await readBundledJakeTemplate(), job, candidate);
     const rendered = await (ports.renderResume ?? ((resume, discovered, profile, directory) =>
@@ -98,7 +101,6 @@ export async function renderTrustedJobPdf(run: FactBackedRun, ports: TrustedJobP
     // O_NOFOLLOW closes the lstat/readFile path-swap gap. The work directory
     // and its parent are private, so another principal cannot rename them.
     const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-    let bytes = Buffer.alloc(0);
     try {
       const file = await handle.stat();
       if (!file.isFile() || file.size < 100 || file.size > MAX_PROVIDER_PDF_BYTES) {
@@ -116,28 +118,34 @@ export async function renderTrustedJobPdf(run: FactBackedRun, ports: TrustedJobP
       if (extra.bytesRead !== 0 || after.size !== file.size) {
         throw new Error("Trusted job PDF changed during read");
       }
-    } catch (error) { bytes.fill(0); throw error;
     } finally { await handle.close(); }
-    try {
-      if (bytes.subarray(0, 5).toString("ascii") !== "%PDF-"
-        || createHash("sha256").update(bytes).digest("hex") !== rendered.pdfSha256) {
-        throw new Error("Trusted job PDF changed after verification");
-      }
-      const [stillCurrent, stillLead] = await Promise.all([
-        ports.loadCurrentRun(expected.candidateId, expected.runId),
-        ports.loadOfficialLead(expected.leadId),
-      ]);
-      if (!stillCurrent || !sameRun(expected, stillCurrent) || !stillLead
-        || stillLead.leadId !== expected.leadId
-        || stillLead.embeddedApplicationUrl !== undefined
-        || officialLeadReviewFingerprint(stillLead) !== leadFingerprint) {
-        throw new Error("Trusted job PDF run or lead changed during render");
-      }
-      boundJob(stillLead, expected.job, now());
-      return { candidateId: expected.candidateId, runId: expected.runId,
-        jobKey: officialJobKey(expected.job), leadId: expected.leadId,
-        profileArtifactId: expected.profileArtifactId,
-        filename: "resume.pdf", sha256: rendered.pdfSha256, bytes };
-    } catch (error) { bytes.fill(0); throw error; }
-  } finally { await rm(work, { recursive: true, force: true }); }
+    if (bytes.subarray(0, 5).toString("ascii") !== "%PDF-"
+      || createHash("sha256").update(bytes).digest("hex") !== rendered.pdfSha256) {
+      throw new Error("Trusted job PDF changed after verification");
+    }
+    const [stillCurrent, stillLead] = await Promise.all([
+      ports.loadCurrentRun(expected.candidateId, expected.runId),
+      ports.loadOfficialLead(expected.leadId),
+    ]);
+    if (!stillCurrent || !sameRun(expected, stillCurrent) || !stillLead
+      || stillLead.leadId !== expected.leadId
+      || stillLead.embeddedApplicationUrl !== undefined
+      || officialLeadReviewFingerprint(stillLead) !== leadFingerprint) {
+      throw new Error("Trusted job PDF run or lead changed during render");
+    }
+    boundJob(stillLead, expected.job, now());
+    const result = { candidateId: expected.candidateId, runId: expected.runId,
+      jobKey: officialJobKey(expected.job), leadId: expected.leadId,
+      profileArtifactId: expected.profileArtifactId,
+      filename: "resume.pdf", sha256: rendered.pdfSha256, bytes };
+    // Transfer buffer ownership only after cleanup succeeds. A failed rm
+    // must not discard the result while leaving its plaintext allocated.
+    await rm(work, { recursive: true, force: true });
+    return result;
+  } catch (error) {
+    bytes.fill(0);
+    // Preserve the primary failure while still attempting to remove secrets.
+    await rm(work, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
 }
