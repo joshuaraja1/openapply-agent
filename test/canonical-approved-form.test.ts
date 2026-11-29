@@ -11,12 +11,17 @@ const leaseToken = "00000000-0000-4000-8000-000000000003";
 const leadId = "00000000-0000-4000-8000-000000000004";
 const postUrl = "https://boards.greenhouse.io/acme/jobs/123/apply";
 const job = { provider: "greenhouse", employerId: "acme", requisitionId: "123" };
-const binding: TrustedPostBinding = { candidateId, runId, leaseToken, leadId, job,
+const binding: TrustedPostBinding = { candidateId, runId, subjectId: "user-1", leaseToken, leadId, job,
   leadVerifiedAtEpoch: 1, reviewedLeadFingerprint: "a".repeat(64), consentVersion: 7,
   taskDefinitionArn: "arn:aws:ecs:us-east-1:123456789012:task-definition/reviewed:1",
-  permitApprovedBy: "reviewer", formActionApprovedBy: "reviewer",
+  permitApprovedBy: "reviewer", permitReviewedPostingUrl: "https://boards.greenhouse.io/acme/jobs/123",
+  permitApprovedAtEpoch: 1, formActionApprovedBy: "reviewer",
   formActionReviewedAtEpoch: 1, postUrl,
-  receiptArtifactId: "00000000-0000-4000-8000-000000000005" };
+  receiptArtifactId: "00000000-0000-4000-8000-000000000005",
+  entitlement: { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#free-grant#fixture",
+    record: { kind: "free-grant", subjectId: "user-1", grantId: "fixture",
+      approvedBy: "staging", startsAt: "2020-01-01T00:00:00Z",
+      endsAt: "2099-01-01T00:00:00Z", revokedAt: null } } };
 const manifest = { candidateId, runId, leaseToken, jobKey: officialJobKey(job), leadId,
   consentVersion: 7, postUrl, answers: [{ name: "first_name", value: "Taylor Smith" }],
   providerTokens: [{ name: "authenticity_token", value: "abc+123" }], files: [], cookie: "session=known" };
