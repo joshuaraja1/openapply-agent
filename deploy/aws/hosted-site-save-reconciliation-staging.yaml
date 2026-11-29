@@ -1,0 +1,179 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disabled staging recovery for consented hosted site-session saves
+Parameters:
+  EnableReconciliation:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  EnableSchedule:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  EcsClusterArn:
+    Type: String
+    Default: ''
+  SiteSignInTaskDefinitionArn:
+    Type: String
+    Default: ''
+  RunLedgerTableName:
+    Type: String
+    Default: openapply-staging-run-ledger
+    AllowedValues: [openapply-staging-run-ledger]
+  SiteSessionRegistryTableName:
+    Type: String
+    Default: openapply-staging-site-sessions
+    AllowedValues: [openapply-staging-site-sessions]
+  ArtifactBucket:
+    Type: String
+    Default: disabled-not-configured-bucket
+  CandidateKmsKeyArn:
+    Type: String
+    Default: arn:aws:kms:us-east-1:000000000000:key/00000000-0000-4000-8000-000000000000
+  CodeBucket:
+    Type: String
+    Default: disabled-not-configured-code-bucket
+  CodeKey:
+    Type: String
+    Default: disabled/not-configured.zip
+  CodeObjectVersion:
+    Type: String
+    Default: disabled
+  CodeSha256:
+    Type: String
+    Default: ''
+  ReservedConcurrentExecutions:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    MaxValue: 1
+Conditions:
+  Enabled: !Equals [!Ref EnableReconciliation, 'true']
+  ReserveConcurrency: !Equals [!Ref ReservedConcurrentExecutions, 1]
+  ScheduleEnabled: !And
+    - !Condition Enabled
+    - !Equals [!Ref EnableSchedule, 'true']
+Rules:
+  EnabledConfiguration:
+    RuleCondition: !Equals [!Ref EnableReconciliation, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref EcsClusterArn, '']]
+        AssertDescription: Exact staging ECS cluster is required.
+      - Assert: !Not [!Equals [!Ref SiteSignInTaskDefinitionArn, '']]
+        AssertDescription: Reviewed separate sign-in task definition is required.
+      - Assert: !Not [!Equals [!Ref ArtifactBucket, 'disabled-not-configured-bucket']]
+        AssertDescription: Private versioned site-session artifact bucket is required.
+      - Assert: !Not [!Equals [!Ref CandidateKmsKeyArn, 'arn:aws:kms:us-east-1:000000000000:key/00000000-0000-4000-8000-000000000000']]
+        AssertDescription: Exact candidate envelope KMS key ARN is required.
+      - Assert: !Not [!Equals [!Ref CodeBucket, 'disabled-not-configured-code-bucket']]
+        AssertDescription: Reviewed versioned code bucket is required.
+      - Assert: !Not [!Equals [!Ref CodeKey, 'disabled/not-configured.zip']]
+        AssertDescription: Reviewed code key is required.
+      - Assert: !Not [!Equals [!Ref CodeObjectVersion, 'disabled']]
+        AssertDescription: Exact immutable code object version is required.
+      - Assert: !Not [!Equals [!Ref CodeSha256, '']]
+        AssertDescription: Reviewed code ZIP digest and preflight evidence are required.
+  ScheduleConfiguration:
+    RuleCondition: !Equals [!Ref EnableSchedule, 'true']
+    Assertions:
+      - Assert: !Equals [!Ref EnableReconciliation, 'true']
+        AssertDescription: The reconciliation Lambda must be reviewed and enabled first.
+Resources:
+  ReconciliationRole:
+    Type: AWS::IAM::Role
+    Condition: Enabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ExactSiteSaveRecovery
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem, dynamodb:ConditionCheckItem]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${SiteSessionRegistryTableName}'
+              - Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${SiteSessionRegistryTableName}/index/LifecycleDueIndex'
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:UpdateItem, dynamodb:ConditionCheckItem]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerTableName}'
+              - Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerTableName}/index/gsi1'
+              - Effect: Allow
+                Action: [ecs:DescribeTasks, ecs:StopTask]
+                Resource: !Sub
+                  - 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${ClusterName}/*'
+                  - ClusterName: !Select [1, !Split ['cluster/', !Ref EcsClusterArn]]
+                Condition:
+                  ArnEquals:
+                    ecs:cluster: !Ref EcsClusterArn
+              - Effect: Allow
+                Action: s3:ListBucketVersions
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucket}'
+                Condition:
+                  StringLike:
+                    s3:prefix: 'candidates/*/site-sessions/*'
+              - Effect: Allow
+                Action: [s3:GetObject, s3:DeleteObject, s3:DeleteObjectVersion]
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucket}/candidates/*/site-sessions/*'
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Ref CandidateKmsKeyArn
+                Condition:
+                  StringEquals:
+                    'kms:EncryptionContext:application': openapply
+                    'kms:EncryptionContext:version': '1'
+                    'kms:EncryptionContext:purpose': site-session
+                  'Null':
+                    'kms:EncryptionContext:candidateId': 'false'
+                    'kms:EncryptionContext:artifactId': 'false'
+  ReconciliationFunction:
+    Type: AWS::Lambda::Function
+    Condition: Enabled
+    Properties:
+      FunctionName: openapply-staging-site-save-reconciliation
+      Runtime: nodejs22.x
+      Handler: aws-site-save-reconciliation-lambda.handler
+      Role: !GetAtt ReconciliationRole.Arn
+      Timeout: 600
+      MemorySize: 256
+      ReservedConcurrentExecutions: !If [ReserveConcurrency, 1, !Ref 'AWS::NoValue']
+      Code:
+        S3Bucket: !Ref CodeBucket
+        S3Key: !Ref CodeKey
+        S3ObjectVersion: !Ref CodeObjectVersion
+      Environment:
+        Variables:
+          ENABLE_SITE_SAVE_RECONCILIATION: 'true'
+          ECS_CLUSTER_ARN: !Ref EcsClusterArn
+          SITE_SIGN_IN_TASK_DEFINITION_ARN: !Ref SiteSignInTaskDefinitionArn
+          RUN_LEDGER_TABLE_NAME: !Ref RunLedgerTableName
+          SITE_SESSION_REGISTRY_TABLE: !Ref SiteSessionRegistryTableName
+          ARTIFACT_BUCKET: !Ref ArtifactBucket
+          CANDIDATE_KMS_KEY_ARN: !Ref CandidateKmsKeyArn
+  ReconciliationRule:
+    Type: AWS::Events::Rule
+    Condition: Enabled
+    Properties:
+      Description: Bounded exact-site save recovery; schedule remains off until staging proof.
+      ScheduleExpression: rate(5 minutes)
+      State: !If [ScheduleEnabled, ENABLED, DISABLED]
+      Targets:
+        - Arn: !GetAtt ReconciliationFunction.Arn
+          Id: SiteSaveRecovery
+  ReconciliationPermission:
+    Type: AWS::Lambda::Permission
+    Condition: Enabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ReconciliationFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt ReconciliationRule.Arn
