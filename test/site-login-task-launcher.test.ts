@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { DescribeTasksCommand, ListTasksCommand, RunTaskCommand,
   StopTaskCommand } from "@aws-sdk/client-ecs";
-import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, TransactGetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { DynamoSiteLoginLaunchStore, EcsExactSiteSignInTaskStop,
   launchSiteLoginTask, reconcileSiteLoginSlot,
   stopCandidateSiteLoginTasks,
@@ -57,10 +57,10 @@ describe("disabled site login ECS launcher", () => {
       cluster: config.clusterArn, taskDefinition: config.taskDefinitionArn,
       networkConfiguration: { awsvpcConfiguration: { assignPublicIp: "DISABLED" } } });
     expect(command.input.tags).toEqual(expect.arrayContaining([
-      { key: "openapply:purpose", value: "site-login" },
-      { key: "openapply:candidate", value: scope.candidateId },
-      { key: "openapply:handoff", value: scope.handoffId },
-      { key: "openapply:site", value: scope.siteHost },
+      { key: "openapply-purpose", value: "site-sign-in" },
+      { key: "openapply-candidate-id", value: scope.candidateId },
+      { key: "openapply-handoff-id", value: scope.handoffId },
+      { key: "openapply-site-host", value: scope.siteHost },
     ]));
     expect(JSON.stringify(command.input)).not.toMatch(/PRIVATE KEY|captureNonce|capturePublicKey/i);
     expect(store.markStarted).toHaveBeenCalledWith(scope, taskArn, expect.any(Number));
@@ -79,7 +79,7 @@ describe("disabled site login ECS launcher", () => {
 
   it("never relaunches a reserved handoff after an ambiguous response", async () => {
     const store = { reserve: vi.fn(async () => "existing"),
-      read: vi.fn(async () => ({ state: "reserved" })) };
+      assertAdmitted: vi.fn(async () => ({ state: "reserved" })) };
     const ecs = { send: vi.fn() };
     expect(await launchSiteLoginTask(scope, config, { store, ecs } as never, now))
       .toEqual({ state: "pending" });
@@ -99,10 +99,10 @@ describe("disabled site login ECS launcher", () => {
       taskDefinitionArn: config.taskDefinitionArn,
       startedBy: clientToken.slice(0, 32),
       lastStatus: "RUNNING", tags: [
-        { key: "openapply:purpose", value: "site-login" },
-        { key: "openapply:candidate", value: scope.candidateId },
-        { key: "openapply:handoff", value: scope.handoffId },
-        { key: "openapply:site", value: scope.siteHost },
+        { key: "openapply-purpose", value: "site-sign-in" },
+        { key: "openapply-candidate-id", value: scope.candidateId },
+        { key: "openapply-handoff-id", value: scope.handoffId },
+        { key: "openapply-site-host", value: scope.siteHost },
       ] };
     const ecs = { send: vi.fn(async (command: unknown) => {
       if (command instanceof RunTaskCommand) throw new Error("response lost");
@@ -116,13 +116,49 @@ describe("disabled site login ECS launcher", () => {
       .rejects.toThrow("response lost");
     expect(ecs.send.mock.calls.some(call => call[0] instanceof StopTaskCommand)).toBe(true);
     expect(store.markStopped).not.toHaveBeenCalled();
-    const replayStore = { ...store, reserve: vi.fn(async () => "existing") };
+    const replayStore = { ...store, reserve: vi.fn(async () => "existing"),
+      assertAdmitted: vi.fn(async () => row) };
     expect(await launchSiteLoginTask(scope, config,
       { store: replayStore, ecs } as never, now))
       .toEqual({ state: "pending" });
     expect(ecs.send.mock.calls.filter(call => call[0] instanceof RunTaskCommand)).toHaveLength(1);
     expect(await reconcileSiteLoginSlot(config, { store, ecs } as never)).toBe("stopped");
     expect(store.markStopped).toHaveBeenCalledWith(scope, clientToken);
+  });
+
+  it("rechecks deletion, pending intent, expiry, and slot before returning an existing task", async () => {
+    const clientToken = createHash("sha256")
+      .update(`site-login:${scope.candidateId}:${scope.handoffId}`).digest("hex");
+    const launch = { ...scope, pk: `CANDIDATE#${scope.candidateId}`,
+      sk: `SITE_LOGIN_TASK#${scope.handoffId}`, state: "started", clientToken,
+      taskArn, createdAtEpoch: now - 100, expiresAtEpoch: now + 500 };
+    const occupied = { pk: "LAUNCHER#staging", sk: "SITE_LOGIN_SLOT#0",
+      ...scope, clientToken };
+    const intent = { ...scope, state: "pending", expiresAtEpoch: now + 500 };
+    let deleted: Record<string, unknown> | undefined;
+    let currentIntent = intent;
+    const send = vi.fn(async (command: unknown) => {
+      if (command instanceof GetCommand) return { Item: launch };
+      if (command instanceof TransactGetCommand) return { Responses: [
+        { Item: deleted }, { Item: currentIntent }, { Item: launch }, { Item: occupied },
+      ] };
+      throw new Error("unexpected command");
+    });
+    const store = new DynamoSiteLoginLaunchStore({ send } as never);
+    const ecs = { send: vi.fn() };
+    expect(await launchSiteLoginTask(scope, config, { store, ecs } as never, now))
+      .toEqual({ state: "started", taskArn });
+    deleted = { pk: `CANDIDATE#${scope.candidateId}`, sk: "DELETED" };
+    await expect(launchSiteLoginTask(scope, config, { store, ecs } as never, now))
+      .rejects.toThrow("handoff unavailable");
+    deleted = undefined;
+    currentIntent = { ...intent, expiresAtEpoch: now };
+    await expect(launchSiteLoginTask(scope, config, { store, ecs } as never, now))
+      .rejects.toThrow("handoff unavailable");
+    currentIntent = { ...intent, state: "consented" };
+    await expect(launchSiteLoginTask(scope, config, { store, ecs } as never, now))
+      .rejects.toThrow("handoff unavailable");
+    expect(ecs.send).not.toHaveBeenCalled();
   });
 
   it("blocks deletion on an unbound pending slot even when new launches are disabled", async () => {
@@ -168,10 +204,10 @@ describe("disabled site login ECS launcher", () => {
         startedBy: clientToken.slice(0, 32),
         lastStatus: stopped ? "STOPPED" : "RUNNING",
         tags: [
-          { key: "openapply:purpose", value: "site-login" },
-          { key: "openapply:candidate", value: scope.candidateId },
-          { key: "openapply:handoff", value: scope.handoffId },
-          { key: "openapply:site", value: scope.siteHost },
+          { key: "openapply-purpose", value: "site-sign-in" },
+          { key: "openapply-candidate-id", value: scope.candidateId },
+          { key: "openapply-handoff-id", value: scope.handoffId },
+          { key: "openapply-site-host", value: scope.siteHost },
         ],
       }] };
       throw new Error("unexpected command");
@@ -188,10 +224,10 @@ describe("disabled site login ECS launcher", () => {
       taskDefinitionArn: config.taskDefinitionArn,
       startedBy: "unrelated", lastStatus: "RUNNING",
       tags: [
-        { key: "openapply:purpose", value: "site-login" },
-        { key: "openapply:candidate", value: "00000000-0000-4000-8000-000000000009" },
-        { key: "openapply:handoff", value: scope.handoffId },
-        { key: "openapply:site", value: scope.siteHost },
+        { key: "openapply-purpose", value: "site-sign-in" },
+        { key: "openapply-candidate-id", value: "00000000-0000-4000-8000-000000000009" },
+        { key: "openapply-handoff-id", value: scope.handoffId },
+        { key: "openapply-site-host", value: scope.siteHost },
       ],
     }] })) };
     const stop = new EcsExactSiteSignInTaskStop(config, ecs as never);

@@ -9,9 +9,13 @@ The account-side launcher checks the job seeker's permanent deletion marker,
 an exact pending handoff, absence of a prior site session, and the free global
 staging slot in one DynamoDB transaction. It starts a task from the dedicated
 `openapply-staging-site-login` task-definition family with public candidate,
-handoff, and site tags. ECS task overrides carry no signing private key,
+handoff, and site tags. The `openapply-purpose=site-sign-in` and
+`openapply-candidate-id` tags match the save reconciler's owner-stop contract.
+ECS task overrides carry no signing private key,
 browser state, or password. A lost RunTask response leaves the slot reserved;
 the launcher does not start a second browser for the same handoff.
+On redelivery, a transactional read rechecks the deletion marker, pending
+unexpired handoff, exact reservation, and slot before returning a task.
 
 The site-login task generates a fresh Ed25519 key and nonce **inside the
 container**. A future private AWS_IAM API method must pass AWS's authenticated

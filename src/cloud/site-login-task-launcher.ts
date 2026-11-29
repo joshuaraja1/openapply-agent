@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { DescribeTasksCommand, ListTasksCommand, RunTaskCommand, StopTaskCommand,
   type ECSClient, type RunTaskCommandOutput } from "@aws-sdk/client-ecs";
-import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient }
+import { GetCommand, TransactGetCommand, TransactWriteCommand, type DynamoDBDocumentClient }
   from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { canonicalSiteHost } from "./hosted-site-session.js";
@@ -73,6 +73,40 @@ export class DynamoSiteLoginLaunchStore {
     if (row.pk !== key.pk || row.sk !== key.sk
       || row.candidateId !== scope.candidateId || row.handoffId !== scope.handoffId
       || row.siteHost !== scope.siteHost) throw new Error("Site login launch row changed");
+    return row;
+  }
+
+  /** Redelivery must revalidate the current deletion fence and handoff. A
+   * previously admitted task is never returned after the intent expires. */
+  async assertAdmitted(scope: SiteLoginLaunchScope, nowEpoch: number): Promise<Row> {
+    if (!Number.isSafeInteger(nowEpoch) || nowEpoch < 1) throw new Error("Invalid launch clock");
+    const key = scopeKey(scope);
+    const result = await this.db.send(new TransactGetCommand({ TransactItems: [
+      { Get: { TableName: "openapply-staging-run-ledger",
+        Key: { pk: key.pk, sk: "DELETED" } } },
+      { Get: { TableName: "openapply-staging-site-sessions",
+        Key: { pk: key.pk, sk: `CONNECT#${scope.handoffId}` } } },
+      { Get: { TableName: "openapply-staging-run-ledger", Key: key } },
+      { Get: { TableName: "openapply-staging-run-ledger", Key: slot } },
+    ] }));
+    const [deleted, intent, launch, occupied] = result.Responses?.map(item => item.Item) ?? [];
+    if (deleted || !intent || intent.candidateId !== scope.candidateId
+      || intent.handoffId !== scope.handoffId || intent.siteHost !== scope.siteHost
+      || intent.state !== "pending" || intent.expiresAtEpoch <= nowEpoch
+      || !launch || !occupied) throw new Error("Site login handoff unavailable");
+    const row = rowSchema.parse(launch);
+    const slotRow = slotSchema.parse(occupied);
+    if (row.pk !== key.pk || row.sk !== key.sk || row.candidateId !== scope.candidateId
+      || row.handoffId !== scope.handoffId || row.siteHost !== scope.siteHost
+      || row.clientToken !== token(scope) || row.state === "stopped"
+      || row.expiresAtEpoch <= nowEpoch
+      || (intent.ownerTaskArn !== undefined && intent.ownerTaskArn !== row.taskArn)
+      || slotRow.candidateId !== scope.candidateId
+      || slotRow.handoffId !== scope.handoffId
+      || slotRow.siteHost !== scope.siteHost
+      || slotRow.clientToken !== row.clientToken) {
+      throw new Error("Site login reservation unavailable");
+    }
     return row;
   }
 
@@ -229,10 +263,11 @@ export async function reconcileSiteLoginSlot(config: SiteLoginLaunchConfig,
   if (item.taskArn !== task || item.clusterArn !== config.clusterArn
     || item.taskDefinitionArn !== config.taskDefinitionArn
     || item.startedBy !== token(scope).slice(0, 32)
-    || tags.size !== 4 || tags.get("openapply:purpose") !== "site-login"
-    || tags.get("openapply:candidate") !== scope.candidateId
-    || tags.get("openapply:handoff") !== scope.handoffId
-    || tags.get("openapply:site") !== scope.siteHost) {
+    || item.tags?.length !== 4 || tags.size !== 4
+    || tags.get("openapply-purpose") !== "site-sign-in"
+    || tags.get("openapply-candidate-id") !== scope.candidateId
+    || tags.get("openapply-handoff-id") !== scope.handoffId
+    || tags.get("openapply-site-host") !== scope.siteHost) {
     throw new Error("Site login task identity changed");
   }
   if (item.lastStatus !== "STOPPED") {
@@ -277,14 +312,15 @@ export class EcsExactSiteSignInTaskStop implements ExactSiteSignInTaskStop {
     const item = described.tasks[0]!;
     const tags = new Map((item.tags ?? []).map(tag => [tag.key, tag.value]));
     const scope = { candidateId,
-      handoffId: tags.get("openapply:handoff") ?? "",
-      siteHost: tags.get("openapply:site") ?? "" };
+      handoffId: tags.get("openapply-handoff-id") ?? "",
+      siteHost: tags.get("openapply-site-host") ?? "" };
     validate(this.config, scope, false);
     if (item.taskArn !== task || item.clusterArn !== this.config.clusterArn
       || item.taskDefinitionArn !== this.config.taskDefinitionArn
       || item.startedBy !== token(scope).slice(0, 32)
-      || tags.size !== 4 || tags.get("openapply:purpose") !== "site-login"
-      || tags.get("openapply:candidate") !== candidateId) {
+      || item.tags?.length !== 4 || tags.size !== 4
+      || tags.get("openapply-purpose") !== "site-sign-in"
+      || tags.get("openapply-candidate-id") !== candidateId) {
       throw new Error("Site login task identity changed");
     }
     if (item.lastStatus === "STOPPED") return;
@@ -303,8 +339,7 @@ export async function launchSiteLoginTask(scope: SiteLoginLaunchScope,
   const reservation = await ports.store.reserve(scope, config, nowEpoch);
   if (reservation === "busy") throw new Error("Site login capacity unavailable");
   if (reservation === "existing") {
-    const row = await ports.store.read(scope);
-    if (!row || row.state === "stopped") throw new Error("Site login reservation changed");
+    const row = await ports.store.assertAdmitted(scope, nowEpoch);
     return row.taskArn ? { state: "started", taskArn: row.taskArn } : { state: "pending" };
   }
   let result: RunTaskCommandOutput;
@@ -316,10 +351,10 @@ export async function launchSiteLoginTask(scope: SiteLoginLaunchScope,
     networkConfiguration: { awsvpcConfiguration: { subnets: [config.subnetId],
       securityGroups: [config.securityGroupId], assignPublicIp: "DISABLED" } },
     tags: [
-      { key: "openapply:purpose", value: "site-login" },
-      { key: "openapply:candidate", value: scope.candidateId },
-      { key: "openapply:handoff", value: scope.handoffId },
-      { key: "openapply:site", value: scope.siteHost },
+      { key: "openapply-purpose", value: "site-sign-in" },
+      { key: "openapply-candidate-id", value: scope.candidateId },
+      { key: "openapply-handoff-id", value: scope.handoffId },
+      { key: "openapply-site-host", value: scope.siteHost },
     ],
     overrides: { containerOverrides: [{ name: "site-login", environment: [
       { name: "OPENAPPLY_CANDIDATE_ID", value: scope.candidateId },

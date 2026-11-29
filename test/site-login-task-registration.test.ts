@@ -25,10 +25,10 @@ function fixture() {
       userArn: `arn:aws:sts::123456789012:assumed-role/openapply-site-login/${taskId}` } } };
   const task = { taskArn, clusterArn, taskDefinitionArn,
     lastStatus: "RUNNING", desiredStatus: "RUNNING", tags: [
-      { key: "openapply:purpose", value: "site-login" },
-      { key: "openapply:candidate", value: candidateId },
-      { key: "openapply:handoff", value: handoffId },
-      { key: "openapply:site", value: "jobs.example.com" },
+      { key: "openapply-purpose", value: "site-sign-in" },
+      { key: "openapply-candidate-id", value: candidateId },
+      { key: "openapply-handoff-id", value: handoffId },
+      { key: "openapply-site-host", value: "jobs.example.com" },
     ] };
   const ecs = { send: vi.fn(async (command: unknown) => command instanceof DescribeTaskDefinitionCommand
     ? { taskDefinition: { taskDefinitionArn, taskRoleArn } }

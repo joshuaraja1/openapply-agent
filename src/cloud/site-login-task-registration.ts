@@ -81,10 +81,11 @@ export async function registerSiteLoginTaskKey(event: SiteLoginIamEvent,
     throw new Error("Site login task role changed");
   }
   const tags = new Map((task.tags ?? []).map(tag => [tag.key, tag.value]));
-  if (tags.size !== 4 || tags.get("openapply:purpose") !== "site-login"
-    || tags.get("openapply:candidate") !== input.candidateId
-    || tags.get("openapply:handoff") !== input.handoffId
-    || tags.get("openapply:site") !== host) {
+  if (task.tags?.length !== 4 || tags.size !== 4
+    || tags.get("openapply-purpose") !== "site-sign-in"
+    || tags.get("openapply-candidate-id") !== input.candidateId
+    || tags.get("openapply-handoff-id") !== input.handoffId
+    || tags.get("openapply-site-host") !== host) {
     throw new Error("Site login task scope changed");
   }
   const launch = await ports.launches.read({ candidateId: input.candidateId,
