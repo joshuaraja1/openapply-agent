@@ -241,4 +241,17 @@ describe("local durable fixture workflow", () => {
       resumePath: "/fixture/avery.pdf" })).toThrow(/revoked/);
     workflow.close();
   });
+
+  it("rejects a duplicate requisition for one user while allowing a separate user", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-durable-demo-")); roots.push(root);
+    const workflow = new LocalDemoWorkflow(join(root, "workflow.sqlite"));
+    const application = { id: "first", jobId: "fixture-b",
+      applicant: { name: "Avery Example", email: "avery@example.invalid" },
+      resumePath: "/fixture/avery.pdf" };
+    workflow.enqueue("user-one", application);
+    expect(() => workflow.enqueue("user-one", { ...application, id: "duplicate" })).toThrow();
+    workflow.enqueue("user-two", { ...application, id: "other-user" });
+    expect(workflow.list().map(item => item.id)).toEqual(["first", "other-user"]);
+    workflow.close();
+  });
 });
