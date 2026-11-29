@@ -5,7 +5,8 @@ import {
 } from "@aws-sdk/client-s3";
 import { describe, expect, it, vi } from "vitest";
 import {
-  approvedFormObjectKey, artifactObjectKey, handoffObjectKey, receiptObjectKey,
+  approvedFormObjectKey, artifactObjectKey, handoffObjectKey, questionApprovalObjectKey,
+  receiptObjectKey,
   CandidateVault, type ArtifactStorePort, type DataKeyPort,
 } from "../src/cloud/candidate-vault.js";
 import { S3ArtifactStore } from "../src/cloud/aws-artifact-store.js";
@@ -18,9 +19,11 @@ const profile = "10000000-0000-4000-8000-000000000002";
 class FakeKeys implements DataKeyPort {
   private readonly keys = new Map<string, { key: Buffer; context: string }>();
   generatedKey?: Buffer;
+  generatedContext?: Record<string, string>;
   unwrapCalls = 0;
 
   async generate(context: Record<string, string>) {
+    this.generatedContext = { ...context };
     const key = randomBytes(32);
     const wrapped = randomBytes(32);
     this.keys.set(wrapped.toString("hex"), { key: Buffer.from(key), context: JSON.stringify(context) });
@@ -58,6 +61,29 @@ class FakeObjects implements ArtifactStorePort {
 }
 
 describe("cloud candidate vault", () => {
+  it("keeps exact-question answers outside browser artifacts with a distinct KMS context", async () => {
+    const keys = new FakeKeys();
+    const objects = new FakeObjects();
+    const vault = new CandidateVault(keys, objects);
+    const answer = Buffer.from("approved response");
+    await vault.putQuestionApproval(alice, profile, answer);
+    expect(keys.generatedContext).toMatchObject({ candidateId: alice,
+      artifactId: profile, purpose: "question-approval" });
+    const objectKey = questionApprovalObjectKey(alice, profile);
+    expect(objects.versions.has(objectKey)).toBe(true);
+    expect(objects.versions.has(artifactObjectKey(alice, profile))).toBe(false);
+    expect(Buffer.from(await objects.get(objectKey)).toString()).not.toContain(answer.toString());
+    const restored = await vault.readQuestionApproval(alice, profile);
+    expect(restored).toEqual(answer);
+    restored.fill(0);
+    await expect(vault.read(alice, profile)).rejects.toThrow();
+    await expect(vault.putQuestionApproval(alice, profile, answer)).rejects.toThrow();
+    await vault.deleteQuestionApproval(alice, profile);
+    expect(objects.versions.has(objectKey)).toBe(false);
+    await vault.putQuestionApproval(alice, profile, answer);
+    await vault.deleteCandidate(alice);
+    expect(objects.versions.has(objectKey)).toBe(false);
+  });
   it("isolates approved form secrets in a create-only encrypted run object", async () => {
     const objects = new FakeObjects();
     const vault = new CandidateVault(new FakeKeys(), objects);

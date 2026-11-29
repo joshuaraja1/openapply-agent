@@ -7,7 +7,12 @@ submission or form manifest.
 
 On create, the store copies the answer, checks its SHA-256 against the
 job-seeker-reviewed record, and puts it in a create-only encrypted
-`CandidateVault` artifact. A DynamoDB transaction then checks the candidate's
+`CandidateVault` object under `candidates/{id}/question-approvals/{artifactId}`.
+This prefix is outside the browser artifact broker's S3 grant. The KMS
+encryption context and authenticated data include `purpose=question-approval`;
+the browser session policy denies contexts carrying that field. Only trusted
+writers and future trusted readers should receive access to this prefix.
+A DynamoDB transaction then checks the candidate's
 deletion marker, exact run/job and consent version, and the trusted prompt's
 candidate/run/job, form and question fingerprints, state, and expiry. It writes
 only the artifact pointer, digest, and scope to the ledger. A losing concurrent
@@ -23,7 +28,8 @@ Revoke atomically creates a tombstone even if the approval Put has not committed
 yet, so a later in-flight create cannot resurrect a revoked answer. For an
 existing approval, it purges all encrypted artifact versions. If purge fails,
 a retry reattempts it. The candidate deletion pipeline also
-purges the candidate object prefix. The writer must have scoped S3/KMS access;
+purges the full candidate object prefix, including `question-approvals/`.
+The writer must have scoped S3/KMS access;
 browser tasks must not receive ledger write or answer-read permissions.
 
 Before production wiring, a separately trusted browser owner must create

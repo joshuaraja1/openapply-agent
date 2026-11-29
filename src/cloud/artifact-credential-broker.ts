@@ -92,7 +92,8 @@ export function candidateArtifactSessionPolicy(candidateId: string, runId: strin
         "kms:EncryptionContext:application": "openapply",
         "kms:EncryptionContext:version": "1",
         "kms:EncryptionContext:candidateId": id,
-      }, Null: { "kms:EncryptionContext:artifactId": "false" } } },
+      }, Null: { "kms:EncryptionContext:artifactId": "false",
+        "kms:EncryptionContext:purpose": "true" } } },
   ] });
 }
 
