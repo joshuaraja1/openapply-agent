@@ -11,7 +11,9 @@ const launchRow = z.object({ pk: z.string(), sk: z.string(),
   candidateId: uuid, runId: uuid, capability: z.string().min(1).optional(),
   clientToken: z.string().length(64), configHash: z.string().length(64),
   reservedAt: z.number().int().positive(), taskArn: arn.optional(),
+  slotIndex: z.number().int().min(0).max(31).default(0),
   generation: z.number().int().nonnegative().max(2).default(0),
+  taskDefinitionArn: arn.optional(), realSubmission: z.boolean().optional(),
   state: z.enum(["reserved", "started", "stopped"]) });
 type LaunchRow = z.infer<typeof launchRow>;
 
@@ -25,8 +27,11 @@ export interface FargateLaunchConfig {
   containerName: string;
   queueUrl: string;
   ledgerTable: string;
-  /** Staging's initial hard ceiling is one browser task. */
+  /** Durable browser-task ceiling. Increase only after task and cost validation. */
+  maxConcurrentTasks?: number;
   environment: "staging";
+  /** Selected only for one operator-reviewed run; omitted means preview. */
+  realSubmission?: { taskDefinitionArn: string; taskRoleArn: string; runId: string };
 }
 
 export interface FargateStopConfig {
@@ -51,8 +56,17 @@ function validated(config: FargateLaunchConfig): FargateLaunchConfig {
     || config.subnets.some(value => !/^subnet-[a-f0-9]+$/.test(value))
     || !/^[A-Za-z0-9_-]{1,128}$/.test(config.containerName)
     || !/^https:\/\/sqs\.[a-z0-9-]+\.amazonaws\.com\/\d{12}\/openapply-staging-application\.fifo$/.test(config.queueUrl)
-    || !/^openapply-staging-run-ledger$/.test(config.ledgerTable)) {
+    || !/^openapply-staging-run-ledger$/.test(config.ledgerTable)
+    || !Number.isInteger(config.maxConcurrentTasks ?? 1)
+    || (config.maxConcurrentTasks ?? 1) < 1
+    || (config.maxConcurrentTasks ?? 1) > 32) {
     throw new Error("Invalid Fargate launcher configuration");
+  }
+  if (config.realSubmission && (!/^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task-definition\/[A-Za-z0-9_-]+:\d+$/.test(config.realSubmission.taskDefinitionArn)
+    || config.realSubmission.taskDefinitionArn === config.taskDefinitionArn
+    || !/^arn:aws[a-z-]*:iam::\d{12}:role\/[A-Za-z0-9_+=,.@\/-]+$/.test(config.realSubmission.taskRoleArn)
+    || !uuid.safeParse(config.realSubmission.runId).success)) {
+    throw new Error("Invalid real submission task configuration");
   }
   return config;
 }
@@ -60,9 +74,15 @@ function validated(config: FargateLaunchConfig): FargateLaunchConfig {
 function runKey(candidateId: string, runId: string) {
   return { pk: `CANDIDATE#${uuid.parse(candidateId)}`, sk: `TASK#${uuid.parse(runId)}` };
 }
-const slotKey = { pk: "LAUNCHER#staging", sk: "SLOT#0" };
+function candidateActiveKey(candidateId: string) {
+  return { pk: `CANDIDATE#${uuid.parse(candidateId)}`, sk: "ACTIVE_TASK" };
+}
+function slotKey(index: number) {
+  if (!Number.isInteger(index) || index < 0 || index > 31) throw new Error("Invalid Fargate slot");
+  return { pk: "LAUNCHER#staging", sk: `SLOT#${index}` };
+}
 
-/** One non-expiring slot bounds Fargate spend even after Lambda crashes. A
+/** Non-expiring slots bound Fargate spend even after Lambda crashes. A
  * stopped task must be reconciled before another task can start. */
 export class DynamoFargateLaunchStore {
   constructor(private readonly db: Pick<DynamoDBDocumentClient, "send">,
@@ -80,13 +100,52 @@ export class DynamoFargateLaunchStore {
     return row;
   }
 
-  async readActiveSlot(): Promise<{ candidateId: string; runId: string;
+  /** A stopped browser can leave its candidate lease alive until expiry. Keep
+   * later queued runs pending instead of spending another task on lease_busy. */
+  async hasAnotherActiveTask(candidateId: string, runId: string,
+    nowEpoch = Math.floor(Date.now() / 1000)): Promise<boolean> {
+    const candidate = uuid.parse(candidateId);
+    uuid.parse(runId);
+    if (!Number.isSafeInteger(nowEpoch) || nowEpoch < 0) throw new Error("Invalid launch clock");
+    const pk = `CANDIDATE#${candidate}`;
+    const activeItem = (await this.db.send(new GetCommand({ TableName: this.table,
+      Key: candidateActiveKey(candidate), ConsistentRead: true }))).Item;
+    if (activeItem) {
+      const active = z.object({ pk: z.string(), sk: z.literal("ACTIVE_TASK"),
+        runId: uuid, clientToken: z.string().length(64) }).parse(activeItem);
+      if (active.pk !== pk) throw new Error("Active task key mismatch");
+      // A queued record for this same reserved run must be able to retry its
+      // ECS client token after a launcher crash before RunTask returns.
+      return active.runId !== uuid.parse(runId);
+    }
+    const leaseItem = (await this.db.send(new GetCommand({ TableName: this.table,
+      Key: { pk, sk: "LEASE" }, ConsistentRead: true }))).Item;
+    if (!leaseItem) return false;
+    const lease = z.object({ pk: z.string(), sk: z.literal("LEASE"),
+      ownerToken: uuid, runId: uuid, expiresAt: z.number().int().positive() }).parse(leaseItem);
+    if (lease.pk !== pk) throw new Error("Application lease key mismatch");
+    return lease.expiresAt > nowEpoch;
+  }
+
+  async readActiveSlot(index = 0): Promise<{ candidateId: string; runId: string;
     clientToken: string; reservedAt: number } | undefined> {
     const item = (await this.db.send(new GetCommand({ TableName: this.table,
-      Key: slotKey, ConsistentRead: true }))).Item;
+      Key: slotKey(index), ConsistentRead: true }))).Item;
     if (!item) return undefined;
     return z.object({ candidateId: uuid, runId: uuid,
       clientToken: z.string().length(64), reservedAt: z.number().int().positive() }).parse(item);
+  }
+
+  async readActiveSlots(maxConcurrentTasks: number): Promise<Array<{ index: number;
+    candidateId: string; runId: string; clientToken: string; reservedAt: number }>> {
+    if (!Number.isInteger(maxConcurrentTasks) || maxConcurrentTasks < 1 || maxConcurrentTasks > 32) {
+      throw new Error("Invalid Fargate capacity");
+    }
+    const slots = await Promise.all(Array.from({ length: maxConcurrentTasks }, async (_, index) => {
+      const slot = await this.readActiveSlot(index);
+      return slot ? { index, ...slot } : undefined;
+    }));
+    return slots.filter((slot): slot is NonNullable<typeof slot> => slot !== undefined);
   }
 
   async listCandidateTasks(candidateId: string): Promise<LaunchRow[]> {
@@ -110,59 +169,82 @@ export class DynamoFargateLaunchStore {
     return rows;
   }
 
-  async reserve(row: LaunchRow): Promise<"created" | "existing" | "busy"> {
+  async reserve(row: LaunchRow, maxConcurrentTasks = 1): Promise<"created" | "existing" | "busy"> {
+    if (!Number.isInteger(maxConcurrentTasks) || maxConcurrentTasks < 1 || maxConcurrentTasks > 32) {
+      throw new Error("Invalid Fargate capacity");
+    }
     const existing = await this.read(row.candidateId, row.runId);
     if (existing?.state === "stopped") {
       if (existing.generation >= 2) return "existing";
       const generation = existing.generation + 1;
       const clientToken = createHash("sha256")
         .update(`${row.candidateId}:${row.runId}:${generation}`).digest("hex");
-      const retry = { ...row, generation, clientToken };
+      for (let index = 0; index < maxConcurrentTasks; index++) {
       try {
         await this.db.send(new TransactWriteCommand({ TransactItems: [
           { ConditionCheck: { TableName: this.table,
             Key: { pk: row.pk, sk: "DELETED" },
             ConditionExpression: "attribute_not_exists(pk)" } },
           { Update: { TableName: this.table, Key: runKey(row.candidateId, row.runId),
-            UpdateExpression: "SET #state=:reserved, capability=:capability, clientToken=:newToken, reservedAt=:time, generation=:generation REMOVE taskArn",
+            UpdateExpression: "SET #state=:reserved, capability=:capability, clientToken=:newToken, reservedAt=:time, generation=:generation, slotIndex=:slotIndex REMOVE taskArn",
             ConditionExpression: "#state=:stopped AND clientToken=:oldToken AND configHash=:hash",
             ExpressionAttributeNames: { "#state": "state" },
             ExpressionAttributeValues: { ":reserved": "reserved", ":stopped": "stopped",
               ":capability": row.capability, ":newToken": clientToken,
               ":oldToken": existing.clientToken, ":time": row.reservedAt,
-              ":generation": generation, ":hash": row.configHash } } },
-          { Put: { TableName: this.table, Item: { ...slotKey,
+              ":generation": generation, ":slotIndex": index, ":hash": row.configHash } } },
+          { Put: { TableName: this.table, Item: { ...slotKey(index),
             candidateId: row.candidateId, runId: row.runId,
             clientToken, reservedAt: row.reservedAt },
             ConditionExpression: "attribute_not_exists(pk)" } },
+          { Put: { TableName: this.table, Item: { ...candidateActiveKey(row.candidateId),
+            runId: row.runId, clientToken },
+            ConditionExpression: "attribute_not_exists(pk)" } },
+          { ConditionCheck: { TableName: this.table,
+            Key: { pk: row.pk, sk: "LEASE" },
+            ConditionExpression: "attribute_not_exists(pk) OR expiresAt<=:now",
+            ExpressionAttributeValues: { ":now": row.reservedAt } } },
         ] }));
         return "created";
       } catch (error) {
         const name = (error as { name?: string }).name;
         if (name !== "TransactionCanceledException" && name !== "ConditionalCheckFailedException") throw error;
         const current = await this.read(row.candidateId, row.runId);
-        return current?.state === "stopped" ? "busy" : current ? "existing" : "busy";
+        if (current?.state !== "stopped") return current ? "existing" : "busy";
       }
+      }
+      return "busy";
     }
     if (existing) return "existing";
+    for (let index = 0; index < maxConcurrentTasks; index++) {
     try {
       await this.db.send(new TransactWriteCommand({ TransactItems: [
         { ConditionCheck: { TableName: this.table,
           Key: { pk: row.pk, sk: "DELETED" },
           ConditionExpression: "attribute_not_exists(pk)" } },
-        { Put: { TableName: this.table, Item: row,
+        { Put: { TableName: this.table, Item: { ...row, slotIndex: index },
           ConditionExpression: "attribute_not_exists(pk)" } },
         { Put: { TableName: this.table,
-          Item: { ...slotKey, candidateId: row.candidateId, runId: row.runId,
+          Item: { ...slotKey(index), candidateId: row.candidateId, runId: row.runId,
             clientToken: row.clientToken, reservedAt: row.reservedAt },
           ConditionExpression: "attribute_not_exists(pk)" } },
+        { Put: { TableName: this.table,
+          Item: { ...candidateActiveKey(row.candidateId),
+            runId: row.runId, clientToken: row.clientToken },
+          ConditionExpression: "attribute_not_exists(pk)" } },
+        { ConditionCheck: { TableName: this.table,
+          Key: { pk: row.pk, sk: "LEASE" },
+          ConditionExpression: "attribute_not_exists(pk) OR expiresAt<=:now",
+          ExpressionAttributeValues: { ":now": row.reservedAt } } },
       ] }));
       return "created";
     } catch (error) {
       const name = (error as { name?: string }).name;
       if (name !== "TransactionCanceledException" && name !== "ConditionalCheckFailedException") throw error;
-      return await this.read(row.candidateId, row.runId) ? "existing" : "busy";
+      if (await this.read(row.candidateId, row.runId)) return "existing";
     }
+    }
+    return "busy";
   }
 
   async markStarted(row: LaunchRow, taskArn: string): Promise<void> {
@@ -200,10 +282,13 @@ export class DynamoFargateLaunchStore {
         ExpressionAttributeNames: { "#state": "state" },
         ExpressionAttributeValues: { ":stopped": "stopped", ":started": "started",
           ":token": row.clientToken, ":task": row.taskArn } } },
-      { Delete: { TableName: this.table, Key: slotKey,
+      { Delete: { TableName: this.table, Key: slotKey(row.slotIndex),
         ConditionExpression: "clientToken=:token AND candidateId=:candidate AND runId=:run",
         ExpressionAttributeValues: { ":token": row.clientToken,
           ":candidate": row.candidateId, ":run": row.runId } } },
+      { Delete: { TableName: this.table, Key: candidateActiveKey(row.candidateId),
+        ConditionExpression: "attribute_not_exists(pk) OR (clientToken=:token AND runId=:run)",
+        ExpressionAttributeValues: { ":token": row.clientToken, ":run": row.runId } } },
       ...(retryUpdate ? [retryUpdate] : []),
     ] }));
   }
@@ -217,10 +302,13 @@ export class DynamoFargateLaunchStore {
         ExpressionAttributeNames: { "#state": "state" },
         ExpressionAttributeValues: { ":stopped": "stopped", ":reserved": "reserved",
           ":token": row.clientToken } } },
-      { Delete: { TableName: this.table, Key: slotKey,
+      { Delete: { TableName: this.table, Key: slotKey(row.slotIndex),
         ConditionExpression: "clientToken=:token AND candidateId=:candidate AND runId=:run",
         ExpressionAttributeValues: { ":token": row.clientToken,
           ":candidate": row.candidateId, ":run": row.runId } } },
+      { Delete: { TableName: this.table, Key: candidateActiveKey(row.candidateId),
+        ConditionExpression: "attribute_not_exists(pk) OR (clientToken=:token AND runId=:run)",
+        ExpressionAttributeValues: { ":token": row.clientToken, ":run": row.runId } } },
       ...(retryUpdate ? [retryUpdate] : []),
     ] }));
   }
@@ -240,18 +328,25 @@ export async function launchQueuedFargateRun(candidateId: string, runId: string,
   }, nowEpoch = Math.floor(Date.now() / 1000)): Promise<LaunchOutcome> {
   const config = validated(configValue);
   const key = runKey(candidateId, runId);
+  if (config.realSubmission?.runId !== undefined && config.realSubmission.runId !== runId) {
+    throw new Error("Real submission run mismatch");
+  }
+  const selectedTask = config.realSubmission?.taskDefinitionArn ?? config.taskDefinitionArn;
+  const realSubmission = config.realSubmission !== undefined;
   if (!await ports.authorize(candidateId, runId)) throw new Error("Run launch unauthorized");
   const configHash = createHash("sha256").update(JSON.stringify({
-    cluster: config.clusterArn, task: config.taskDefinitionArn,
-    role: config.taskRoleArn, subnets: [...config.subnets].sort(),
+    cluster: config.clusterArn, task: selectedTask,
+    role: config.realSubmission?.taskRoleArn ?? config.taskRoleArn,
+    subnets: [...config.subnets].sort(),
     securityGroup: config.securityGroupId, container: config.containerName,
     queue: config.queueUrl,
   })).digest("hex");
   const clientToken = createHash("sha256").update(`${candidateId}:${runId}`).digest("hex");
   const fresh = launchRow.parse({ ...key, candidateId, runId,
     capability: mintArtifactRunCapability(candidateId, runId, ports.signingKey, nowEpoch),
-    clientToken, configHash, reservedAt: nowEpoch, state: "reserved" });
-  const result = await ports.store.reserve(fresh);
+    clientToken, configHash, reservedAt: nowEpoch, state: "reserved",
+    taskDefinitionArn: selectedTask, realSubmission });
+  const result = await ports.store.reserve(fresh, config.maxConcurrentTasks ?? 1);
   if (result === "busy") return "capacity_busy";
   const row = await ports.store.read(candidateId, runId);
   const expectedToken = row?.generation
@@ -260,6 +355,9 @@ export async function launchQueuedFargateRun(candidateId: string, runId: string,
   if (!row || row.configHash !== configHash || row.clientToken !== expectedToken) {
     throw new Error("Existing launch configuration differs");
   }
+  if (realSubmission && (row.taskDefinitionArn !== selectedTask || row.realSubmission !== true)) {
+    throw new Error("Real submission launch registry mismatch");
+  }
   if (row.state === "stopped") return "already_stopped";
   if (!row.capability) throw new Error("Launch capability unavailable");
   if (nowEpoch - row.reservedAt > 1200) {
@@ -267,7 +365,7 @@ export async function launchQueuedFargateRun(candidateId: string, runId: string,
   }
   if (!await ports.authorize(candidateId, runId)) throw new Error("Run launch unauthorized");
   const response = await ports.ecs.send(new RunTaskCommand({
-    cluster: config.clusterArn, taskDefinition: config.taskDefinitionArn,
+    cluster: config.clusterArn, taskDefinition: selectedTask,
     launchType: "FARGATE", count: 1, clientToken: row.clientToken,
     startedBy: runId,
     enableExecuteCommand: false,
@@ -275,12 +373,17 @@ export async function launchQueuedFargateRun(candidateId: string, runId: string,
       subnets: [...config.subnets].sort(), securityGroups: [config.securityGroupId],
       assignPublicIp: "DISABLED",
     } },
-    overrides: { taskRoleArn: config.taskRoleArn,
+    overrides: { taskRoleArn: config.realSubmission?.taskRoleArn ?? config.taskRoleArn,
       containerOverrides: [{ name: config.containerName, environment: [
         { name: "OPENAPPLY_RUN_CAPABILITY", value: row.capability },
         { name: "OPENAPPLY_CANDIDATE_ID", value: candidateId },
         { name: "OPENAPPLY_RUN_ID", value: runId },
-        { name: "OPENAPPLY_SUBMISSION_MODE", value: "disabled" },
+        { name: "OPENAPPLY_SUBMISSION_MODE", value: realSubmission ? "enabled" : "disabled" },
+        ...(realSubmission ? [
+          { name: "OPENAPPLY_CLOUD_TASK_MODE", value: "greenhouse" },
+          { name: "OPENAPPLY_CLOUD_GREENHOUSE_ENABLED", value: "1" },
+          { name: "OPENAPPLY_CLOUD_SUBMISSION_RUN_ID", value: runId },
+        ] : []),
       ] }] },
     tags: [{ key: "openapply-environment", value: "staging" },
       { key: "openapply-run", value: runId }],
@@ -321,12 +424,15 @@ export async function stopFargateRun(candidateId: string, runId: string,
 export async function sweepFargateSlot(config: FargateLaunchConfig,
   ports: { store: DynamoFargateLaunchStore; ecs: Pick<ECSClient, "send">;
     onStopped?(candidateId: string, runId: string, generation: number): Promise<boolean> },
-  nowEpoch = Math.floor(Date.now() / 1000)): Promise<"idle" | "waiting" | "stopping" | "stopped"> {
+  nowEpoch = Math.floor(Date.now() / 1000), slotIndex = 0): Promise<"idle" | "waiting" | "stopping" | "stopped"> {
   validated(config);
-  const slot = await ports.store.readActiveSlot();
+  // Inspect all historical slots even after a capacity reduction. Existing
+  // tasks must be stopped and reclaimed before those slots can be forgotten.
+  slotKey(slotIndex);
+  const slot = await ports.store.readActiveSlot(slotIndex);
   if (!slot) return "idle";
   const row = await ports.store.read(slot.candidateId, slot.runId);
-  if (!row || row.clientToken !== slot.clientToken || row.state === "stopped") {
+  if (!row || row.slotIndex !== slotIndex || row.clientToken !== slot.clientToken || row.state === "stopped") {
     throw new Error("Launch slot and run need operator reconciliation");
   }
   if (!row.taskArn) {
@@ -378,7 +484,7 @@ export async function sweepFargateSlot(config: FargateLaunchConfig,
   return "waiting";
 }
 
-/** Deletion gate for the one-slot staging deployment. Call this before data
+/** Deletion gate for every staging slot. Call this before data
  * erasure and repeat until STOPPED. A missing ECS state cannot authorize erase. */
 export async function stopCandidateFargateTask(candidateId: string,
   config: FargateStopConfig,
@@ -393,8 +499,8 @@ export async function stopCandidateFargateTask(candidateId: string,
     if (outcome !== "stopped") stopping = true;
   }
   // An active slot with no task row is a damaged registry, never proof of stop.
-  const slot = await ports.store.readActiveSlot();
-  if (slot?.candidateId === candidateId) {
+  const slots = await ports.store.readActiveSlots(32);
+  for (const slot of slots.filter(item => item.candidateId === candidateId)) {
     if (!rows.some(row => row.runId === slot.runId) || !stopping) {
       throw new Error("Candidate task registry needs reconciliation");
     }

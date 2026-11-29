@@ -32,7 +32,11 @@ const previewBinding = z.strictObject({
 export function createBrokeredRunState(lambda: Pick<LambdaClient, "send">, functionArn: string,
   capability: string, scope: { candidateId: string; runId: string }):
   Pick<CloudRunPorts, "billing" | "authorization" | "runRecords" | "journal"> & {
-    dispatch: { read(): Promise<z.infer<typeof dispatch>>; markCompleted(): Promise<void> };
+    dispatch: { read(): Promise<z.infer<typeof dispatch>>; markCompleted(): Promise<void>;
+      readStatus(): Promise<"pending_queue" | "queued" | "launched" | "preview_complete"
+        | "needs_human" | "completed" | "blocked" | "needs_reconciliation">;
+      markNeedsHuman(leaseToken: string, target: z.infer<typeof job>,
+        blockerCodes: readonly string[]): Promise<void> };
     preview: { loadBinding(leaseToken: string): Promise<z.infer<typeof previewBinding>>;
       recordOutcome(leaseToken: string, target: z.infer<typeof job>, outcome: {
         status: "ready-for-review" | "needs-human"; blockerCount: number;
@@ -100,7 +104,14 @@ export function createBrokeredRunState(lambda: Pick<LambdaClient, "send">, funct
     },
     dispatch: {
       async read() { return dispatch.parse(await call({ operation: "readDispatch" })); },
+      async readStatus() { return z.enum(["pending_queue", "queued", "launched",
+        "preview_complete", "needs_human", "completed", "blocked", "needs_reconciliation"])
+        .parse(await call({ operation: "readDispatchStatus" })); },
       async markCompleted() { await call({ operation: "markDispatchCompleted" }); },
+      async markNeedsHuman(leaseToken, target, blockerCodes) {
+        await call({ operation: "markDispatchNeedsHuman", leaseToken: uuid.parse(leaseToken),
+          job: job.parse(target), blockerCodes: [...blockerCodes] });
+      },
     },
     preview: { async loadBinding(leaseToken) {
       return previewBinding.parse(await call({ operation: "loadPreviewBinding",
