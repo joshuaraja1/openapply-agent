@@ -12,7 +12,7 @@ The stack outputs the VPC and subnet IDs, both log group names and ARNs, the Res
 
 1. Confirm the dedicated DNS boundary and private services stacks are complete and pass their read-only preflight. Verify the DNS Firewall association priority is `101`, status `COMPLETE`, fail-open disabled, and no extra direct or Profile associations exist. Do not run a synthetic task before these checks.
 2. Review the CloudFormation change set with `EnableSyntheticOwnerObservability=true` and `CAPABILITY_IAM`; it should contain only the six logging resources in this template. The default `false` creates none of them.
-3. After a separately authorized deployment, run:
+3. After a separately authorized deployment, make one harmless, unique DNS query and one connection to an approved private endpoint from a short-lived **synthetic** owner task. Verify new events in both log groups. Use a unique name because Resolver caches repeated queries. Then run:
 
    ```sh
    node scripts/aws-owner-observability-preflight.mjs \
@@ -20,7 +20,7 @@ The stack outputs the VPC and subnet IDs, both log group names and ARNs, the Res
      openapply-staging-synthetic-owner-dns us-east-1
    ```
 
-   The preflight reads the live stack, boundary stack, Resolver config/association, Flow Log, both log groups, and flow delivery role. It fails if logging is not ready or retention and delivery permissions differ. Then make one unique, non-sensitive DNS query in a **synthetic** owner task and verify a new event in the DNS log group; use a unique name because Resolver caches repeated queries. Verify a subnet flow record for an allowed private endpoint and a rejected outbound connection. The preflight proves configuration, not that events arrived.
+   The preflight reads the live stack, boundary stack, Resolver config/association, Flow Log, both log groups, and flow delivery role. It fails if delivery status, retention, or permissions differ. Check the records themselves before any negative-egress probe: the preflight proves configuration, not event arrival. Then verify a subnet flow record for a rejected outbound connection during the negative probe.
 4. Record log stream, event timestamp, `vpc_id`, query name/response/firewall action, and the corresponding flow `interface-id`, source/destination, ports, action, and time window. Redact any tokens or account identifiers before attaching evidence. A Flow Log alone cannot show queries sent to Amazon DNS; use the Resolver log for that observation.
 
 ## Cleanup order
