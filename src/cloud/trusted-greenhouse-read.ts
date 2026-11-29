@@ -4,6 +4,7 @@ import { officialJobKey } from "./durable-journal.js";
 import { officialLeadReviewFingerprint } from "./real-submission-permit.js";
 import { DynamoCandidatePlanStatus } from "../hosted/aws-plan-status.js";
 import { requireHostedAccess } from "../hosted/entitlement.js";
+import type { TrustedReadResponse } from "./trusted-greenhouse-read-transport.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -176,7 +177,7 @@ export interface TrustedGreenhouseReadPorts {
   authenticateCaller(): Promise<AuthenticatedReviewedTask | null>;
   loadBinding(candidateId: string, runId: string,
     leaseToken: string, taskArn: string): Promise<TrustedGreenhouseReadBinding | null>;
-  fetchOnce(url: string, init: RequestInit): Promise<Response>;
+  fetchOnce(url: string, init: RequestInit): Promise<TrustedReadResponse>;
 }
 
 /** The browser chooses only a run and method; the trusted lead supplies URL.
@@ -203,7 +204,10 @@ export async function readTrustedGreenhousePosting(request: TrustedGreenhouseRea
     signal: AbortSignal.timeout(15_000) });
   if (response.status !== 200 || response.url !== binding.postingUrl
     || response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
-      !== "text/html") return null;
+      !== "text/html") {
+    await response.body?.cancel().catch(() => {});
+    return null;
+  }
   const reader = response.body?.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
