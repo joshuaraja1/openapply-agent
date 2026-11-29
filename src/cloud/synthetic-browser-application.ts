@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { AgentBrowser, type BrowserSnapshot } from "../browser/actions.js";
 import { launchBrowser } from "../browser/runtime.js";
@@ -80,6 +81,9 @@ export class SyntheticBrowserApplication implements ApplicationPort {
       runtime = await launchBrowser({ profileDirectory: join(root, "profile"),
         headless: true, serviceWorkers: "block" });
       const expectedUrl = fixtureUrl(job);
+      await runtime.context.routeWebSocket("**/*", socket => {
+        socket.close({ code: 1008, reason: "Synthetic fixture sockets are disabled" });
+      });
       await runtime.context.route("**/*", async route => {
         if (route.request().url() !== expectedUrl) { await route.abort(); return; }
         await route.fulfill({ status: 200, contentType: "text/html; charset=utf-8",
@@ -90,6 +94,13 @@ export class SyntheticBrowserApplication implements ApplicationPort {
       snapshot = await browser.act(only(snapshot, "Work authorization"), "fill", profile.workAuthorization);
       snapshot = await browser.act(only(snapshot, "Sponsorship required"), "select",
         profile.sponsorshipRequiredNowOrFuture ? "Yes" : "No");
+      if (process.env.OPENAPPLY_CLOUD_TASK_MODE === "synthetic") {
+        const seconds = Number(process.env.OPENAPPLY_SYNTHETIC_HOLD_BEFORE_INTENT_SECONDS ?? "0");
+        if (!Number.isInteger(seconds) || seconds < 0 || seconds > 180) {
+          throw new Error("Synthetic hold is outside the bounded drill window");
+        }
+        if (seconds) await delay(seconds * 1000);
+      }
       const finalClick = await browser.prepareFinalClick(only(snapshot, "Submit application"));
       const thisAudit = this.audit;
       let used = false;
@@ -101,7 +112,7 @@ export class SyntheticBrowserApplication implements ApplicationPort {
         finally { await rm(root, { recursive: true, force: true }); }
       };
       return {
-        async submitOnce(): Promise<VerifiedReceipt> {
+        async submitOnce(beforeClick: () => Promise<boolean>): Promise<VerifiedReceipt | null> {
           if (used || closed) throw new Error("Synthetic final click is no longer available");
           used = true;
           if (await finalClick.page.locator("#confirmation").innerText()) {
@@ -116,6 +127,7 @@ export class SyntheticBrowserApplication implements ApplicationPort {
               throw new Error("Synthetic final click audit denied");
             }
           }
+          if (!await beforeClick()) return null;
           await finalClick.click();
           thisAudit?.afterFinalClick?.(job);
           const confirmation = finalClick.page.locator("#confirmation");
