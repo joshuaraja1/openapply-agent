@@ -148,6 +148,7 @@ describe("candidate deletion Dynamo boundary", () => {
 
   it("holds deletion across a late trusted receipt write and fails closed on malformed expiry", async () => {
     let expiry: unknown = 1960;
+    let state = "pending";
     const send = vi.fn(async (command: unknown) => command instanceof GetCommand
       ? { Item: undefined } : command instanceof QueryCommand
         ? { Items: command.input.ExpressionAttributeValues?.[":prefix"] === "RECEIPT_WRITE#"
