@@ -1,0 +1,12 @@
+services:
+  fictional-demo:
+    build:
+      context: .
+      dockerfile: Dockerfile.demo
+    init: true
+    shm_size: 1gb
+    network_mode: none
+    environment:
+      OPENAPPLY_DEMO_OUTPUT_DIR: /demo-output
+    volumes:
+      - ./demo-output:/demo-output

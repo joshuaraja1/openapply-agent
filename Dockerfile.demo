@@ -1,0 +1,8 @@
+FROM node:24.13.0-bookworm
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts && npx playwright install --with-deps chromium
+COPY . .
+RUN npm run build
+ENV OPENAPPLY_DEMO_OUTPUT_DIR=/demo-output
+CMD ["npm", "run", "demo:local"]

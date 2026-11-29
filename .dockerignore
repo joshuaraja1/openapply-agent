@@ -9,3 +9,10 @@ coverage
 *.pdf
 *.sqlite*
 *.db
+demo-output/
+templates/user/
+data/private/
+output/
+storage/
+*.enc.json
+*.zip

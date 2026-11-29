@@ -20,6 +20,8 @@
   },
   "scripts": {
     "start": "tsx src/cli.ts",
+    "demo:local": "tsx src/demo/cli.ts",
+    "demo:interactive": "tsx src/demo/cli.ts --interactive",
     "browser:discover": "tsx src/browser/cli.ts",
     "browser:open": "tsx src/browser/open-cli.ts",
     "browser:install": "playwright install chromium",
@@ -101,6 +103,7 @@
     "@napi-rs/keyring": "^2.1.2",
     "@smithy/signature-v4": "^5.7.5",
     "@smithy/types": "^4.20.0",
+    "google-auth-library": "11.3.4",
     "htmlparser2": "^12.0.0",
     "jose": "^6.2.18",
     "parse5": "^8.0.0",
