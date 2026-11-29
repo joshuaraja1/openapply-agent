@@ -3,7 +3,8 @@ import { S3Client } from "@aws-sdk/client-s3";
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { questionApprovalObjectKey } from "../cloud/candidate-vault.js";
 import { S3ArtifactStore } from "../cloud/aws-artifact-store.js";
-import { DynamoApprovalRecoveryQueue, recoverApprovalArtifacts } from "./approval-artifact-recovery.js";
+import { approvalRecoveryMetricEvent, DynamoApprovalRecoveryQueue,
+  recoverApprovalArtifacts } from "./approval-artifact-recovery.js";
 import { DynamoQuestionApprovalStore } from "./aws-question-approval-store.js";
 
 function required(name: string): string {
@@ -29,8 +30,9 @@ export async function handler(event: unknown) {
       await objects.purgeVersions(questionApprovalObjectKey(candidateId, artifactId), true);
     },
   };
+  const nowEpoch = Math.floor(Date.now() / 1000);
   const result = await recoverApprovalArtifacts(new DynamoApprovalRecoveryQueue(db, table),
-    new DynamoQuestionApprovalStore(db, table, vault), Math.floor(Date.now() / 1000));
-  console.log(JSON.stringify({ event: "approval_artifact_recovery", ...result }));
+    new DynamoQuestionApprovalStore(db, table, vault), nowEpoch);
+  console.log(JSON.stringify(approvalRecoveryMetricEvent(result, nowEpoch)));
   return result;
 }

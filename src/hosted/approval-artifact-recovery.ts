@@ -36,7 +36,7 @@ export class DynamoApprovalRecoveryQueue {
       IndexName: "ApprovalRecoveryDueIndex",
       KeyConditionExpression: "approvalRecoveryPk=:pk AND approvalRecoveryDue<=:now",
       ExpressionAttributeValues: { ":pk": "DUE", ":now": nowEpoch }, Limit: limit }));
-    return (page.Items ?? []).map(item => {
+    const rows = (page.Items ?? []).map(item => {
       const row = dueRow.parse(item);
       if (row.pk !== `CANDIDATE#${row.candidateId}`
         || row.sk !== `QUESTION_APPROVAL_ATTEMPT#${row.runId}#${row.promptId}`) {
@@ -44,6 +44,8 @@ export class DynamoApprovalRecoveryQueue {
       }
       return row;
     });
+    return { rows, hasMoreDue: !!page.LastEvaluatedKey,
+      oldestOverdueSeconds: rows.length ? Math.max(0, nowEpoch - rows[0]!.approvalRecoveryDue) : 0 };
   }
 
   async claim(row: z.infer<typeof dueRow>, nowEpoch: number): Promise<string | undefined> {
@@ -91,9 +93,10 @@ export class DynamoApprovalRecoveryQueue {
  * its leased due time and is retried on a later tick. */
 export async function recoverApprovalArtifacts(queue: DynamoApprovalRecoveryQueue,
   reconciler: ApprovalArtifactReconciler, nowEpoch: number) {
-  const rows = await queue.due(nowEpoch);
+  const { rows, hasMoreDue, oldestOverdueSeconds } = await queue.due(nowEpoch);
   const counts = { due: rows.length, claimed: 0, skipped: 0, preserved: 0,
-    purged: 0, pending: 0, none: 0, failed: 0 };
+    purged: 0, pending: 0, none: 0, failed: 0,
+    hasMoreDue, oldestOverdueSeconds };
   for (const row of rows) {
     const token = await queue.claim(row, nowEpoch);
     if (!token) { counts.skipped++; continue; }
@@ -109,4 +112,23 @@ export async function recoverApprovalArtifacts(queue: DynamoApprovalRecoveryQueu
     }
   }
   return counts;
+}
+
+/** CloudWatch Embedded Metric Format with no tenant or object dimensions. */
+export function approvalRecoveryMetricEvent(result: Awaited<ReturnType<typeof recoverApprovalArtifacts>>,
+  nowEpoch: number) {
+  return {
+    _aws: { Timestamp: nowEpoch * 1000, CloudWatchMetrics: [{
+      Namespace: "OpenApply/Staging", Dimensions: [[]], Metrics: [
+        { Name: "ApprovalRecoveryDue", Unit: "Count" },
+        { Name: "ApprovalRecoveryHasMoreDue", Unit: "Count" },
+        { Name: "ApprovalRecoveryOldestOverdueSeconds", Unit: "Seconds" },
+        { Name: "ApprovalRecoveryFailed", Unit: "Count" },
+      ],
+    }] },
+    ApprovalRecoveryDue: result.due,
+    ApprovalRecoveryHasMoreDue: result.hasMoreDue ? 1 : 0,
+    ApprovalRecoveryOldestOverdueSeconds: result.oldestOverdueSeconds,
+    ApprovalRecoveryFailed: result.failed,
+  };
 }

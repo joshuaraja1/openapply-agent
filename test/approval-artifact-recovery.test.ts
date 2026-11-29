@@ -1,6 +1,6 @@
 import { QueryCommand, UpdateCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
-import { DynamoApprovalRecoveryQueue, recoverApprovalArtifacts } from
+import { approvalRecoveryMetricEvent, DynamoApprovalRecoveryQueue, recoverApprovalArtifacts } from
   "../src/hosted/approval-artifact-recovery.js";
 
 const candidateId = "00000000-0000-4000-8000-000000000001";
@@ -25,7 +25,8 @@ describe("approval artifact recovery scheduler", () => {
     const reconcileApprovalArtifact = vi.fn(async () => "purged" as const);
     const result = await recoverApprovalArtifacts(queue, { reconcileApprovalArtifact }, now);
     expect(result).toEqual({ due: 1, claimed: 1, skipped: 0, preserved: 0,
-      purged: 1, pending: 0, none: 0, failed: 0 });
+      purged: 1, pending: 0, none: 0, failed: 0,
+      hasMoreDue: false, oldestOverdueSeconds: 1 });
     expect(reconcileApprovalArtifact).toHaveBeenCalledWith(candidateId, runId, promptId);
     const query = commands[0] as QueryCommand;
     expect(query.input.IndexName).toBe("ApprovalRecoveryDueIndex");
@@ -89,5 +90,36 @@ describe("approval artifact recovery scheduler", () => {
     const queue = new DynamoApprovalRecoveryQueue(db, "openapply-staging-run-ledger");
     await expect(queue.due(now)).rejects.toThrow("identity mismatch");
     await expect(queue.due(now, 26)).rejects.toThrow("window");
+  });
+
+  it("signals a saturated first page and oldest overdue age without a second query", async () => {
+    const queries: QueryCommand[] = [];
+    const db = { send: async (command: QueryCommand) => {
+      queries.push(command);
+      return { Items: Array.from({ length: 25 }, () => row),
+        LastEvaluatedKey: { pk: row.pk, sk: row.sk } };
+    } } as unknown as Pick<DynamoDBDocumentClient, "send">;
+    const queue = new DynamoApprovalRecoveryQueue(db, "openapply-staging-run-ledger");
+    const page = await queue.due(now + 901);
+    expect(page.rows).toHaveLength(25);
+    expect(page.hasMoreDue).toBe(true);
+    expect(page.oldestOverdueSeconds).toBe(902);
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.input.Limit).toBe(25);
+    const event = approvalRecoveryMetricEvent({ due: 25, claimed: 25, skipped: 0,
+      preserved: 0, purged: 25, pending: 0, none: 0, failed: 0,
+      hasMoreDue: page.hasMoreDue, oldestOverdueSeconds: page.oldestOverdueSeconds }, now + 901);
+    expect(event.ApprovalRecoveryHasMoreDue).toBe(1);
+    expect(event.ApprovalRecoveryOldestOverdueSeconds).toBe(902);
+    expect(event._aws.CloudWatchMetrics[0]?.Dimensions).toEqual([[]]);
+    expect(JSON.stringify(event)).not.toContain(candidateId);
+    expect(JSON.stringify(event)).not.toContain(artifactId);
+  });
+
+  it("reports an empty backlog as zero age and zero saturation", async () => {
+    const db = { send: async () => ({ Items: [] }) } as unknown as
+      Pick<DynamoDBDocumentClient, "send">;
+    const page = await new DynamoApprovalRecoveryQueue(db, "openapply-staging-run-ledger").due(now);
+    expect(page).toEqual({ rows: [], hasMoreDue: false, oldestOverdueSeconds: 0 });
   });
 });
