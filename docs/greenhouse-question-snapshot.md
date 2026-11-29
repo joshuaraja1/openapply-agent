@@ -2,8 +2,11 @@
 
 `snapshotGreenhouseQuestions` reads one live Greenhouse embed after the caller
 has verified the official board and requisition. It requires the exact frame
-URL and reviewed form action, bounds fields and labels, rejects ambiguous or
-duplicate controls, and hashes the normalized question structure. It does not
+URL and exact-job classic Greenhouse POST action, bounds fields and labels,
+rejects ambiguous or duplicate controls, and hashes question structure with
+exact field names/IDs, input types, select/file multiplicity, file accept, and
+both group and control labels. It rechecks the frame URL after reading the DOM.
+It does not
 read applicant text values or hidden token values. A changed question, option,
 field identity, or form action invalidates the fingerprint.
 

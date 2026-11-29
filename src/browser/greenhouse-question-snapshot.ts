@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Frame } from "playwright";
 import { officialJobKey, type OfficialJobIdentity } from "../cloud/durable-journal.js";
+import { exactClassicGreenhousePost } from "../cloud/reviewed-form-action.js";
 import { isExactGreenhouseEmbed } from "./greenhouse-frame.js";
 
 export interface GreenhouseQuestionChoice {
@@ -13,6 +14,11 @@ export interface GreenhouseQuestion {
   name: string;
   id: string | null;
   kind: "text" | "textarea" | "select" | "radio" | "checkbox" | "file";
+  inputType: string | null;
+  multiple: boolean;
+  accept: string | null;
+  group: string | null;
+  label: string;
   question: string;
   required: boolean;
   choices: GreenhouseQuestionChoice[];
@@ -49,15 +55,14 @@ export async function snapshotGreenhouseQuestions(frame: Frame, expected: {
       boardToken: expected.job.employerId,
       requisitionId: expected.job.requisitionId,
     })) throw new Error("Exact Greenhouse embed is unavailable");
-  const post = new URL(expected.postUrl);
-  if (post.protocol !== "https:"
-    || !["boards.greenhouse.io", "job-boards.greenhouse.io"].includes(post.hostname)
-    || post.port || post.username || post.password || post.hash
-    || post.pathname === "/") throw new Error("Reviewed Greenhouse form action is unavailable");
+  if (!exactClassicGreenhousePost(expected.postUrl, expected.job.employerId,
+    expected.job.requisitionId)) throw new Error("Reviewed Greenhouse form action is unavailable");
 
   const raw = await frame.evaluate(() => {
     const normalize = (value: string) => value.replace(/\s+/g, " ").trim();
     const valid = (value: string, max: number) => value.length > 0 && value.length <= max;
+    const validIdentity = (value: string) => valid(value, 160) && value.trim().length > 0
+      && !/[\u0000-\u001f\u007f]/.test(value);
     const forms = [...document.querySelectorAll("form")].filter(form =>
       form.querySelector("input:not([type=hidden]), select, textarea"));
     if (forms.length !== 1) throw new Error("Greenhouse form is missing or ambiguous");
@@ -97,14 +102,16 @@ export async function snapshotGreenhouseQuestions(frame: Frame, expected: {
     if (controls.length > 120) throw new Error("Greenhouse form has too many controls");
     const hiddenNames: string[] = [];
     const questions: Array<{ name: string; id: string | null; kind: string;
+      inputType: string | null; multiple: boolean; accept: string | null;
+      group: string | null; label: string;
       question: string; required: boolean; choices: Array<{ id: string | null;
         label: string; value: string }> }> = [];
     const grouped = new Map<string, typeof questions[number]>();
     const ids = new Set<string>();
     for (const control of controls) {
-      const name = normalize(control.name);
-      const id = normalize(control.id) || null;
-      if (!valid(name, 160) || (id && !valid(id, 160))) {
+      const name = control.name;
+      const id = control.id || null;
+      if (!validIdentity(name) || (id && !validIdentity(id))) {
         throw new Error("Greenhouse field identity is missing or too long");
       }
       if (id) {
@@ -124,8 +131,9 @@ export async function snapshotGreenhouseQuestions(frame: Frame, expected: {
       const ownLabel = label(control);
       const groupLabel = group(control);
       const question = kind === "radio" || kind === "checkbox"
-        ? groupLabel || ownLabel : groupLabel || ownLabel;
-      if (!valid(question, 500) || !valid(ownLabel || question, 500)) {
+        ? groupLabel || ownLabel
+        : groupLabel ? `${groupLabel} — ${ownLabel}` : ownLabel;
+      if (!valid(question, 500) || !valid(ownLabel, 300)) {
         throw new Error("Greenhouse question is unlabeled or too long");
       }
       const required = control.required || control.getAttribute("aria-required") === "true";
@@ -134,7 +142,9 @@ export async function snapshotGreenhouseQuestions(frame: Frame, expected: {
         const key = `${kind}:${name}`;
         let item = grouped.get(key);
         if (!item) {
-          item = { name, id: null, kind, question, required, choices: [] };
+          item = { name, id: null, kind, inputType: type, multiple: false,
+            accept: null, group: groupLabel || null, label: groupLabel || ownLabel,
+            question, required, choices: [] };
           grouped.set(key, item); questions.push(item);
         } else if (item.question !== question || !groupLabel) {
           throw new Error("Greenhouse choices have an ambiguous question");
@@ -153,9 +163,16 @@ export async function snapshotGreenhouseQuestions(frame: Frame, expected: {
           || new Set(choices.map(choice => choice.value)).size !== choices.length) {
           throw new Error("Greenhouse select choices are ambiguous");
         }
-        questions.push({ name, id, kind, question, required, choices });
+        questions.push({ name, id, kind, inputType: null, multiple: select.multiple,
+          accept: null, group: groupLabel || null, label: ownLabel,
+          question, required, choices });
       } else {
-        questions.push({ name, id, kind, question, required, choices: [] });
+        questions.push({ name, id, kind,
+          inputType: control instanceof HTMLInputElement ? type : null,
+          multiple: control instanceof HTMLInputElement && type === "file" && control.multiple,
+          accept: control instanceof HTMLInputElement && type === "file" ? control.accept : null,
+          group: groupLabel || null, label: ownLabel,
+          question, required, choices: [] });
       }
     }
     if (questions.length < 1 || questions.length > 80) {
@@ -164,9 +181,12 @@ export async function snapshotGreenhouseQuestions(frame: Frame, expected: {
     if (new Set(questions.map(item => item.name)).size !== questions.length) {
       throw new Error("Greenhouse question field names are duplicated");
     }
-    return { method: form.method.toLowerCase(), action: form.action,
+    return { documentUrl: document.URL, method: form.method.toLowerCase(), action: form.action,
       hiddenNames: hiddenNames.sort(), questions };
   });
+  if (frame.url() !== expected.embedUrl || raw.documentUrl !== expected.embedUrl) {
+    throw new Error("Greenhouse frame changed during question snapshot");
+  }
   if (raw.method !== "post" || raw.action !== expected.postUrl) {
     throw new Error("Greenhouse form action changed");
   }

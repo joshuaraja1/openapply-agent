@@ -13,6 +13,27 @@ it("rejects a different embed before reading any DOM", async () => {
     .rejects.toThrow("Exact Greenhouse embed");
 });
 
+it("rejects a Greenhouse POST for another job or with extra query data", async () => {
+  const frame = { url: () => embedUrl,
+    evaluate: () => { throw new Error("DOM should not be read"); } } as unknown as Frame;
+  for (const altered of [postUrl.replace("12345", "99999"), `${postUrl}?next=1`,
+    postUrl.replace("/acme/", "/other/")]) {
+    await expect(snapshotGreenhouseQuestions(frame, { job, embedUrl, postUrl: altered }))
+      .rejects.toThrow("Reviewed Greenhouse form action");
+  }
+});
+
+it("rejects a frame navigation during the DOM read", async () => {
+  let currentUrl = embedUrl;
+  const frame = { url: () => currentUrl, evaluate: async () => {
+    currentUrl = embedUrl.replace("12345", "99999");
+    return { documentUrl: embedUrl, method: "post", action: postUrl,
+      hiddenNames: [], questions: [] };
+  } } as unknown as Frame;
+  await expect(snapshotGreenhouseQuestions(frame, { job, embedUrl, postUrl }))
+    .rejects.toThrow("frame changed during question snapshot");
+});
+
 const form = (question = "Are you authorized to work?", extra = "") => `
   <form method="post" action="${postUrl}">
     <input type="hidden" name="authenticity_token" value="secret-token">
@@ -77,6 +98,60 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
         });
         const optionsChanged = await snapshotGreenhouseQuestions(f.frame, { job, embedUrl, postUrl });
         expect(optionsChanged.formFingerprint).not.toBe(changed.formFingerprint);
+      } finally { await f.close(); }
+    }, 30_000);
+
+    it("preserves exact field identities and answer semantics in fingerprints", async () => {
+      const f = await fixture(form());
+      try {
+        const original = await snapshotGreenhouseQuestions(f.frame, { job, embedUrl, postUrl });
+        await f.page.locator("#first_name").evaluate(element => {
+          (element as HTMLInputElement).name = "first  name";
+          (element as HTMLInputElement).id = "first  id";
+          document.querySelector('label[for="first_name"]')?.setAttribute("for", "first  id");
+        });
+        const renamed = await snapshotGreenhouseQuestions(f.frame, { job, embedUrl, postUrl });
+        expect(renamed.questions[0]!.name).toBe("first  name");
+        expect(renamed.questions[0]!.id).toBe("first  id");
+        expect(renamed.formFingerprint).not.toBe(original.formFingerprint);
+        await f.page.locator("input[name='first  name']").evaluate(element => {
+          (element as HTMLInputElement).type = "email";
+        });
+        const email = await snapshotGreenhouseQuestions(f.frame, { job, embedUrl, postUrl });
+        expect(email.questions[0]!.inputType).toBe("email");
+        expect(email.formFingerprint).not.toBe(renamed.formFingerprint);
+        await f.page.locator("#location").evaluate(element => {
+          (element as HTMLSelectElement).multiple = true;
+        });
+        const multiple = await snapshotGreenhouseQuestions(f.frame, { job, embedUrl, postUrl });
+        expect(multiple.questions[2]!.multiple).toBe(true);
+        expect(multiple.formFingerprint).not.toBe(email.formFingerprint);
+        await f.page.locator("#resume").evaluate(element => {
+          (element as HTMLInputElement).accept = ".pdf";
+        });
+        const accept = await snapshotGreenhouseQuestions(f.frame, { job, embedUrl, postUrl });
+        expect(accept.questions[3]!.accept).toBe(".pdf");
+        expect(accept.formFingerprint).not.toBe(multiple.formFingerprint);
+      } finally { await f.close(); }
+    }, 30_000);
+
+    it("distinguishes controls sharing a fieldset legend", async () => {
+      const f = await fixture(form("Are you authorized to work?", `
+        <fieldset><legend>Address</legend>
+          <label for="street">Street</label><input id="street" name="street">
+          <label for="city">City</label><input id="city" name="city">
+        </fieldset>`));
+      try {
+        const first = await snapshotGreenhouseQuestions(f.frame, { job, embedUrl, postUrl });
+        expect(first.questions[4]).toMatchObject({ group: "Address", label: "Street",
+          question: "Address — Street" });
+        expect(first.questions[5]).toMatchObject({ group: "Address", label: "City",
+          question: "Address — City" });
+        await f.page.locator("label[for=city]").evaluate(element => {
+          element.textContent = "Town";
+        });
+        const changed = await snapshotGreenhouseQuestions(f.frame, { job, embedUrl, postUrl });
+        expect(changed.questions[5]!.fingerprint).not.toBe(first.questions[5]!.fingerprint);
       } finally { await f.close(); }
     }, 30_000);
 
