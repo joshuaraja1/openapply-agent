@@ -4,11 +4,16 @@ Description: Cloud build for the immutable staging synthetic gateway image.
 Parameters:
   SourceBucket:
     Type: String
+    AllowedPattern: '^openapply-staging-lambda-[0-9]{12}-us-east-1$'
   SourceKey:
     Type: String
+    AllowedPattern: '^synthetic-gateway/source-[a-f0-9]{40}-[a-f0-9]{64}[.]zip$'
   SourceRevision:
     Type: String
     AllowedPattern: '^[a-f0-9]{40}$'
+  SourceSha256:
+    Type: String
+    AllowedPattern: '^[a-f0-9]{64}$'
   RepositoryName:
     Type: String
     Default: openapply-staging-synthetic-gateway
@@ -53,12 +58,30 @@ Resources:
     Type: AWS::CodeBuild::Project
     Properties:
       Name: openapply-staging-synthetic-gateway-image
-      Description: Builds a fake-site gateway image from a pinned source archive.
+      Description: Builds a fake-site gateway image from a verified source archive.
       ServiceRole: !GetAtt BuildRole.Arn
       Source:
-        Type: S3
-        Location: !Sub '${SourceBucket}/${SourceKey}'
-        BuildSpec: deploy/aws/synthetic-gateway-image-buildspec.yml
+        Type: NO_SOURCE
+        # The buildspec is trusted stack code, not a file from the S3 archive.
+        BuildSpec: !Sub |
+          version: 0.2
+          phases:
+            pre_build:
+              commands:
+                - aws s3api get-object --bucket "${SourceBucket}" --key "${SourceKey}" /tmp/openapply-source.zip >/dev/null
+                - echo "${SourceSha256}  /tmp/openapply-source.zip" | sha256sum -c -
+                - mkdir -p /tmp/openapply-verified-source
+                - unzip -q /tmp/openapply-source.zip -d /tmp/openapply-verified-source
+                - test "$(cat /tmp/openapply-verified-source/SOURCE_REVISION)" = "$SOURCE_REV"
+                - test -f /tmp/openapply-verified-source/cloud/Dockerfile.synthetic-gateway
+                - aws ecr get-login-password | docker login --username AWS --password-stdin "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com"
+            build:
+              commands:
+                - docker build --pull --platform linux/amd64 -f /tmp/openapply-verified-source/cloud/Dockerfile.synthetic-gateway -t "$REPOSITORY_URI:$SOURCE_REV" /tmp/openapply-verified-source
+            post_build:
+              commands:
+                - docker push "$REPOSITORY_URI:$SOURCE_REV"
+                - aws ecr describe-images --repository-name "$REPOSITORY_NAME" --image-ids imageTag="$SOURCE_REV" --query 'imageDetails[0].imageDigest' --output text
       Artifacts: { Type: NO_ARTIFACTS }
       Environment:
         Type: LINUX_CONTAINER
