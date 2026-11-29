@@ -50,4 +50,30 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("loopback fixture bro
   it("rejects a non-loopback fixture origin", () => {
     expect(() => new FixtureBrowserAdapter("https://example.com")).toThrow(/loopback/);
   });
+
+  it("rejects a changed PDF after preparation without clicking Submit", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-fixture-resume-"));
+    const server = await startFixtureAtsServer();
+    const adapter = new FixtureBrowserAdapter(server.baseUrl);
+    try {
+      const first = await PDFDocument.create();
+      first.addPage([500, 700]);
+      const resumePath = join(root, "fictional-resume.pdf");
+      await writeFile(resumePath, await first.save());
+      const application: FixtureApplication = { id: "resume-change", jobId: "fixture-b",
+        applicant: { name: "Fictional Applicant", email: "fictional@example.test" }, resumePath };
+      const prepared = await adapter.prepare(application);
+      expect(prepared.kind).toBe("ready");
+      const second = await PDFDocument.create();
+      second.addPage([600, 800]);
+      await writeFile(resumePath, await second.save());
+      await expect(adapter.submit({ ...application, checkpoint: prepared.checkpoint }, "attempt-changed"))
+        .rejects.toThrow(/resume changed/);
+      expect(server.submissionRequests.get(application.id)).toBeUndefined();
+    } finally {
+      await adapter.close();
+      await server.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

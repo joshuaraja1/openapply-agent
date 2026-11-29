@@ -120,11 +120,12 @@ export async function startFixtureAtsServer(): Promise<FixtureAtsServer> {
               document.getElementById('submit').onclick = async () => {
                 const attemptId = document.getElementById('attempt-id').value;
                 const response = await fetch('/api/submit', {method:'POST',headers:{'content-type':'application/json'},
-                  body:JSON.stringify({applicationId:'${applicationId}',jobId:'${jobId}',attemptId})});
+                  body:JSON.stringify({applicationId:'${applicationId}',jobId:'${jobId}',attemptId,
+                    resumeSha256:document.getElementById('expected-resume-sha256').value})});
                 if (!response.ok) {document.getElementById('error').textContent='Submission rejected';return;}
                 location.assign('/apply/${jobId}/confirmation?applicationId=${applicationId}');
               };
-            </script><input id="attempt-id" type="hidden">`;
+            </script><input id="attempt-id" type="hidden"><input id="expected-resume-sha256" type="hidden">`;
         } else if (stage === "confirmation" && submissions.get(applicationId)?.receipt.jobId === jobId) {
           const receipt = submissions.get(applicationId)!.receipt;
           body = `<p id="confirmation">Thank you for applying to Fictional Works for ${htmlEscape(jobId)}.</p>
@@ -168,6 +169,10 @@ export async function startFixtureAtsServer(): Promise<FixtureAtsServer> {
         if (jobId.endsWith("-a") && !solved.has(id)) return sendJson(res, 409, { error: "challenge unresolved" });
         if (typeof body.attemptId !== "string" || !validId(body.attemptId))
           return sendJson(res, 400, { error: "invalid attempt ID" });
+        if (typeof body.resumeSha256 !== "string"
+          || !/^[a-f0-9]{64}$/.test(body.resumeSha256)
+          || body.resumeSha256 !== drafts.get(id)?.resumeSha256)
+          return sendJson(res, 409, { error: "resume changed after review" });
         const existing = submissions.get(id);
         if (existing) {
           if (existing.attemptId !== body.attemptId || existing.receipt.jobId !== jobId)
@@ -263,11 +268,20 @@ export class FixtureBrowserAdapter {
 
   async submit(application: FixtureApplication, attemptId: string): Promise<FixtureReceipt> {
     if (!validId(attemptId)) throw new Error("invalid fixture attempt ID");
+    const bytes = await readFile(application.resumePath);
+    const currentHash = createHash("sha256").update(bytes).digest("hex");
+    const expectedHash = application.checkpoint?.resumeSha256 ?? currentHash;
+    if (typeof expectedHash !== "string" || !/^[a-f0-9]{64}$/.test(expectedHash)
+      || expectedHash !== currentHash)
+      throw new Error("Fixture resume changed after preparation");
     const page = await this.page(application);
     await page.goto(`${this.baseUrl}/apply/${application.jobId}/review?applicationId=${application.id}`);
     if (await page.locator("#challenge").isVisible().catch(() => false))
       throw new Error("Simulated challenge unresolved");
     await page.locator("#attempt-id").evaluate((input, value) => { (input as HTMLInputElement).value = value; }, attemptId);
+    await page.locator("#expected-resume-sha256").evaluate((input, value) => {
+      (input as HTMLInputElement).value = value;
+    }, expectedHash);
     await page.getByRole("button", { name: "Submit simulated application" }).click();
     await page.waitForURL(`${this.baseUrl}/apply/${application.jobId}/confirmation?applicationId=${application.id}`);
     const visible = await page.locator("#confirmation").textContent();
