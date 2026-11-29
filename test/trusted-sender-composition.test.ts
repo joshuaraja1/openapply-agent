@@ -18,7 +18,12 @@ const job = { provider: "greenhouse", employerId: "acme", requisitionId: "123456
 const postUrl = "https://boards.greenhouse.io/acme/jobs/123456/apply";
 const now = 1_800_000_000;
 const binding = { candidateId, runId, leaseToken, leadId, receiptArtifactId,
-  job, subjectId: "user-1", consentVersion: 1, postUrl } as TrustedPostBinding;
+  job, subjectId: "user-1", consentVersion: 1, postUrl,
+  approvedFormArtifactId: artifactId,
+  approvedFormSha256: createHash("sha256").update(JSON.stringify({ candidateId,
+    runId, leaseToken, leadId, jobKey: officialJobKey(job), consentVersion: 1,
+    postUrl, answers: [{ name: "first_name", value: "Taylor" }],
+    providerTokens: [], files: [] })).digest("hex") } as TrustedPostBinding;
 const manifest = { candidateId, runId, leaseToken, leadId,
   jobKey: officialJobKey(job), consentVersion: 1, postUrl,
   answers: [{ name: "first_name", value: "Taylor" }], providerTokens: [], files: [] };

@@ -9,6 +9,8 @@ const runId = "00000000-0000-4000-8000-000000000002";
 const leaseToken = "00000000-0000-4000-8000-000000000003";
 const leadId = "00000000-0000-4000-8000-000000000004";
 const receiptArtifactId = "00000000-0000-4000-8000-000000000005";
+const formArtifactId = "00000000-0000-4000-8000-000000000007";
+const formSha256 = "b".repeat(64);
 const nowEpoch = 1_800_000_000;
 const taskArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-staging-greenhouse:7";
 const reviewer = "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh";
@@ -51,6 +53,10 @@ function fixture() {
     reviewedAtEpoch: nowEpoch - 30, expiresAtEpoch: nowEpoch + 300 });
   put({ pk, sk: jobKey, state: "submit_intent", runId, ownerToken: leaseToken,
     consentVersion: 1, receiptArtifactId });
+  put({ pk, sk: `APPROVED_FORM_MANIFEST#${runId}`, version: 1,
+    artifactId: formArtifactId, sha256: formSha256, candidateId, runId,
+    subjectId: "user-1", jobKey, leadId, receiptArtifactId, leaseToken,
+    consentVersion: 1, postUrl });
   put({ pk: "SUBJECT#user-1", sk: "ACCESS_STATE", revision });
   let eligible = true;
   let includeFreeGrant = false;
@@ -98,6 +104,7 @@ describe("trusted employer POST binding", () => {
       reviewedLeadFingerprint, consentVersion: 1,
       permitReviewedPostingUrl: canonicalUrl, permitApprovedAtEpoch: nowEpoch - 60,
       taskDefinitionArn: taskArn, postUrl, receiptArtifactId,
+      approvedFormArtifactId: formArtifactId, approvedFormSha256: formSha256,
       entitlement: { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#semester#cs_fixture",
         record: entitlement }, entitlementRevision: revision });
     expect(f.send.mock.calls.some(([command]) => command instanceof QueryCommand)).toBe(true);
@@ -135,6 +142,10 @@ describe("trusted employer POST binding", () => {
       change: { embeddedApplicationUrl: "https://careers.acme.com/jobs/123456" } },
     { name: "missing intent", key: jobKey, change: { state: "uncertain" } },
     { name: "other receipt", key: jobKey, change: { receiptArtifactId: "invalid" } },
+    { name: "different committed form job", key: `APPROVED_FORM_MANIFEST#${runId}`,
+      change: { jobKey: `JOB#${"f".repeat(64)}` } },
+    { name: "different committed form owner", key: `APPROVED_FORM_MANIFEST#${runId}`,
+      change: { leaseToken: receiptArtifactId } },
   ])("rejects $name", async ({ key, change }) => {
     const f = fixture();
     if (key === "DELETED") f.put({ pk, sk: "DELETED", ...change });

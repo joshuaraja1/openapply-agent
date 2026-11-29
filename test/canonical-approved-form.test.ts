@@ -18,6 +18,8 @@ const binding: TrustedPostBinding = { candidateId, runId, subjectId: "user-1", l
   permitApprovedAtEpoch: 1, formActionApprovedBy: "reviewer",
   formActionReviewedAtEpoch: 1, postUrl,
   receiptArtifactId: "00000000-0000-4000-8000-000000000005",
+  approvedFormArtifactId: "00000000-0000-4000-8000-000000000007",
+  approvedFormSha256: "b".repeat(64),
   entitlement: { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#free-grant#fixture",
     record: { kind: "free-grant", subjectId: "user-1", grantId: "fixture",
       approvedBy: "staging", startsAt: "2020-01-01T00:00:00Z",
