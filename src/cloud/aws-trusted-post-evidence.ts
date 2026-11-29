@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { InvokeCommand, type LambdaClient } from "@aws-sdk/client-lambda";
-import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient }
+import { TransactWriteCommand, type DynamoDBDocumentClient }
   from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import type { CandidateVault } from "./candidate-vault.js";
@@ -11,6 +11,9 @@ import type { TrustedEmployerPostPorts, TrustedPostBinding } from "./trusted-emp
 const uuid = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const MAX_RECEIPT_BYTES = 8_000;
+/** Maximum Lambda execution (900s) plus clock and S3 completion margin. A
+ * capture service using this writer must have a <=900s hard runtime limit. */
+export const RECEIPT_WRITE_HOLD_SECONDS = 960;
 
 type EvidencePorts = Pick<TrustedEmployerPostPorts,
   "writeReceiptCreateOnly" | "attestCreateOnly" | "triggerVerifier">;
@@ -60,19 +63,28 @@ export class AwsTrustedPostEvidence implements EvidencePorts {
         binding.job)) {
       throw new Error("Exact-job receipt is unavailable");
     }
-    const [claim, deleted] = await Promise.all([
-      this.db.send(new GetCommand({ TableName: this.ledgerTable,
-        Key: { pk: id.pk, sk: `EMPLOYER_SEND#${id.runId}` }, ConsistentRead: true })),
-      this.db.send(new GetCommand({ TableName: this.ledgerTable,
-        Key: { pk: id.pk, sk: "DELETED" }, ConsistentRead: true })),
-    ]);
-    if (deleted.Item) throw new Error("Job seeker deletion is in progress");
-    if (claim.Item?.state !== "claimed" || claim.Item.candidateId !== id.candidateId
-      || claim.Item.runId !== id.runId || claim.Item.jobKey !== id.jobKey
-      || claim.Item.postUrl !== binding.postUrl || claim.Item.leaseToken !== id.leaseToken
-      || claim.Item.receiptArtifactId !== id.artifactId) {
-      throw new Error("Durable employer send claim is unavailable");
-    }
+    // Reserve before KMS/S3. This transaction and the deletion tombstone
+    // serialize on DELETED, so deletion can never purge while a late receipt
+    // write is still permitted. Keep the row after errors/crashes: the
+    // deletion worker waits through the bounded capture runtime, then purges
+    // every version of the exact candidate prefix.
+    const nowEpoch = Math.floor(Date.now() / 1000);
+    await this.db.send(new TransactWriteCommand({ TransactItems: [
+      { ConditionCheck: { TableName: this.ledgerTable, Key: { pk: id.pk, sk: "DELETED" },
+        ConditionExpression: "attribute_not_exists(pk)" } },
+      { ConditionCheck: { TableName: this.ledgerTable,
+        Key: { pk: id.pk, sk: `EMPLOYER_SEND#${id.runId}` },
+        ConditionExpression: "#state=:claimed AND candidateId=:candidate AND runId=:run AND jobKey=:job AND postUrl=:url AND leaseToken=:lease AND receiptArtifactId=:artifact",
+        ExpressionAttributeNames: { "#state": "state" },
+        ExpressionAttributeValues: { ":claimed": "claimed", ":candidate": id.candidateId,
+          ":run": id.runId, ":job": id.jobKey, ":url": binding.postUrl,
+          ":lease": id.leaseToken, ":artifact": id.artifactId } } },
+      { Put: { TableName: this.ledgerTable,
+        Item: { pk: id.pk, sk: `RECEIPT_WRITE#${id.runId}`,
+          candidateId: id.candidateId, runId: id.runId, artifactId: id.artifactId,
+          leaseToken: id.leaseToken, expiresAt: nowEpoch + RECEIPT_WRITE_HOLD_SECONDS },
+        ConditionExpression: "attribute_not_exists(pk)" } },
+    ] }));
     await this.vault.putReceipt(id.candidateId, id.runId, id.artifactId, plaintext);
   }
 
@@ -106,6 +118,12 @@ export class AwsTrustedPostEvidence implements EvidencePorts {
         ExpressionAttributeValues: { ":claimed": "claimed", ":candidate": id.candidateId,
           ":run": id.runId, ":job": id.jobKey, ":url": binding.postUrl,
           ":lease": id.leaseToken, ":artifact": id.artifactId } } },
+      { ConditionCheck: { TableName: this.ledgerTable,
+        Key: { pk: id.pk, sk: `RECEIPT_WRITE#${id.runId}` },
+        ConditionExpression: "candidateId=:candidate AND runId=:run AND artifactId=:artifact AND leaseToken=:lease AND expiresAt>:now",
+        ExpressionAttributeValues: { ":candidate": id.candidateId, ":run": id.runId,
+          ":artifact": id.artifactId, ":lease": id.leaseToken,
+          ":now": Math.floor(Date.now() / 1000) } } },
       { ConditionCheck: { TableName: this.ledgerTable, Key: { pk: id.pk, sk: id.jobKey },
         ConditionExpression: "(#state=:intent OR #state=:uncertain) AND runId=:run AND receiptArtifactId=:artifact AND attribute_not_exists(receiptSha256)",
         ExpressionAttributeNames: { "#state": "state" },
