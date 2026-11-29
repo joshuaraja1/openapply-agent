@@ -94,6 +94,17 @@ describe("disposable cloud fixture", () => {
     await expect(cleanupFixture(value, db, vault)).rejects.toThrow("provenance changed");
     expect(vault.deleteCandidate).not.toHaveBeenCalled();
     rows.set(profileKey, { ...rows.get(profileKey), subjectId: value.seekers[0].subjectId });
+    const grantKey = key("ledger", `CANDIDATE#${value.seekers[0].candidateId}`,
+      "GRANT#00000000-0000-4000-8000-000000000099");
+    rows.set(grantKey, { pk: `CANDIDATE#${value.seekers[0].candidateId}`,
+      sk: "GRANT#00000000-0000-4000-8000-000000000099",
+      candidateId: value.seekers[0].candidateId, runId: "unrelated-run",
+      ownerToken: "00000000-0000-4000-8000-000000000088", expiresAt: 1 });
+    await expect(cleanupFixture(value, db, vault)).rejects.toThrow("provenance changed");
+    rows.set(grantKey, { ...rows.get(grantKey), runId: value.seekers[0].runs[0]!.runId,
+      expiresAt: Math.floor(Date.now() / 1000) + 60 });
+    await expect(cleanupFixture(value, db, vault)).rejects.toThrow("provenance changed");
+    rows.set(grantKey, { ...rows.get(grantKey), expiresAt: 1 });
     await cleanupFixture(value, db, vault);
     await cleanupFixture(value, db, vault);
     expect(vault.deleteCandidate).toHaveBeenCalledTimes(4);

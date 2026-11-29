@@ -84,6 +84,14 @@ async function waitForClearSlots() {
   throw new Error('Launcher slots did not clear after stopped-task reconciliation');
 }
 
+export async function reconcileThenRestore(stopTasks, waitForBothSlots, restorePreview) {
+  // Never lower capacity while SLOT#1 is occupied: the launcher must keep
+  // scanning both slots so a stopped task can be reconciled on the next tick.
+  await stopTasks();
+  await waitForBothSlots();
+  await restorePreview();
+}
+
 async function restore() {
   const caller = json(['sts', 'get-caller-identity']);
   if (caller.Account !== ACCOUNT) throw new Error('AWS account mismatch');
@@ -98,23 +106,25 @@ async function restore() {
     || !previewRole || !previewExecutionRole) {
     throw new Error('Reviewed preview/synthetic task stacks are unavailable');
   }
-  // Stop new reservations first. A currently running synthetic task may still
-  // finish; the following step waits for ECS STOPPED and slot reconciliation.
-  updateLauncher({ MaxConcurrentBrowserTasks: '1' });
-  stopSyntheticTasks(syntheticArn);
-  await waitForClearSlots();
-  updateLauncher({ EcsTaskDefinitionArn: previewArn,
-    EcsTaskRoleArn: previewRole,
-    EcsExecutionRoleArn: previewExecutionRole,
-    MaxConcurrentBrowserTasks: '1' });
+  const manifestPath = process.argv[4];
+  if (!manifestPath?.startsWith('/')) throw new Error('Absolute disposable manifest path is required');
+  // Fence before stopping: the scheduled sweep remains at capacity two so it
+  // can reconcile SLOT#1, but it must never relaunch a fixture dispatch.
+  execFileSync('npx', ['--no-install', 'tsx', 'src/cloud/aws-synthetic-drill-fixture-cli.ts',
+    'fence', manifestPath, ACCOUNT], { stdio: 'inherit', timeout: 60_000 });
+  await reconcileThenRestore(() => stopSyntheticTasks(syntheticArn),
+    () => waitForClearSlots(), () => updateLauncher({ EcsTaskDefinitionArn: previewArn,
+      EcsTaskRoleArn: previewRole,
+      EcsExecutionRoleArn: previewExecutionRole,
+      MaxConcurrentBrowserTasks: '1' }));
   execFileSync('node', ['scripts/aws-preview-launcher-preflight.mjs',
     '--account-id', ACCOUNT], { stdio: 'inherit', timeout: 40_000 });
   process.stdout.write('Preview launcher restored at capacity one. Synthetic stack can be deleted after fixture cleanup.\n');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  if (process.argv[2] !== '--account-id' || process.argv[3] !== ACCOUNT) {
-    process.stderr.write(`Usage: node scripts/aws-synthetic-drill-rollback.mjs --account-id ${ACCOUNT}\n`);
+  if (process.argv[2] !== '--account-id' || process.argv[3] !== ACCOUNT || !process.argv[4]?.startsWith('/')) {
+    process.stderr.write(`Usage: node scripts/aws-synthetic-drill-rollback.mjs --account-id ${ACCOUNT} /absolute/private/fixture-manifest.json\n`);
     process.exitCode = 2;
   } else restore().catch(error => {
     process.stderr.write(`Synthetic rollback incomplete: ${error.message}\n`);

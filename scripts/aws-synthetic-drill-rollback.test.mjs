@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { updateParameters } from './aws-synthetic-drill-rollback.mjs';
+import { updateParameters, reconcileThenRestore } from './aws-synthetic-drill-rollback.mjs';
 
 test('rollback replaces only requested launcher parameters', () => {
   const current = [
@@ -16,4 +16,23 @@ test('rollback replaces only requested launcher parameters', () => {
     { ParameterKey: 'DeletionStopGateReady', UsePreviousValue: true },
   ]);
   assert.throws(() => updateParameters(current, { Unknown: 'value' }), /unavailable/);
+});
+
+test('rollback waits for occupied second-slot reconciliation before lowering capacity', async () => {
+  const calls = [];
+  await reconcileThenRestore(
+    () => { calls.push('stop tasks'); },
+    () => { calls.push('wait SLOT#0 and SLOT#1 clear'); },
+    () => { calls.push('restore preview capacity one'); });
+  assert.deepEqual(calls, ['stop tasks', 'wait SLOT#0 and SLOT#1 clear',
+    'restore preview capacity one']);
+});
+
+test('rollback preserves two-slot reconciliation after stop or slot failure', async () => {
+  const calls = [];
+  await assert.rejects(reconcileThenRestore(
+    () => { calls.push('stop tasks'); },
+    () => { calls.push('wait slots'); throw new Error('SLOT#1 occupied'); },
+    () => { calls.push('restore preview capacity one'); }), /SLOT#1 occupied/);
+  assert.deepEqual(calls, ['stop tasks', 'wait slots']);
 });

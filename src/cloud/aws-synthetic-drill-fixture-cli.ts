@@ -248,6 +248,12 @@ export async function cleanupFixture(manifest: FixtureManifest,
           throw new Error("Unexpected row in disposable fixture partition; manual review required");
         }
         if (row.sk === "DELETED" && row.syntheticDrill !== true
+          || row.sk.startsWith("GRANT#") && (row.candidateId !== seeker.candidateId
+            || !seeker.runs.some(run => run.runId === row.runId)
+            || typeof row.ownerToken !== "string"
+            || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(row.ownerToken)
+            || !Number.isSafeInteger(row.expiresAt)
+            || row.expiresAt > Math.floor(Date.now() / 1000))
           || row.sk === `PROFILE#${seeker.profileArtifactId}`
             && (row.candidateId !== seeker.candidateId
               || row.artifactId !== seeker.profileArtifactId
@@ -313,14 +319,23 @@ async function cleanup(manifestPath: string) {
   await cleanupFixture(manifest, db, vault);
 }
 
+async function fence(manifestPath: string) {
+  const { issuer } = await resources();
+  const manifest = validateManifest(JSON.parse(await readFile(manifestPath, "utf8")) as FixtureManifest, issuer);
+  const db = DynamoDBDocumentClient.from(new DynamoDBClient({ region: REGION }));
+  await fenceFixture(manifest, db);
+  process.stdout.write("Disposable fixture seekers fenced from new launches.\n");
+}
+
 async function main(args: string[]) {
   const [command, manifestPath, accountId] = args;
-  if ((command !== "seed" && command !== "enqueue" && command !== "cleanup") || !manifestPath
+  if ((command !== "seed" && command !== "enqueue" && command !== "cleanup" && command !== "fence") || !manifestPath
     || !isAbsolute(manifestPath) || accountId !== ACCOUNT) {
-    throw new Error("Usage: tsx src/cloud/aws-synthetic-drill-fixture-cli.ts seed|enqueue|cleanup /absolute/manifest.json 205064803661");
+    throw new Error("Usage: tsx src/cloud/aws-synthetic-drill-fixture-cli.ts seed|enqueue|fence|cleanup /absolute/manifest.json 205064803661");
   }
   if (command === "seed") await seed(manifestPath);
   else if (command === "enqueue") await enqueue(manifestPath);
+  else if (command === "fence") await fence(manifestPath);
   else await cleanup(manifestPath);
 }
 
