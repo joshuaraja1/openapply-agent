@@ -80,7 +80,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "npm run typecheck && npm test && node --test scripts/stripe-sandbox-smoke.test.mjs scripts/aws-reviewed-network-preflight.test.mjs scripts/aws-synthetic-gateway-preflight.test.mjs scripts/aws-approval-recovery-index-preflight.test.mjs && npm run build"
+    "check": "npm run typecheck && npm test && node --test scripts/stripe-sandbox-smoke.test.mjs scripts/aws-reviewed-network-preflight.test.mjs scripts/aws-synthetic-gateway-preflight.test.mjs scripts/aws-approval-recovery-index-preflight.test.mjs scripts/aws-owner-dns-boundary-preflight.test.mjs && npm run build"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1178.0",
