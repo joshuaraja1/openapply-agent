@@ -48,9 +48,10 @@ and the preview preflight passed.
 
 ## Cleanup and remaining limits
 
-The first after-intent and after-click fixtures were cleaned after temporary
-artifact credential grants expired. The fresh after-click retest fixture remains
-fenced until its grants expire; final cleanup and read-only deletion verification
-must be appended here. Synthetic click records are **not** employer receipts.
+All three crash fixtures were cleaned after their temporary artifact credential
+grants expired. A read-only verification of each fixture found two `DELETED`
+fences and zero other candidate ledger rows, entitlement rows, lead rows, S3
+object versions, or S3 delete markers. Synthetic click records are **not**
+employer receipts.
 This evidence does not validate a real employer application, provider behavior,
 or the public release.
