@@ -123,6 +123,7 @@ export async function issueReviewedStagingPermit(args: string[]): Promise<"dry-r
     || official.postingId.toLowerCase() !== run.job.requisitionId.toLowerCase()
     || lead?.jobKey !== officialJobKey(run.job) || lead?.status !== "open"
     || !Number.isSafeInteger(lead?.expiresAt) || lead.expiresAt <= now
+    || !Number.isSafeInteger(lead?.verifiedAtEpoch)
     || lead.canonicalUrl !== input.reviewedPostingUrl) {
     throw new Error("Reviewed posting does not match the verified exact job");
   }
@@ -136,6 +137,8 @@ export async function issueReviewedStagingPermit(args: string[]): Promise<"dry-r
   await new DynamoRealSubmissionPermit(db, LEDGER,
     parameter(launcher, "ReviewedOperatorIds").split(","))
     .issue({ candidateId: input.candidateId, runId: input.runId, job: run.job,
+      leadId: run.leadId, reviewedPostingUrl: input.reviewedPostingUrl,
+      reviewedVerifiedAtEpoch: lead.verifiedAtEpoch,
       consentVersion: input.consentVersion, reviewedTaskArn: input.reviewedTaskArn,
       approvedBy: identity.Arn, nowEpoch: now, lifetimeSeconds: 600 });
   return "issued";

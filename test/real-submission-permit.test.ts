@@ -9,16 +9,20 @@ const job = { provider: "greenhouse", employerId: "acme", requisitionId: "109" }
 const taskArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-staging-greenhouse:7";
 const now = 1_800_000_000;
 const reviewer = "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh";
+const leadId = "b6256e13-cafa-4a38-bae7-58cc6dbb38de";
+const reviewedPostingUrl = "https://boards.greenhouse.io/acme/jobs/109";
 const row = { pk: `CANDIDATE#${candidateId}`, sk: `REAL_SUBMISSION_PERMIT#${runId}`,
-  candidateId, runId, state: "approved", jobKey: officialJobKey(job), consentVersion: 1,
+  candidateId, runId, state: "approved", jobKey: officialJobKey(job), leadId,
+  reviewedPostingUrl, consentVersion: 1,
   taskDefinitionArn: taskArn, approvedBy: reviewer,
   approvedAtEpoch: now - 60, expiresAtEpoch: now + 300 };
 
-function store(item: unknown = row, deleted = false) {
+function store(item: unknown = row, deleted = false, currentPostingUrl = reviewedPostingUrl) {
   const db = { send: vi.fn(async (command: GetCommand) => {
     const key = command.input.Key as { sk: string };
     return { Item: key.sk === "DELETED" ? (deleted ? { pk: row.pk, sk: "DELETED" } : undefined)
-      : item };
+      : key.sk === "VERIFIED" ? { status: "open", jobKey: officialJobKey(job),
+        canonicalUrl: currentPostingUrl, expiresAt: now + 600 } : item };
   }) } as unknown as Pick<DynamoDBDocumentClient, "send">;
   return new DynamoRealSubmissionPermit(db, "openapply-staging-run-ledger",
     [reviewer]);
@@ -35,6 +39,8 @@ describe("one-run real submission permit", () => {
       now)).toBe(false);
     expect(await permits.allows(candidateId, runId, job, 1, taskArn, now + 300)).toBe(false);
     expect(await store(row, true).allows(candidateId, runId, job, 1, taskArn, now)).toBe(false);
+    expect(await store(row, false, "https://boards.greenhouse.io/acme/jobs/110")
+      .allows(candidateId, runId, job, 1, taskArn, now)).toBe(false);
   });
 
   it("fails closed for malformed, stale, or another candidate's approval", async () => {
@@ -55,22 +61,32 @@ describe("one-run real submission permit", () => {
     const permits = new DynamoRealSubmissionPermit(
       { send } as unknown as Pick<DynamoDBDocumentClient, "send">,
       "openapply-staging-run-ledger", [reviewer]);
-    await permits.issue({ candidateId, runId, job, consentVersion: 1,
+    await permits.issue({ candidateId, runId, job, leadId, reviewedPostingUrl,
+      reviewedVerifiedAtEpoch: now - 30, consentVersion: 1,
       reviewedTaskArn: taskArn, approvedBy: reviewer, nowEpoch: now,
       lifetimeSeconds: 600 });
     const command = send.mock.calls[0]?.[0] as TransactWriteCommand;
     expect(command).toBeInstanceOf(TransactWriteCommand);
     const items = command.input.TransactItems ?? [];
-    expect(items).toHaveLength(6);
+    expect(items).toHaveLength(8);
     expect(items[0]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: "DELETED" });
     expect(items[1]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: `RUN#${runId}` });
+    expect(items[1]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({ ":lead": leadId });
     expect(items[2]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: `CONSENT#${runId}` });
     expect(items[3]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: `DISPATCH#${runId}` });
-    expect(items[4]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: officialJobKey(job) });
-    expect(items[5]?.Put?.Item).toMatchObject({ approvedBy: reviewer,
+    expect(items[4]?.ConditionCheck?.Key).toEqual({ pk: `LEAD#${leadId}`, sk: "VERIFIED" });
+    expect(items[4]?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({
+      ":url": reviewedPostingUrl, ":verified": now - 30,
+    });
+    expect(items[5]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: `TASK#${runId}` });
+    expect(items[6]?.ConditionCheck?.Key).toEqual({ pk: row.pk, sk: officialJobKey(job) });
+    expect(items[7]?.Put?.Item).toMatchObject({ approvedBy: reviewer,
+      leadId, reviewedPostingUrl,
       expiresAtEpoch: now + 600, taskDefinitionArn: taskArn });
-    expect(items[5]?.Put?.ConditionExpression).toBe("attribute_not_exists(pk)");
-    await expect(permits.issue({ candidateId, runId, job, consentVersion: 1,
+    expect(items[7]?.Put?.ConditionExpression).toBe(
+      "attribute_not_exists(pk) OR expiresAtEpoch<=:now");
+    await expect(permits.issue({ candidateId, runId, job, leadId, reviewedPostingUrl,
+      reviewedVerifiedAtEpoch: now - 30, consentVersion: 1,
       reviewedTaskArn: taskArn, approvedBy: reviewer, nowEpoch: now,
       lifetimeSeconds: 901 })).rejects.toThrow("unavailable");
     expect(send).toHaveBeenCalledTimes(1);

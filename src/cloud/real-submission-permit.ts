@@ -1,5 +1,6 @@
 import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
+import { officialSourceForLead } from "../browser/verify-official.js";
 import { officialJobKey, type OfficialJobIdentity } from "./durable-journal.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
@@ -10,6 +11,7 @@ const reviewerArn = z.string().regex(
 const permit = z.strictObject({
   pk: z.string(), sk: z.string(), candidateId: uuid, runId: uuid,
   state: z.literal("approved"), jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/),
+  leadId: uuid, reviewedPostingUrl: z.url(),
   consentVersion: z.number().int().positive(),
   taskDefinitionArn, approvedBy: reviewerArn,
   approvedAtEpoch: z.number().int().nonnegative(),
@@ -32,15 +34,23 @@ export class DynamoRealSubmissionPermit {
    * Transactional fences prevent issuance for a revoked, deleted, already
    * launched, or already submitted run even if preflight reads become stale. */
   async issue(input: { candidateId: string; runId: string; job: OfficialJobIdentity;
+    leadId: string; reviewedPostingUrl: string; reviewedVerifiedAtEpoch: number;
     consentVersion: number; reviewedTaskArn: string; approvedBy: string;
     nowEpoch: number; lifetimeSeconds: number }): Promise<void> {
     const candidate = uuid.parse(input.candidateId);
     const run = uuid.parse(input.runId);
     const reviewed = taskDefinitionArn.parse(input.reviewedTaskArn);
     const reviewer = reviewerArn.parse(input.approvedBy);
+    const leadId = uuid.parse(input.leadId);
+    const posting = officialSourceForLead(input.reviewedPostingUrl);
     if (!this.operatorIds.includes(reviewer)
       || input.job.provider.toLowerCase() !== "greenhouse"
+      || posting?.source.provider !== "greenhouse"
+      || posting.source.company.toLowerCase() !== input.job.employerId.toLowerCase()
+      || posting.postingId.toLowerCase() !== input.job.requisitionId.toLowerCase()
       || !Number.isSafeInteger(input.consentVersion) || input.consentVersion < 1
+      || !Number.isSafeInteger(input.reviewedVerifiedAtEpoch)
+      || input.reviewedVerifiedAtEpoch < 0
       || !Number.isSafeInteger(input.nowEpoch) || input.nowEpoch < 0
       || !Number.isSafeInteger(input.lifetimeSeconds)
       || input.lifetimeSeconds < 60 || input.lifetimeSeconds > 900) {
@@ -53,9 +63,9 @@ export class DynamoRealSubmissionPermit {
       { ConditionCheck: { TableName: this.table, Key: { pk, sk: "DELETED" },
         ConditionExpression: "attribute_not_exists(pk)" } },
       { ConditionCheck: { TableName: this.table, Key: { pk, sk: `RUN#${run}` },
-        ConditionExpression: "candidateId=:candidate AND runId=:run AND consentVersion=:version AND jobKey=:job",
+        ConditionExpression: "candidateId=:candidate AND runId=:run AND leadId=:lead AND consentVersion=:version AND jobKey=:job",
         ExpressionAttributeValues: { ":candidate": candidate, ":run": run,
-          ":version": input.consentVersion, ":job": jobKey } } },
+          ":lead": leadId, ":version": input.consentVersion, ":job": jobKey } } },
       { ConditionCheck: { TableName: this.table, Key: { pk, sk: `CONSENT#${run}` },
         ConditionExpression: "runId=:run AND version=:version AND #state=:granted",
         ExpressionAttributeNames: { "#state": "state" },
@@ -66,14 +76,25 @@ export class DynamoRealSubmissionPermit {
         ExpressionAttributeNames: { "#state": "state" },
         ExpressionAttributeValues: { ":candidate": candidate, ":run": run,
           ":queued": "queued" } } },
+      { ConditionCheck: { TableName: this.table,
+        Key: { pk: `LEAD#${leadId}`, sk: "VERIFIED" },
+        ConditionExpression: "#status=:open AND jobKey=:job AND canonicalUrl=:url AND expiresAt>:now AND verifiedAtEpoch=:verified",
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: { ":open": "open", ":job": jobKey,
+          ":url": input.reviewedPostingUrl, ":now": input.nowEpoch,
+          ":verified": input.reviewedVerifiedAtEpoch } } },
+      { ConditionCheck: { TableName: this.table, Key: { pk, sk: `TASK#${run}` },
+        ConditionExpression: "attribute_not_exists(pk)" } },
       { ConditionCheck: { TableName: this.table, Key: { pk, sk: jobKey },
         ConditionExpression: "attribute_not_exists(pk)" } },
       { Put: { TableName: this.table,
         Item: { pk, sk, candidateId: candidate, runId: run, state: "approved",
-          jobKey, consentVersion: input.consentVersion, taskDefinitionArn: reviewed,
+          jobKey, leadId, reviewedPostingUrl: input.reviewedPostingUrl,
+          consentVersion: input.consentVersion, taskDefinitionArn: reviewed,
           approvedBy: reviewer, approvedAtEpoch: input.nowEpoch,
           expiresAtEpoch: input.nowEpoch + input.lifetimeSeconds },
-        ConditionExpression: "attribute_not_exists(pk)" } },
+        ConditionExpression: "attribute_not_exists(pk) OR expiresAtEpoch<=:now",
+        ExpressionAttributeValues: { ":now": input.nowEpoch } } },
     ] }));
   }
 
@@ -106,6 +127,18 @@ export class DynamoRealSubmissionPermit {
       && this.operatorIds.includes(row.approvedBy)
       && row.approvedAtEpoch <= nowEpoch
       && row.expiresAtEpoch > nowEpoch
-      && row.expiresAtEpoch - row.approvedAtEpoch <= 900;
+      && row.expiresAtEpoch - row.approvedAtEpoch <= 900
+      && await this.reviewedLeadStillMatches(row.leadId, row.reviewedPostingUrl,
+        row.jobKey, nowEpoch);
+  }
+
+  private async reviewedLeadStillMatches(leadId: string, reviewedPostingUrl: string,
+    jobKey: string, nowEpoch: number): Promise<boolean> {
+    const result = await this.db.send(new GetCommand({ TableName: this.table,
+      Key: { pk: `LEAD#${leadId}`, sk: "VERIFIED" }, ConsistentRead: true }));
+    const lead = result.Item;
+    return lead?.status === "open" && lead.jobKey === jobKey
+      && lead.canonicalUrl === reviewedPostingUrl
+      && Number.isSafeInteger(lead.expiresAt) && lead.expiresAt > nowEpoch;
   }
 }

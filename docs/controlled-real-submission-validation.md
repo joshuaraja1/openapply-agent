@@ -30,7 +30,9 @@ The reviewer must use AWS credentials whose STS caller ARN is in both stacks'
 `ReviewedOperatorIds` parameter. The permit CLI reads the current AWS account,
 deployed stack wiring, immutable task definition, paid entitlement, queued run,
 current consent, exact verified Greenhouse URL, and absence of a submission
-intent. The final write is a conditional DynamoDB transaction. It has no
+intent. The final write is a conditional DynamoDB transaction that also fences
+the reviewed lead URL and verification version. The launcher and broker compare
+the live lead URL with the permit before using it. It has no
 candidate-facing endpoint and writes no browser state or payment data.
 
 Create a private, owner-only JSON file with `candidateId`, `runId`,
@@ -38,9 +40,11 @@ Create a private, owner-only JSON file with `candidateId`, `runId`,
 outside the repository with mode `0600`. Run
 `npx tsx src/cloud/issue-real-submission-permit-cli.ts --input-file /absolute/private/review.json`
 first without `--commit`; then rerun with `--commit`. The CLI prints no IDs or
-candidate data. The permit expires after ten minutes and cannot be reissued
-for the same run. Keep the private file and candidate material out of chat,
-logs, and PR descriptions, then delete it when the review is complete.
+candidate data. The permit expires after ten minutes. An operator can reissue
+it only after another exact-job review while the dispatch is still queued and
+no task or submission intent exists for the run. Keep the private file and
+candidate material out of chat, logs, and PR descriptions, then delete it when
+the review is complete.
 
 Observe the ECS task, exact run journal, and verified employer confirmation.
 If the browser pauses before Submit, let the job seeker review and create a
