@@ -105,6 +105,26 @@ describe("trusted run state broker", () => {
       secret, now, store.client, config)).rejects.toThrow("Run job scope mismatch");
   });
 
+  it("refuses task-asserted confirmation of a real employer submission", async () => {
+    const store = db();
+    await expect(executeRunStateRequest({ operation: "confirmAfterVerification",
+      leaseToken: "00000000-0000-4000-8000-000000000004", job,
+      receipt: { artifactId: "00000000-0000-4000-8000-000000000005",
+        sha256: "a".repeat(64) } }, capability, secret, now, store.client, config))
+      .rejects.toThrow("trusted verification");
+    expect(store.seen.some(command => command instanceof TransactWriteCommand)).toBe(false);
+  });
+
+  it("retains confirmation for isolated synthetic crash drills", async () => {
+    const store = db(true, true);
+    await expect(executeRunStateRequest({ operation: "confirmAfterVerification",
+      leaseToken: "00000000-0000-4000-8000-000000000004", job: fixture,
+      receipt: { artifactId: "00000000-0000-4000-8000-000000000005",
+        sha256: "a".repeat(64) } }, capability, secret, now, store.client, config))
+      .resolves.toBe(true);
+    expect(store.seen.some(command => command instanceof TransactWriteCommand)).toBe(true);
+  });
+
   it("does not give browser tasks direct shared-table or queue permissions", () => {
     const template = readFileSync(fileURLToPath(new URL("../deploy/aws/synthetic-queue-task.yaml",
       import.meta.url)), "utf8");

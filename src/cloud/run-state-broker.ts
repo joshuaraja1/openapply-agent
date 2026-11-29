@@ -195,8 +195,14 @@ export async function executeRunStateRequest(input: unknown, capability: string,
         scope.runId, command.consentVersion, command.job);
     case "markUncertain":
       await journal.markUncertain(scope.candidateId, command.leaseToken, command.job); return null;
-    case "confirmAfterVerification": return journal.confirmAfterVerification(scope.candidateId,
-      command.leaseToken, command.job, command.receipt);
+    case "confirmAfterVerification":
+      // The browser task controls this RPC and the receipt bytes it uploads.
+      // Only a separate trusted verifier may confirm a real employer run.
+      if (run.job.provider.toLowerCase() !== "synthetic") {
+        throw new Error("Real receipt requires trusted verification");
+      }
+      return journal.confirmAfterVerification(scope.candidateId,
+        command.leaseToken, command.job, command.receipt);
     case "recordSyntheticFinalClick":
       requireHostedAccess(run.subjectId, await billing.loadEntitlements(run.subjectId));
       return journal.recordSyntheticFinalClick(scope.candidateId, command.leaseToken,
