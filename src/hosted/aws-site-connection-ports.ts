@@ -40,7 +40,8 @@ export class AwsSiteConnectionPorts implements SiteConnectionHttpPorts {
     for (const site of this.supported) {
       const row = await this.registry.read(candidateId, site.host);
       if (!row || (row.state === "revoked" && row.purgeComplete)) continue;
-      connections.push({ host: site.host, status: row.state === "active" ? "active" : "revoking",
+      connections.push({ host: site.host, status: row.state === "active"
+        ? (row.expiresAtEpoch <= this.nowEpoch() ? "expired" : "active") : "revoking",
         expiresAt: new Date(row.expiresAtEpoch * 1000).toISOString() });
     }
     return { supportedSites: [...this.supported], connections };

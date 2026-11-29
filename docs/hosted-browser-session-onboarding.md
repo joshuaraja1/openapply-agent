@@ -80,8 +80,11 @@ job seeker, exact site, and one ECS task ARN. The authenticated `/save` request
 records explicit consent only after that task has been bound; it cannot upload
 cookies. A separate trusted save operation checks consent and task ownership,
 validates exact-host browser state, encrypts it in the vault, then conditionally
-activates the registry row. An activation failure purges every orphan object
-version before consent can be retried. The handoff UUID alone grants nothing.
+activates the registry row. A definite conditional activation failure purges
+orphan object versions. If the activation response is ambiguous, an exact
+strongly consistent read decides whether to retain the object and intent for
+reconciliation; it must not purge an object that an active row may reference.
+The handoff UUID alone grants nothing.
 
 This code is not yet deployed or wired into the account Lambda. The live
 `/site-connect/<id>` page and private browser capture/owner-task proof do not
