@@ -179,11 +179,17 @@ export class DynamoHostedSiteSessionRegistry {
 
   async requireActive(candidateId: string, siteHost: string, artifactId: string,
     revision: number, nowEpoch: number): Promise<HostedSiteSessionRow> {
+    if (!this.deletionTable) throw new Error("Site session read requires a deletion fence table");
     const row = await this.read(candidateId, siteHost);
     if (!row || row.state !== "active" || row.artifactId !== artifactId
       || row.revision !== revision || row.expiresAtEpoch <= epoch(nowEpoch)) {
       throw new Error("Site session grant is revoked or expired");
     }
+    // A deletion tombstone is a read barrier as well as a write fence. Read it
+    // after the site row so a deletion racing with this read fails closed.
+    const marker = await this.db.send(new GetCommand({ TableName: this.deletionTable,
+      Key: { pk: row.pk, sk: "DELETED" }, ConsistentRead: true }));
+    if (marker.Item) throw new Error("Site session grant is revoked or expired");
     return row;
   }
 

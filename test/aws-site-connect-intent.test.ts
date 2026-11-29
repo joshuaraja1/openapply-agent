@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { generateKeyPairSync } from "node:crypto";
-import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand,
+import { GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand,
   type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { DynamoSiteConnectIntents } from "../src/cloud/aws-site-connect-intent.js";
 
@@ -16,46 +16,48 @@ describe("site connection intent", () => {
   it("creates a short-lived tenant-bound intent without credentials", async () => {
     const send = vi.fn(async (_command: unknown) => ({}));
     const intents = new DynamoSiteConnectIntents({ send } as unknown as DynamoDBDocumentClient,
-      "openapply-staging-site-sessions");
+      "openapply-staging-site-sessions", "openapply-staging-run-ledger");
     const id = await intents.begin(candidate, "jobs.example.com", now);
     expect(id).toMatch(/^[a-f0-9-]{36}$/);
-    const command = send.mock.calls[0]?.[0] as unknown as PutCommand;
-    expect(command).toBeInstanceOf(PutCommand);
-    expect(command.input.Item).toMatchObject({ pk: `CANDIDATE#${candidate}`, sk: `CONNECT#${id}`,
+    const command = send.mock.calls[0]?.[0] as unknown as TransactWriteCommand;
+    expect(command).toBeInstanceOf(TransactWriteCommand);
+    const put = command.input.TransactItems?.[1]?.Put;
+    expect(put?.Item).toMatchObject({ pk: `CANDIDATE#${candidate}`, sk: `CONNECT#${id}`,
       state: "pending", expiresAtEpoch: now + 600, ttlEpoch: now + 86400 });
-    expect(command.input.ConditionExpression).toContain("attribute_not_exists(pk)");
-    expect(JSON.stringify(command.input.Item)).not.toMatch(/cookie|password|browserState/i);
+    expect(put?.ConditionExpression).toContain("attribute_not_exists(pk)");
+    expect(JSON.stringify(put?.Item)).not.toMatch(/cookie|password|browserState/i);
   });
 
   it("checks candidate, handoff, host, one-time state and expiry on explicit consent", async () => {
     const send = vi.fn(async (_command: unknown) => ({}));
     const intents = new DynamoSiteConnectIntents({ send } as unknown as DynamoDBDocumentClient,
-      "openapply-staging-site-sessions");
+      "openapply-staging-site-sessions", "openapply-staging-run-ledger");
     await intents.consent(candidate, handoff, "jobs.example.com", now);
-    const command = send.mock.calls[0]?.[0] as unknown as UpdateCommand;
-    expect(command).toBeInstanceOf(UpdateCommand);
-    expect(command.input.Key).toEqual({ pk: `CANDIDATE#${candidate}`, sk: `CONNECT#${handoff}` });
-    expect(command.input.ConditionExpression).toContain("candidateId=:candidate");
-    expect(command.input.ConditionExpression).toContain("handoffId=:handoff");
-    expect(command.input.ConditionExpression).toContain("siteHost=:host");
-    expect(command.input.ConditionExpression).toContain("#state=:pending");
-    expect(command.input.ConditionExpression).toContain("expiresAtEpoch>:now");
-    expect(command.input.ExpressionAttributeValues).toMatchObject({ ":candidate": candidate,
+    const command = send.mock.calls[0]?.[0] as unknown as TransactWriteCommand;
+    const update = command.input.TransactItems?.[1]?.Update;
+    expect(update?.Key).toEqual({ pk: `CANDIDATE#${candidate}`, sk: `CONNECT#${handoff}` });
+    expect(update?.ConditionExpression).toContain("candidateId=:candidate");
+    expect(update?.ConditionExpression).toContain("handoffId=:handoff");
+    expect(update?.ConditionExpression).toContain("siteHost=:host");
+    expect(update?.ConditionExpression).toContain("#state=:pending");
+    expect(update?.ConditionExpression).toContain("expiresAtEpoch>:now");
+    expect(update?.ExpressionAttributeValues).toMatchObject({ ":candidate": candidate,
       ":handoff": handoff, ":host": "jobs.example.com" });
   });
 
   it("binds the exact ECS owner task once before consent", async () => {
     const send = vi.fn(async (_command: unknown) => ({}));
     const intents = new DynamoSiteConnectIntents({ send } as unknown as DynamoDBDocumentClient,
-      "openapply-staging-site-sessions");
+      "openapply-staging-site-sessions", "openapply-staging-run-ledger");
     const ownerTaskArn = "arn:aws:ecs:us-east-1:123456789012:task/reviewed/abc123";
     await intents.bindOwnerTask(candidate, handoff, ownerTaskArn,
       capturePublicKey, captureNonce, now);
-    const command = send.mock.calls[0]?.[0] as unknown as UpdateCommand;
-    expect(command.input.ConditionExpression).toContain("attribute_not_exists(ownerTaskArn)");
-    expect(command.input.ConditionExpression).toContain("#state=:pending");
-    expect(command.input.ConditionExpression).toContain("expiresAtEpoch>:now");
-    expect(command.input.ExpressionAttributeValues).toMatchObject({ ":candidate": candidate,
+    const command = send.mock.calls[0]?.[0] as unknown as TransactWriteCommand;
+    const update = command.input.TransactItems?.[1]?.Update;
+    expect(update?.ConditionExpression).toContain("attribute_not_exists(ownerTaskArn)");
+    expect(update?.ConditionExpression).toContain("#state=:pending");
+    expect(update?.ConditionExpression).toContain("expiresAtEpoch>:now");
+    expect(update?.ExpressionAttributeValues).toMatchObject({ ":candidate": candidate,
       ":handoff": handoff, ":task": ownerTaskArn,
       ":key": capturePublicKey, ":nonce": captureNonce });
   });
@@ -82,17 +84,18 @@ describe("site connection intent", () => {
   it("indexes a reserved save and fences any late activation before purge", async () => {
     const send = vi.fn(async (_command: unknown) => ({}));
     const intents = new DynamoSiteConnectIntents({ send } as never,
-      "openapply-staging-site-sessions");
+      "openapply-staging-site-sessions", "openapply-staging-run-ledger");
     const artifact = "00000000-0000-4000-8000-000000000003";
     await intents.reserveSave(candidate, handoff, "jobs.example.com", artifact, now);
     await intents.beginAbortSave(candidate, handoff, artifact);
     await intents.completeAbortSave(candidate, handoff, artifact);
-    const reserve = send.mock.calls[0]![0] as UpdateCommand;
+    const reserve = (send.mock.calls[0]![0] as TransactWriteCommand)
+      .input.TransactItems?.[1]?.Update;
     const abort = send.mock.calls[1]![0] as UpdateCommand;
     const complete = send.mock.calls[2]![0] as UpdateCommand;
-    expect(reserve.input.ExpressionAttributeValues).toMatchObject({
+    expect(reserve?.ExpressionAttributeValues).toMatchObject({
       ":lifecycle": "SAVING", ":drain": 960 });
-    expect(reserve.input.UpdateExpression).toContain("lifecycleDueEpoch=expiresAtEpoch+:drain");
+    expect(reserve?.UpdateExpression).toContain("lifecycleDueEpoch=expiresAtEpoch+:drain");
     expect(abort.input.ConditionExpression).toContain("#state=:saving AND artifactId=:artifact");
     expect(complete.input.ConditionExpression).toContain("#state=:aborting AND artifactId=:artifact");
     expect(complete.input.UpdateExpression).toContain("REMOVE lifecycleState, lifecycleDueEpoch");
@@ -140,5 +143,32 @@ describe("site connection intent", () => {
       .toContain("artifactId=:artifact AND revision=:revision");
     expect(command.input.TransactItems?.[2]?.Update?.ConditionExpression)
       .toContain("#state=:saving AND artifactId=:artifact");
+  });
+
+  it("atomically fences every new handoff and save reservation after account deletion", async () => {
+    const send = vi.fn(async (_command: unknown) => ({}));
+    const intents = new DynamoSiteConnectIntents({ send } as never,
+      "openapply-staging-site-sessions", "openapply-staging-run-ledger");
+    const artifact = "00000000-0000-4000-8000-000000000003";
+    await intents.begin(candidate, "jobs.example.com", now);
+    await intents.bindOwnerTask(candidate, handoff,
+      "arn:aws:ecs:us-east-1:123456789012:task/reviewed/abc123",
+      capturePublicKey, captureNonce, now);
+    await intents.consent(candidate, handoff, "jobs.example.com", now);
+    await intents.reserveSave(candidate, handoff, "jobs.example.com", artifact, now);
+    expect(send.mock.calls).toHaveLength(4);
+    for (const call of send.mock.calls) {
+      const command = call[0] as TransactWriteCommand;
+      expect(command).toBeInstanceOf(TransactWriteCommand);
+      expect(command.input.TransactItems?.[0]?.ConditionCheck).toMatchObject({
+        TableName: "openapply-staging-run-ledger",
+        Key: { pk: `CANDIDATE#${candidate}`, sk: "DELETED" },
+        ConditionExpression: "attribute_not_exists(pk)" });
+      expect(command.input.TransactItems).toHaveLength(2);
+    }
+    expect((send.mock.calls[0]![0] as TransactWriteCommand).input.TransactItems?.[1]?.Put)
+      .toBeDefined();
+    expect((send.mock.calls[3]![0] as TransactWriteCommand).input.TransactItems?.[1]?.Update
+      ?.UpdateExpression).toContain("lifecycleDueEpoch=expiresAtEpoch+:drain");
   });
 });
