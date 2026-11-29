@@ -1,0 +1,107 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disabled private ECR, logs, and S3 endpoints in the dedicated synthetic-owner VPC.
+
+Parameters:
+  EnableSyntheticOwnerPrivateServices:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  S3PrefixListId:
+    Type: String
+    Default: ''
+
+Rules:
+  EnabledConfiguration:
+    RuleCondition: !Equals [!Ref EnableSyntheticOwnerPrivateServices, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref S3PrefixListId, '']]
+        AssertDescription: Regional S3 managed prefix list ID is required.
+
+Conditions:
+  Enabled: !Equals [!Ref EnableSyntheticOwnerPrivateServices, 'true']
+
+Resources:
+  EndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: Enabled
+    Properties:
+      GroupDescription: Owner-only private AWS service endpoints; ingress added by owner runtime stack
+      VpcId: !ImportValue openapply-staging-owner-vpc-id
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 127.0.0.1/32
+
+  EcrApiEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: Enabled
+    Properties:
+      VpcId: !ImportValue openapply-staging-owner-vpc-id
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ecr.api'
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - !ImportValue openapply-staging-owner-private-subnet-id
+      SecurityGroupIds: [!GetAtt EndpointSecurityGroup.GroupId]
+
+  EcrDkrEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: Enabled
+    Properties:
+      VpcId: !ImportValue openapply-staging-owner-vpc-id
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ecr.dkr'
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - !ImportValue openapply-staging-owner-private-subnet-id
+      SecurityGroupIds: [!GetAtt EndpointSecurityGroup.GroupId]
+
+  LogsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: Enabled
+    Properties:
+      VpcId: !ImportValue openapply-staging-owner-vpc-id
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.logs'
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - !ImportValue openapply-staging-owner-private-subnet-id
+      SecurityGroupIds: [!GetAtt EndpointSecurityGroup.GroupId]
+
+  EcrLayerGatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: Enabled
+    Properties:
+      VpcId: !ImportValue openapply-staging-owner-vpc-id
+      VpcEndpointType: Gateway
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
+      RouteTableIds:
+        - !ImportValue openapply-staging-owner-private-route-table-id
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: '*'
+            Action: s3:GetObject
+            Resource: !Sub 'arn:${AWS::Partition}:s3:::prod-${AWS::Region}-starport-layer-bucket/*'
+
+Outputs:
+  EndpointSecurityGroupId:
+    Condition: Enabled
+    Value: !GetAtt EndpointSecurityGroup.GroupId
+    Export: { Name: openapply-staging-owner-endpoint-sg-id }
+  S3PrefixListId:
+    Condition: Enabled
+    Value: !Ref S3PrefixListId
+    Export: { Name: openapply-staging-owner-s3-prefix-list-id }
+  EcrApiEndpointId:
+    Condition: Enabled
+    Value: !Ref EcrApiEndpoint
+  EcrDkrEndpointId:
+    Condition: Enabled
+    Value: !Ref EcrDkrEndpoint
+  LogsEndpointId:
+    Condition: Enabled
+    Value: !Ref LogsEndpoint
+  S3GatewayEndpointId:
+    Condition: Enabled
+    Value: !Ref EcrLayerGatewayEndpoint
