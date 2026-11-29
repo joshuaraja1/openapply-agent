@@ -10,7 +10,17 @@ const uuid = z.uuid();
 export interface TrustedPostBinding {
   candidateId: string;
   runId: string;
+  leaseToken: string;
   job: OfficialJobIdentity;
+  leadId: string;
+  /** Atomic version fence for the official lead's last verified write. */
+  leadVerifiedAtEpoch: number;
+  reviewedLeadFingerprint: string;
+  consentVersion: number;
+  taskDefinitionArn: string;
+  permitApprovedBy: string;
+  formActionApprovedBy: string;
+  formActionReviewedAtEpoch: number;
   /** Loaded from a reviewed provider adapter, never from the browser request. */
   postUrl: string;
   /** Reserved by the durable submit intent before this service is called. */
@@ -20,6 +30,8 @@ export interface TrustedPostBinding {
 export interface InterceptedEmployerPost {
   candidateId: string;
   runId: string;
+  /** Current run lease. The capture service checks it against trusted storage. */
+  leaseToken: string;
   url: string;
   contentType: string;
   cookie?: string;
@@ -34,7 +46,8 @@ export interface EmployerPostResponse {
 
 export interface TrustedEmployerPostPorts {
   /** Must check current consent, entitlement, lease, permit, intent, and exact job. */
-  loadAuthorizedBinding(candidateId: string, runId: string): Promise<TrustedPostBinding | null>;
+  loadAuthorizedBinding(candidateId: string, runId: string,
+    leaseToken: string): Promise<TrustedPostBinding | null>;
   /** Atomic, durable, create-only claim. Never clear it after an ambiguous send. */
   claimOneSend(binding: TrustedPostBinding): Promise<boolean>;
   /** Performs one TLS POST with redirects disabled. No automatic retries. */
@@ -69,6 +82,7 @@ export async function captureTrustedGreenhousePost(request: InterceptedEmployerP
   ports: TrustedEmployerPostPorts): Promise<EmployerPostOutcome> {
   const candidateId = uuid.parse(request.candidateId).toLowerCase();
   const runId = uuid.parse(request.runId).toLowerCase();
+  const leaseToken = uuid.parse(request.leaseToken).toLowerCase();
   if (request.body.byteLength < 1 || request.body.byteLength > MAX_FORM_BYTES
     || request.contentType.length > 160
     || !/^(?:multipart\/form-data; boundary=[a-zA-Z0-9'()+_,.\/:=?-]{1,70}|application\/x-www-form-urlencoded)$/i
@@ -77,8 +91,9 @@ export async function captureTrustedGreenhousePost(request: InterceptedEmployerP
       || /[\r\n\0]/.test(request.cookie)))) {
     throw new Error("Employer POST payload is unavailable");
   }
-  const binding = await ports.loadAuthorizedBinding(candidateId, runId);
+  const binding = await ports.loadAuthorizedBinding(candidateId, runId, leaseToken);
   if (!binding || binding.candidateId !== candidateId || binding.runId !== runId
+    || binding.leaseToken !== leaseToken
     || binding.job.provider.toLowerCase() !== "greenhouse"
     || !uuid.safeParse(binding.receiptArtifactId).success
     || trustedGreenhouseUrl(binding.postUrl) !== trustedGreenhouseUrl(request.url)) {
