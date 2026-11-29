@@ -90,8 +90,16 @@ export async function handler(event: unknown) {
       } finally { body.fill(0); }
     }
     if (kind !== "credentials") throw new Error("Unknown artifact broker request");
+    const handoffPointer = (event as { handoffPointer?: unknown }).handoffPointer;
+    if (handoffPointer !== undefined && (typeof handoffPointer !== "object"
+      || handoffPointer === null || typeof (handoffPointer as { artifactId?: unknown }).artifactId !== "string"
+      || typeof (handoffPointer as { sha256?: unknown }).sha256 !== "string")) {
+      throw new Error("Handoff pointer unavailable");
+    }
     return await issueCandidateArtifactCredentials(token, leaseToken as string, secret,
       nowEpoch, config, { admission, grantFence, billing,
-        clock: () => Math.floor(Date.now() / 1000), sts: new STSClient({}) });
+        clock: () => Math.floor(Date.now() / 1000), sts: new STSClient({}),
+        handoffs: new DynamoApplicationDispatchStore(dynamo, env.RUN_LEDGER_TABLE_NAME!) },
+      handoffPointer as { artifactId: string; sha256: string } | undefined);
   } finally { secret.fill(0); }
 }
