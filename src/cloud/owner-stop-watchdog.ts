@@ -1,6 +1,8 @@
 /** Independent, schedule-driven fail-safe for the synthetic owner task. It is
  * deliberately separate from the task's PID-1 process watchdog. */
-export const OWNER_STOP_AGE_SECONDS = 780;
+/** Start stopping at ten minutes, leaving five minutes before the receipt
+ * reservation boundary for schedule delay and ECS task termination. */
+export const OWNER_STOP_AGE_SECONDS = 600;
 export const OWNER_LEASE_TAG = "openapply:owner-lease";
 export const OWNER_MODE_TAG = "openapply:owner-runtime";
 

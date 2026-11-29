@@ -24,7 +24,7 @@ function fixture(overrides: Partial<OwnerTask> = {}) {
 }
 
 describe("independent synthetic owner task stop watchdog", () => {
-  it("stops the exact leased task at the 780-second deadline", async () => {
+  it("stops the exact leased task at the 600-second deadline", async () => {
     const { ports } = fixture();
     expect(await stopExpiredOwnerTasks({ clusterArn, taskDefinitionArn, nowEpoch }, ports))
       .toEqual({ scanned: 1, stopped: 1, malformed: 0 });
@@ -33,7 +33,7 @@ describe("independent synthetic owner task stop watchdog", () => {
   });
 
   it("leaves a younger valid lease alone but stops an old family revision", async () => {
-    const young = fixture({ createdAt: new Date((nowEpoch - 779) * 1000) });
+    const young = fixture({ createdAt: new Date((nowEpoch - 599) * 1000) });
     expect((await stopExpiredOwnerTasks({ clusterArn, taskDefinitionArn, nowEpoch }, young.ports)).stopped)
       .toBe(0);
     const old = fixture({ taskDefinitionArn: taskDefinitionArn.replace(":3", ":2"),

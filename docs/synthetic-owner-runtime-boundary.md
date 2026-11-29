@@ -9,7 +9,7 @@ application journal. The task role has no policies. The separate execution role
 can only pull the pinned browser image and write its own logs. The reviewed
 browser task is not granted the owner role.
 
-The watchdog kills the synthetic child process group after 880 seconds and
+The watchdog kills the synthetic child process group after 720 seconds and
 gives five seconds to reap it. The receipt deletion hold is 960 seconds, so the
 process deadline leaves a margin. This is a **process limit**, not a proven
 independent task lifetime limit. Before any real capture owner is activated,
@@ -17,12 +17,14 @@ the separate `synthetic-owner-stop-watchdog-staging.yaml` stack can create a
 dedicated owner ECS cluster and a once-per-minute Lambda sweep, both disabled
 by default. The sweeper scans only the synthetic owner task family in that
 dedicated cluster and immediately stops a non-current revision. It stops the
-current revision at 780 seconds from ECS `createdAt`,
+current revision at 600 seconds from ECS `createdAt`,
 or immediately if its synthetic mode or UUID lease tag is absent or differs
 from ECS `startedBy`. This is an
 independent controller, but a scheduled sweep is not a hard delivery guarantee:
 its activation requires measured schedule latency and an alert for missed
-invocations. A missing or failed stop controller must prevent launch. Prove
+invocations. These earlier deadlines need a repeat live StopTask and late-write
+drill before any owner can send; the first drill stopped only 31.572 seconds
+before the 900-second receipt boundary. A missing or failed stop controller must prevent launch. Prove
 an actual 960-second late-write and deletion race rather than advancing
 timestamps in a fixture.
 
