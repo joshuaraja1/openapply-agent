@@ -1,0 +1,15 @@
+# Gmail watch lifecycle (implementation boundary)
+
+This module is an **unconnected production adapter**. It does not access a real mailbox until a deployment supplies OAuth consent, a Gmail Pub/Sub topic/subscription, an authenticated push endpoint, an encrypted durable state store, and an idempotent verification-message sink. The fictional local demo continues to use its fake mailbox.
+
+`GmailWatchCoordinator` keeps the Gmail history cursor, watch expiration, processed push IDs, and pending message IDs. It never stores message bodies or codes. `ensureWatch()` renews before expiration while preserving the prior cursor, `reconcile()` runs on a timer even if a push is missed, and `receivePush()` authenticates the Pub/Sub JWT before treating the push as a hint to call history. A 404 history cursor triggers a bounded recent-message scan; exceeding the bound leaves the cursor unchanged for operator review. The sink must deduplicate each stable `gmail-message:<id>` event because a crash after sink delivery can replay it.
+
+Production wiring:
+
+1. Use the existing read-only Gmail OAuth token flow and pass `getMailboxAccessToken(...)` as the `GmailRestWatchTransport` token supplier. Keep refresh tokens in the configured secret store.
+2. Grant `gmail-api-push@system.gserviceaccount.com` publish permission on a Pub/Sub topic in the same Google Cloud project as the OAuth client. Configure an authenticated push subscription, its service account, audience, and HTTPS endpoint.
+3. Construct `GooglePubSubIdentityVerifier` for signature, issuer, expiry and audience verification. `receivePush()` also checks service-account email, verified-email claim, subscription, and mailbox address. Reject the request before reading its mailbox change hint if any check fails.
+4. Use an encrypted cross-process `ApplicationStateStore<GmailWatchState>`. Run `ensureWatch()` at least daily and `reconcile()` periodically. Supply a sink that correlates messages to registered `VerificationRequest`s and deduplicates event IDs before delivering a code to one application. The current hosted API does **not** yet provide this wiring.
+5. On disconnect, stop watch renewal, revoke the OAuth token, and delete the watch state after pending verification requests have been safely expired or handed off.
+
+The adapter uses the current Gmail REST endpoints for [watch](https://developers.google.com/workspace/gmail/api/guides/push), [history](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.history/list), and [message retrieval](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/get). Gmail recommends renewing `watch` daily and requires renewal at least every seven days. A push contains only an account and history ID; the application fetches actual changes. [Google's Pub/Sub guidance](https://docs.cloud.google.com/pubsub/docs/authenticate-push-subscriptions) requires signature and audience verification plus the expected service-account email. None of these live integrations were exercised in this PR.
