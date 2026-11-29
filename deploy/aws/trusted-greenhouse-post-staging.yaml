@@ -24,6 +24,8 @@ Parameters:
   TrustedVerifierFunctionArn: { Type: String, Default: '' }
   LambdaCodeBucket: { Type: String, Default: '' }
   LambdaCodeKey: { Type: String, Default: '' }
+  LambdaCodeObjectVersion: { Type: String, Default: '' }
+  ReviewedLambdaZipSha256: { Type: String, Default: '' }
 
 Conditions:
   RouteEnabled: !Equals [!Ref EnableTrustedPostRoute, 'true']
@@ -60,6 +62,10 @@ Rules:
         AssertDescription: Reviewed Lambda code bucket is required.
       - Assert: !Not [!Equals [!Ref LambdaCodeKey, '']]
         AssertDescription: Reviewed Lambda code key is required.
+      - Assert: !Not [!Equals [!Ref LambdaCodeObjectVersion, '']]
+        AssertDescription: Immutable reviewed Lambda S3 object version is required.
+      - Assert: !Not [!Equals [!Ref ReviewedLambdaZipSha256, '']]
+        AssertDescription: Reviewed Lambda ZIP SHA-256 is required.
 
 Resources:
   SenderLogGroup:
@@ -127,7 +133,9 @@ Resources:
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt SenderLogGroup.Arn
               - Effect: Allow
-                Action: [ec2:CreateNetworkInterface, ec2:DescribeNetworkInterfaces, ec2:DeleteNetworkInterface]
+                Action: [ec2:CreateNetworkInterface, ec2:DescribeNetworkInterfaces,
+                  ec2:DescribeSubnets, ec2:DeleteNetworkInterface,
+                  ec2:AssignPrivateIpAddresses, ec2:UnassignPrivateIpAddresses]
                 Resource: '*'
 
   SenderLambda:
@@ -136,7 +144,10 @@ Resources:
     Properties:
       Runtime: nodejs22.x
       Handler: index.handler
-      Code: { S3Bucket: !Ref LambdaCodeBucket, S3Key: !Ref LambdaCodeKey }
+      Code:
+        S3Bucket: !Ref LambdaCodeBucket
+        S3Key: !Ref LambdaCodeKey
+        S3ObjectVersion: !Ref LambdaCodeObjectVersion
       Role: !GetAtt SenderRole.Arn
       MemorySize: 512
       Timeout: 60
@@ -259,3 +270,6 @@ Outputs:
   SenderFunctionArn:
     Condition: RouteEnabled
     Value: !GetAtt SenderLambda.Arn
+  ReviewedCodeSha256:
+    Condition: RouteEnabled
+    Value: !Ref ReviewedLambdaZipSha256

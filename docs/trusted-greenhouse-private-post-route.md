@@ -13,6 +13,18 @@ so the handler returns 503 before constructing AWS clients. Enabling employer
 sending requires a separate reviewed template change and deployment. There is
 no live sender invocation in this PR.
 
+The Lambda package is pinned to a specific S3 object version. Before any stack
+creation with `EnableTrustedPostRoute=true`, run:
+
+```sh
+node scripts/aws-trusted-post-code-preflight.mjs BUCKET KEY OBJECT_VERSION REVIEWED_ZIP_SHA256
+```
+
+Pass the same bucket, key, object version, and digest as the stack parameters.
+The preflight downloads that exact S3 version and rejects a mismatched digest;
+the digest parameter alone does not validate the object. Record the code review
+commit and artifact hash with the deployment evidence.
+
 The synthetic test composes one approved manifest, one send claim, bounded
 transport, exact-job parser, and receipt evidence. It proves duplicate
 delivery cannot produce a second synthetic POST. It does not establish that a
