@@ -70,6 +70,7 @@ function fixture() {
     subscriptionAttributes: { Attributes: { PendingConfirmation: "false",
       TopicArn: topicArn, Protocol: "email", Endpoint: alertEmail } },
     rule: { Name: ruleName, State: "ENABLED", ScheduleExpression: "rate(1 minute)" },
+    targets: { Targets: [{ Id: "SyntheticOwnerStop", Arn: functionArn }] },
     lambda: { FunctionName: functionName, FunctionArn: functionArn,
       State: "Active", LastUpdateStatus: "Successful", Environment: { Variables: {
         OWNER_CLUSTER_ARN: clusterArn, OWNER_TASK_DEFINITION_ARN: taskDefinitionArn,
@@ -104,6 +105,19 @@ test("fails closed on a missed schedule, stale metric, or disabled alarm actions
   ]) {
     const snapshot = fixture(); mutate(snapshot);
     assert.throws(() => assertOwnerWatchdogHealth(snapshot), /Owner watchdog health preflight/);
+  }
+});
+test("rejects removed, replaced, extra, or paginated EventBridge targets", () => {
+  for (const mutate of [
+    s => { s.targets.Targets = []; },
+    s => { s.targets.Targets[0].Id = "UnreviewedTarget"; },
+    s => { s.targets.Targets[0].Arn = `${functionArn}-different`; },
+    s => { s.targets.Targets.push({ Id: "Extra", Arn: functionArn }); },
+    s => { s.targets.NextToken = "more"; },
+    s => { s.targets.Targets[0].Input = "{}"; },
+  ]) {
+    const snapshot = fixture(); mutate(snapshot);
+    assert.throws(() => assertOwnerWatchdogHealth(snapshot), /scheduled rule does not invoke/);
   }
 });
 test("rejects changed metric dimensions and missing or unconfirmed subscribers", () => {

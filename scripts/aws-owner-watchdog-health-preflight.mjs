@@ -39,7 +39,7 @@ function paramsOf(stack) {
 
 /** A launch gate for the current synthetic owner task revision, not a runtime guarantee. */
 export function assertOwnerWatchdogHealth(snapshot) {
-  const { stack, resources, alarms, topic, subscriptions, subscriptionAttributes, rule, lambda, invocationMetrics,
+  const { stack, resources, alarms, topic, subscriptions, subscriptionAttributes, rule, targets, lambda, invocationMetrics,
     region, accountId, nowEpoch } = snapshot;
   assert(["CREATE_COMPLETE", "UPDATE_COMPLETE"].includes(stack?.StackStatus),
     "watchdog stack is not complete");
@@ -87,6 +87,11 @@ export function assertOwnerWatchdogHealth(snapshot) {
     && lambda?.State === "Active" && lambda?.LastUpdateStatus === "Successful"
     && rule?.State === "ENABLED" && rule?.ScheduleExpression === "rate(1 minute)",
   "watchdog function or scheduled rule differs from the owned stack");
+  assert(targets && !targets.NextToken && targets.Targets?.length === 1
+    && targets.Targets[0].Id === "SyntheticOwnerStop"
+    && targets.Targets[0].Arn === lambda.FunctionArn
+    && Object.keys(targets.Targets[0]).length === 2,
+  "scheduled rule does not invoke only the owned watchdog Lambda");
   assert(Array.isArray(alarms) && alarms.length === Object.keys(alarmSpecs).length,
     "expected four owned metric alarms");
   const alarmArns = Object.keys(alarmSpecs).map(key =>
@@ -167,6 +172,7 @@ export function readOwnerWatchdogHealth(stackName, region) {
     subscriptionAttributes: aws(region, "sns", "get-subscription-attributes",
       "--subscription-arn", confirmed[0].SubscriptionArn),
     rule: aws(region, "events", "describe-rule", "--name", ruleName),
+    targets: aws(region, "events", "list-targets-by-rule", "--rule", ruleName),
     lambda: aws(region, "lambda", "get-function-configuration", "--function-name", functionName),
     invocationMetrics: aws(region, "cloudwatch", "get-metric-statistics",
       "--namespace", "AWS/Lambda", "--metric-name", "Invocations",
