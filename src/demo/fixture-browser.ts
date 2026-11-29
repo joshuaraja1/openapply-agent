@@ -65,7 +65,9 @@ async function readJson(req: import("node:http").IncomingMessage): Promise<Recor
 }
 
 /** The challenge is a visible manual control, never solved by the agent adapter. */
-export async function startFixtureAtsServer(): Promise<FixtureAtsServer> {
+export async function startFixtureAtsServer(options: {
+  beforeReviewResponse?: (applicationId: string) => Promise<void>;
+} = {}): Promise<FixtureAtsServer> {
   const drafts = new Map<string, Draft>();
   const solved = new Set<string>();
   const submissions = new Map<string, Submission>();
@@ -104,6 +106,7 @@ export async function startFixtureAtsServer(): Promise<FixtureAtsServer> {
               };
             </script>`;
         } else if (stage === "review" && draft?.jobId === jobId) {
+          await options.beforeReviewResponse?.(applicationId);
           const challenge = jobId.endsWith("-a") && !solved.has(applicationId);
           body = `<p>Review simulated application for ${htmlEscape(draft.name)}.</p>
             <p>Resume uploaded: <strong id="resume-name">${htmlEscape(draft.resumeName)}</strong></p>

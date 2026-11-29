@@ -5,6 +5,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { LocalBrowserSessionManager, type SessionStatus } from "./browser-session-manager.js";
 import { FixtureBrowserAdapter, type FixtureApplication, type FixturePreparation, type FixtureReceipt } from "./fixture-browser.js";
 import type { FixtureDriver } from "./local-workflow.js";
@@ -53,6 +54,7 @@ export async function startFixtureBrowserOwner(options: {
   authToken: string;
   handoffAuthToken: string;
   ownerId: string;
+  journalPath: string;
   sessionTtlMs?: number;
   maximumSessions?: number;
 }): Promise<BrowserOwnerRpc> {
@@ -60,7 +62,28 @@ export async function startFixtureBrowserOwner(options: {
   if (options.handoffAuthToken.length < 32 || options.handoffAuthToken === options.authToken)
     throw new Error("Browser handoff token must be separate and have at least 32 characters");
   if (!ids(options.ownerId)) throw new Error("Browser owner ID is invalid");
+  if (!options.journalPath) throw new Error("Browser owner requires a durable workflow journal");
   new FixtureBrowserAdapter(options.fixtureBaseUrl);
+  // Read-only: only the workflow may create submit intents or change user dispatch.
+  // Missing/corrupt schema fails closed at the final click.
+  const journal = new DatabaseSync(options.journalPath, { readOnly: true });
+  const assertSubmitPermit = (application: FixtureApplication, attemptId: string): void => {
+    const row = journal.prepare(`SELECT a.user_id,a.job_id,a.resume_path,a.stage,a.attempt_id,
+      t.stage AS attempt_stage,c.dispatch_enabled,c.revoked
+      FROM demo_applications a
+      JOIN demo_submission_attempts t ON t.application_id=a.id AND t.id=a.attempt_id
+      LEFT JOIN demo_user_controls c ON c.user_id=a.user_id
+      WHERE a.id=?`).get(application.id) as {
+        user_id: string; job_id: string; resume_path: string; stage: string;
+        attempt_id: string; attempt_stage: string;
+        dispatch_enabled: number | null; revoked: number | null;
+      } | undefined;
+    if (!row || row.user_id !== options.ownerId || row.job_id !== application.jobId
+      || row.resume_path !== application.resumePath || row.stage !== "SUBMITTING"
+      || row.attempt_id !== attemptId || row.attempt_stage !== "started"
+      || row.dispatch_enabled === 0 || row.revoked === 1)
+      throw new Error("Durable submit permit is absent or revoked");
+  };
   const manager = new LocalBrowserSessionManager(undefined, Date.now,
     options.maximumSessions ?? 4, options.sessionTtlMs ?? 30 * 60_000);
   const sessions = new Map<string, Stored>();
@@ -163,8 +186,10 @@ export async function startFixtureBrowserOwner(options: {
           stored.application = { ...stored.application, checkpoint: prepared.checkpoint };
           return prepared;
         }
-        return adapter.submit(stored.application, data.attemptId as string,
-          () => { manager.renewController(ownerId, sessionId, data.token as string, 30_000); });
+        return adapter.submit(stored.application, data.attemptId as string, () => {
+          manager.renewController(ownerId, sessionId, data.token as string, 30_000);
+          assertSubmitPermit(stored.application, data.attemptId as string);
+        });
       });
     }
     if (command === "find-receipt") {
@@ -217,7 +242,7 @@ export async function startFixtureBrowserOwner(options: {
         await manager.close(stored.ownerId, id).catch(() => {});
         await rm(stored.profileParent, { recursive: true, force: true });
       }
-      sessions.clear(); adapters.clear(); byApplication.clear();
+      sessions.clear(); adapters.clear(); byApplication.clear(); journal.close();
     } };
 }
 

@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it } from "vitest";
@@ -12,12 +13,30 @@ import { LocalDemoWorkflow } from "../src/demo/local-workflow.js";
 
 const execFileAsync = promisify(execFile);
 
-async function startOwner(fixtureUrl: string, token: string, humanToken: string): Promise<
+function addControlSchema(databasePath: string): void {
+  const db = new DatabaseSync(databasePath);
+  try { db.exec(`CREATE TABLE IF NOT EXISTS demo_user_controls (
+    user_id TEXT PRIMARY KEY, dispatch_enabled INTEGER NOT NULL DEFAULT 1,
+    revoked INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL
+  ) STRICT;`); } finally { db.close(); }
+}
+
+function startAttempt(databasePath: string, applicationId: string, attemptId: string): void {
+  const db = new DatabaseSync(databasePath);
+  try {
+    db.prepare("INSERT INTO demo_submission_attempts(id,application_id,stage,started_at) VALUES (?,?,'started',?)")
+      .run(attemptId, applicationId, new Date().toISOString());
+    db.prepare("UPDATE demo_applications SET stage='SUBMITTING',attempt_id=? WHERE id=?")
+      .run(attemptId, applicationId);
+  } finally { db.close(); }
+}
+
+async function startOwner(fixtureUrl: string, token: string, humanToken: string, journalPath: string): Promise<
   { child: ChildProcessWithoutNullStreams; url: string }> {
   const child = spawn(process.execPath, ["--import", "tsx", "src/demo/browser-owner-cli.ts"], {
     cwd: process.cwd(), env: { ...process.env, OPENAPPLY_DEMO_FIXTURE_URL: fixtureUrl,
       OPENAPPLY_DEMO_OWNER_TOKEN: token, OPENAPPLY_DEMO_HANDOFF_TOKEN: humanToken,
-      OPENAPPLY_DEMO_OWNER_ID: "fictional-user" },
+      OPENAPPLY_DEMO_OWNER_ID: "fictional-user", OPENAPPLY_DEMO_JOURNAL_PATH: journalPath },
     stdio: ["pipe", "pipe", "pipe"] });
   const url = await new Promise<string>((resolve, reject) => {
     let output = "";
@@ -71,7 +90,14 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("separate browser own
       const applicant = { name: "Avery Example", email: "avery@example.invalid" };
       const a: FixtureApplication = { id: "application-a", jobId: "fixture-a", applicant, resumePath };
       const b: FixtureApplication = { id: "application-b", jobId: "fixture-b", applicant, resumePath };
-      const started = await startOwner(fixture.baseUrl, token, humanToken);
+      const databasePath = join(root, "workflow.sqlite");
+      const journal = new LocalDemoWorkflow(databasePath);
+      journal.enqueue("fictional-user", a);
+      journal.enqueue("fictional-user", b);
+      journal.close();
+      addControlSchema(databasePath);
+      startAttempt(databasePath, b.id, "attempt-b");
+      const started = await startOwner(fixture.baseUrl, token, humanToken, databasePath);
       ownerProcess = started.child;
       const client = new FixtureBrowserOwnerClient(started.url, token);
       const humanClient = new FixtureBrowserOwnerClient(started.url, humanToken);
@@ -118,6 +144,7 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("separate browser own
       const preparedAgain = await worker(started.url, token, "fictional-user", aSession.id, "prepare") as { kind: string };
       expect(preparedAgain.kind).toBe("ready");
       const alteredPdf = await PDFDocument.create(); alteredPdf.addPage([250, 250]);
+      startAttempt(databasePath, a.id, "attempt-a");
       await writeFile(resumePath, await alteredPdf.save());
       await expect(worker(started.url, token, "fictional-user", aSession.id, "submit", "attempt-a"))
         .rejects.toThrow("Fixture resume changed after preparation");
@@ -157,8 +184,9 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("separate browser own
       journal.enqueue("fictional-user", { id: "application-a", jobId: "fixture-a", applicant, resumePath });
       journal.enqueue("fictional-user", { id: "application-b", jobId: "fixture-b", applicant, resumePath });
       journal.close();
+      addControlSchema(databasePath);
 
-      const started = await startOwner(fixture.baseUrl, token, humanToken);
+      const started = await startOwner(fixture.baseUrl, token, humanToken, databasePath);
       ownerProcess = started.child;
       const client = new FixtureBrowserOwnerClient(started.url, token);
       const humanClient = new FixtureBrowserOwnerClient(started.url, humanToken);
@@ -182,6 +210,67 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("separate browser own
       expect(fixture.submissionRequests.get("application-a")).toBe(1);
       expect(fixture.submissionRequests.get("application-b")).toBe(1);
     } finally {
+      if (ownerProcess) {
+        ownerProcess.kill("SIGTERM");
+        await new Promise<void>(resolve => ownerProcess!.once("exit", () => resolve()));
+      }
+      await fixture.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it("blocks the final click when dispatch is revoked during review navigation", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-owner-revoke-e2e-"));
+    let entered!: () => void;
+    let release!: () => void;
+    const reviewEntered = new Promise<void>(resolve => { entered = resolve; });
+    const reviewBarrier = new Promise<void>(resolve => { release = resolve; });
+    let armed = false;
+    const fixture = await startFixtureAtsServer({ beforeReviewResponse: async id => {
+      if (armed && id === "application-revoke") { entered(); await reviewBarrier; }
+    } });
+    const token = randomBytes(32).toString("hex");
+    const humanToken = randomBytes(32).toString("hex");
+    let ownerProcess: ChildProcessWithoutNullStreams | undefined;
+    try {
+      const pdf = await PDFDocument.create(); pdf.addPage();
+      const resumePath = join(root, "fictional-resume.pdf");
+      await writeFile(resumePath, await pdf.save());
+      const databasePath = join(root, "workflow.sqlite");
+      const application: FixtureApplication = { id: "application-revoke", jobId: "fixture-b",
+        applicant: { name: "Avery Example", email: "avery@example.invalid" }, resumePath };
+      const journal = new LocalDemoWorkflow(databasePath);
+      journal.enqueue("fictional-user", application);
+      journal.close();
+      addControlSchema(databasePath);
+      const started = await startOwner(fixture.baseUrl, token, humanToken, databasePath);
+      ownerProcess = started.child;
+      const client = new FixtureBrowserOwnerClient(started.url, token);
+      const session = await client.open("fictional-user", application);
+      const lease = await client.acquireController("fictional-user", session.id);
+      try {
+        expect((await client.prepare("fictional-user", session.id, lease.token)).kind).toBe("ready");
+        await expect(client.submit("fictional-user", session.id, lease.token, "missing-intent"))
+          .rejects.toThrow("Durable submit permit");
+        expect(fixture.submissionRequests.get(application.id)).toBeUndefined();
+        startAttempt(databasePath, application.id, "attempt-revoke");
+        armed = true;
+        const submitting = client.submit("fictional-user", session.id, lease.token, "attempt-revoke");
+        await reviewEntered;
+        const db = new DatabaseSync(databasePath);
+        try {
+          db.prepare("INSERT INTO demo_user_controls(user_id,dispatch_enabled,revoked,updated_at) VALUES (?,0,1,?)")
+            .run("fictional-user", new Date().toISOString());
+        } finally { db.close(); }
+        release();
+        await expect(submitting).rejects.toThrow("Durable submit permit is absent or revoked");
+        expect(fixture.submissionRequests.get(application.id)).toBeUndefined();
+      } finally {
+        release();
+        await client.releaseController("fictional-user", session.id, lease.token).catch(() => {});
+      }
+    } finally {
+      release();
       if (ownerProcess) {
         ownerProcess.kill("SIGTERM");
         await new Promise<void>(resolve => ownerProcess!.once("exit", () => resolve()));
