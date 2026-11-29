@@ -134,53 +134,57 @@ export async function issueProviderMaterialAttestation(candidateId: string, runI
   let pdf: VerifiedJobPdfSource | undefined;
   let validatedPdf: Buffer | undefined;
   let pdfArtifactId: string | undefined;
-  if (payload.files.length) {
-    if (!ports.renderVerifiedJobPdf) throw new Error("Trusted job PDF source unavailable");
-    pdf = await ports.renderVerifiedJobPdf(run);
-    let bytes: Buffer;
-    try { bytes = Buffer.from(pdf.bytes); }
-    finally { pdf.bytes.fill(0); }
-    if (pdf.candidateId !== candidateId || pdf.runId !== runId
-      || pdf.jobKey !== payload.jobKey || pdf.leadId !== run.leadId
-      || pdf.profileArtifactId !== run.profileArtifactId
-      || pdf.filename !== payload.files[0]!.filename
-      || !filename.safeParse(pdf.filename).success || !hex.safeParse(pdf.sha256).success
-      || bytes.byteLength < 100 || bytes.byteLength > 2 * 1024 * 1024
-      || bytes.subarray(0, 5).toString("ascii") !== "%PDF-"
-      || createHash("sha256").update(bytes).digest("hex") !== pdf.sha256) {
-      bytes.fill(0);
-      throw new Error("Trusted job PDF verification failed");
-    }
-    validatedPdf = bytes;
-    pdfArtifactId = randomUUID();
-    files.push({ ...payload.files[0]!, artifactId: pdfArtifactId,
-      sha256: pdf.sha256, sizeBytes: bytes.byteLength });
-  }
-  const record: VerifiedProviderMaterials = {
-    attestationId: randomUUID(), candidateId, runId, jobKey: payload.jobKey,
-    leadId: run.leadId, leaseToken: run.leaseToken,
-    consentVersion: run.consentVersion, postUrl: run.postUrl,
-    formFingerprint: payload.formFingerprint,
-    capturedAtEpoch: payload.capturedAtEpoch,
-    expiresAtEpoch: payload.expiresAtEpoch,
-    hiddenValues: payload.hiddenValues, files,
-  };
-  const materialsSha256 = createHash("sha256").update(JSON.stringify({
-    providerTokens: record.hiddenValues,
-    files: record.files.map(({ name, filename, contentType, sha256 }) =>
-      ({ name, filename, contentType, sha256 })) })).digest("hex");
-  const captureArtifactId = randomUUID();
-  const captureBytes = Buffer.from(JSON.stringify({ record, signed }));
+  let captureBytes: Buffer | undefined;
   try {
+    if (payload.files.length) {
+      if (!ports.renderVerifiedJobPdf) throw new Error("Trusted job PDF source unavailable");
+      pdf = await ports.renderVerifiedJobPdf(run);
+      const sourceBytes = pdf.bytes;
+      try {
+        const bytes = Buffer.from(sourceBytes);
+        // Register the copy before metadata checks so every exit clears it.
+        validatedPdf = bytes;
+        if (pdf.candidateId !== candidateId || pdf.runId !== runId
+          || pdf.jobKey !== payload.jobKey || pdf.leadId !== run.leadId
+          || pdf.profileArtifactId !== run.profileArtifactId
+          || pdf.filename !== payload.files[0]!.filename
+          || !filename.safeParse(pdf.filename).success || !hex.safeParse(pdf.sha256).success
+          || bytes.byteLength < 100 || bytes.byteLength > 2 * 1024 * 1024
+          || bytes.subarray(0, 5).toString("ascii") !== "%PDF-"
+          || createHash("sha256").update(bytes).digest("hex") !== pdf.sha256) {
+          throw new Error("Trusted job PDF verification failed");
+        }
+        pdfArtifactId = randomUUID();
+        files.push({ ...payload.files[0]!, artifactId: pdfArtifactId,
+          sha256: pdf.sha256, sizeBytes: bytes.byteLength });
+      } finally {
+        sourceBytes.fill(0);
+      }
+    }
+    const record: VerifiedProviderMaterials = {
+      attestationId: randomUUID(), candidateId, runId, jobKey: payload.jobKey,
+      leadId: run.leadId, leaseToken: run.leaseToken,
+      consentVersion: run.consentVersion, postUrl: run.postUrl,
+      formFingerprint: payload.formFingerprint,
+      capturedAtEpoch: payload.capturedAtEpoch,
+      expiresAtEpoch: payload.expiresAtEpoch,
+      hiddenValues: payload.hiddenValues, files,
+    };
+    const materialsSha256 = createHash("sha256").update(JSON.stringify({
+      providerTokens: record.hiddenValues,
+      files: record.files.map(({ name, filename, contentType, sha256 }) =>
+        ({ name, filename, contentType, sha256 })) })).digest("hex");
+    const captureArtifactId = randomUUID();
+    captureBytes = Buffer.from(JSON.stringify({ record, signed }));
     await ports.reserveProviderAttempt(record, captureArtifactId);
     await ports.putProviderInputs(candidateId, runId, captureArtifactId, captureBytes);
     if (validatedPdf && pdfArtifactId) {
       await ports.putVerifiedJobPdf(candidateId, runId, pdfArtifactId, validatedPdf);
     }
     await ports.commitProviderMaterials(record, captureArtifactId, materialsSha256);
+    return record;
   } finally {
     validatedPdf?.fill(0);
-    captureBytes.fill(0);
+    captureBytes?.fill(0);
   }
-  return record;
 }
