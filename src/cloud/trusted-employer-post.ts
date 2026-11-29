@@ -20,6 +20,8 @@ export interface TrustedPostBinding {
   consentVersion: number;
   taskDefinitionArn: string;
   permitApprovedBy: string;
+  permitReviewedPostingUrl: string;
+  permitApprovedAtEpoch: number;
   formActionApprovedBy: string;
   formActionReviewedAtEpoch: number;
   /** Loaded from a reviewed provider adapter, never from the browser request. */

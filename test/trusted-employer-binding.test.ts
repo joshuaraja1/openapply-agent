@@ -17,7 +17,7 @@ const jobKey = officialJobKey(job);
 const pk = `CANDIDATE#${candidateId}`;
 const canonicalUrl = "https://boards.greenhouse.io/acme/jobs/123456";
 const postUrl = `${canonicalUrl}/apply`;
-const lead = { pk: `LEAD#${leadId}`, sk: "VERIFIED", status: "open", leadId,
+const lead = { pk: `LEAD#${leadId}`, sk: "VERIFIED", status: "open", leadId, job,
   jobKey, canonicalUrl, sourceKey: `SOURCE#${"a".repeat(64)}`, expiresAt: nowEpoch + 600,
   verifiedAtEpoch: nowEpoch - 60,
   provenance: { kind: "official-ats-api", provider: "greenhouse",
@@ -80,6 +80,7 @@ describe("trusted employer POST binding", () => {
     await expect(f.load()).resolves.toMatchObject({ candidateId, runId, leaseToken,
       job, leadId, leadVerifiedAtEpoch: nowEpoch - 60,
       reviewedLeadFingerprint, consentVersion: 1,
+      permitReviewedPostingUrl: canonicalUrl, permitApprovedAtEpoch: nowEpoch - 60,
       taskDefinitionArn: taskArn, postUrl, receiptArtifactId,
       entitlement: { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#free-grant#fixture",
         record: entitlement } });
