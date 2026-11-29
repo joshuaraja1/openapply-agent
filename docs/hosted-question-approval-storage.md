@@ -1,0 +1,30 @@
+# Encrypted exact-question answer storage
+
+`DynamoQuestionApprovalStore` is an **unwired** implementation of the
+create/revoke storage ports introduced by PR #329. It has no deployed route,
+does not create a trusted question prompt, and cannot authorize an employer
+submission or form manifest.
+
+On create, the store copies the answer, checks its SHA-256 against the
+job-seeker-reviewed record, and puts it in a create-only encrypted
+`CandidateVault` artifact. A DynamoDB transaction then checks the candidate's
+deletion marker, exact run/job and consent version, and the trusted prompt's
+candidate/run/job, form and question fingerprints, state, and expiry. It writes
+only the artifact pointer, digest, and scope to the ledger. A losing concurrent
+create purges its own artifact. An identical active row is an idempotent retry;
+a different or revoked row is a conflict. The response path never logs or
+returns the answer.
+
+Revoke tombstones the run/prompt row and purges all encrypted artifact versions.
+If purge fails, a retry reattempts it. The candidate deletion pipeline also
+purges the candidate object prefix. The writer must have scoped S3/KMS access;
+browser tasks must not receive ledger write or answer-read permissions.
+
+Before production wiring, a separately trusted browser owner must create
+question prompt rows. A signed-in UI must show the exact question and answer,
+and the API must bind its token to the same job seeker. A future manifest writer
+must re-read the encrypted answer under current consent and transactionally
+fence the approval version in the one-send claim. A failed or ambiguous
+transaction after object creation can leave an encrypted orphan; an operational
+sweeper and deletion drill are required. The current class deliberately exposes
+no answer-read method.
