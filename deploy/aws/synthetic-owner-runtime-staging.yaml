@@ -1,0 +1,166 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disabled, synthetic-only trusted-owner runtime boundary. No signer, employer POST, or public route.
+
+Parameters:
+  EnableSyntheticOwnerRuntime:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  IsolatedSubnetId:
+    Type: AWS::EC2::Subnet::Id
+  ExistingEndpointSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+  SyntheticGatewayListenerSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+  S3PrefixListId:
+    Type: String
+    Default: ''
+  BrowserImageUri:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^.+\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/.+@sha256:[a-f0-9]{64}$'
+
+Conditions:
+  Enabled: !Equals [!Ref EnableSyntheticOwnerRuntime, 'true']
+
+Rules:
+  EnabledConfiguration:
+    RuleCondition: !Equals [!Ref EnableSyntheticOwnerRuntime, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref BrowserImageUri, '']]
+        AssertDescription: Immutable browser image digest is required.
+      - Assert: !Not [!Equals [!Ref S3PrefixListId, '']]
+        AssertDescription: Regional S3 endpoint prefix list is required.
+
+Resources:
+  OwnerTaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: Enabled
+    Properties:
+      GroupDescription: Synthetic owner task reaches only private AWS endpoints and synthetic gateway
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationSecurityGroupId: !Ref ExistingEndpointSecurityGroupId
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationPrefixListId: !Ref S3PrefixListId
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          DestinationSecurityGroupId: !Ref SyntheticGatewayListenerSecurityGroupId
+
+  EndpointIngressFromOwner:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: Enabled
+    Properties:
+      GroupId: !Ref ExistingEndpointSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      SourceSecurityGroupId: !GetAtt OwnerTaskSecurityGroup.GroupId
+
+  GatewayIngressFromOwner:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: Enabled
+    Properties:
+      GroupId: !Ref SyntheticGatewayListenerSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 8080
+      ToPort: 8080
+      SourceSecurityGroupId: !GetAtt OwnerTaskSecurityGroup.GroupId
+
+  OwnerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: Enabled
+    Properties:
+      LogGroupName: /openapply/staging/synthetic-owner-runtime
+      RetentionInDays: 14
+
+  OwnerExecutionRole:
+    Type: AWS::IAM::Role
+    Condition: Enabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: PullImageAndWriteLogs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:GetDownloadUrlForLayer, ecr:BatchGetImage]
+                Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/openapply-staging-browser'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/openapply/staging/synthetic-owner-runtime:*'
+
+  OwnerTaskRole:
+    Type: AWS::IAM::Role
+    Condition: Enabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      # No signer secret, queue, DynamoDB, S3, KMS, or task-launch grants.
+
+  OwnerTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Condition: Enabled
+    Properties:
+      Family: openapply-staging-synthetic-owner-runtime
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform: { OperatingSystemFamily: LINUX, CpuArchitecture: X86_64 }
+      Cpu: '256'
+      Memory: '1024'
+      ExecutionRoleArn: !GetAtt OwnerExecutionRole.Arn
+      TaskRoleArn: !GetAtt OwnerTaskRole.Arn
+      ContainerDefinitions:
+        - Name: synthetic-owner-runtime
+          Image: !Ref BrowserImageUri
+          Essential: true
+          User: '10001:10001'
+          ReadonlyRootFilesystem: true
+          LinuxParameters:
+            Capabilities:
+              Drop: [ALL]
+          Command: [node, /app/dist/src/cloud/owner-runtime-watchdog.js]
+          Environment:
+            - { Name: OPENAPPLY_OWNER_MODE, Value: synthetic }
+            - { Name: OPENAPPLY_SUBMISSION_MODE, Value: disabled }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref OwnerLogGroup
+              awslogs-region: !Ref 'AWS::Region'
+              awslogs-stream-prefix: synthetic-owner-runtime
+
+Outputs:
+  TaskDefinitionArn:
+    Condition: Enabled
+    Value: !Ref OwnerTaskDefinition
+  OwnerTaskRoleArn:
+    Condition: Enabled
+    Value: !GetAtt OwnerTaskRole.Arn
+  OwnerTaskSecurityGroupId:
+    Condition: Enabled
+    Value: !GetAtt OwnerTaskSecurityGroup.GroupId
+  IsolatedSubnetId:
+    Condition: Enabled
+    Value: !Ref IsolatedSubnetId
