@@ -7,19 +7,25 @@ const subnetId = "subnet-12345678";
 const groupId = "rslvr-frg-12345678";
 const listId = "rslvr-fdl-12345678";
 const associationId = "rslvr-frgassoc-12345678";
+const allowListId = "rslvr-fdl-allowed";
+const region = "us-east-1";
+const accountId = "123456789012";
 function fixture() {
   return {
+    region, accountId,
     stack: { StackStatus: "CREATE_COMPLETE", Outputs: [
       ["OwnerVpcId", vpcId], ["OwnerPrivateSubnetId", subnetId],
       ["OwnerDnsFirewallRuleGroupId", groupId],
       ["OwnerDnsFirewallDomainListId", listId],
       ["OwnerDnsFirewallAssociationId", associationId],
+      ["OwnerPrivateServiceDomainListId", allowListId],
     ].map(([OutputKey, OutputValue]) => ({ OutputKey, OutputValue })) },
     resources: { StackResources: [
       ["OwnerVpc", "AWS::EC2::VPC", vpcId],
       ["OwnerPrivateSubnet", "AWS::EC2::Subnet", subnetId],
       ["OwnerDnsFirewallRuleGroup", "AWS::Route53Resolver::FirewallRuleGroup", groupId],
       ["BlockAllDomains", "AWS::Route53Resolver::FirewallDomainList", listId],
+      ["PrivateServiceDomains", "AWS::Route53Resolver::FirewallDomainList", allowListId],
       ["OwnerDnsFirewallAssociation", "AWS::Route53Resolver::FirewallRuleGroupAssociation", associationId],
     ].map(([LogicalResourceId, ResourceType, PhysicalResourceId]) => ({
       LogicalResourceId, ResourceType, PhysicalResourceId, ResourceStatus: "CREATE_COMPLETE" })) },
@@ -27,7 +33,7 @@ function fixture() {
       IsDefault: false, Tags: [{ Key: "openapply-isolation", Value: "dedicated-owner-only" }] }] },
     subnet: { Subnets: [{ SubnetId: subnetId, VpcId: vpcId,
       MapPublicIpOnLaunch: false, Ipv6Native: false }] },
-    routes: { RouteTables: [{ VpcId: vpcId,
+    routes: { RouteTables: [{ VpcId: vpcId, RouteTableId: "rtb-12345678",
       Associations: [{ SubnetId: subnetId, AssociationState: { State: "associated" } }],
       Routes: [{ DestinationCidrBlock: "10.227.0.0/24", GatewayId: "local",
         State: "active" }] }] },
@@ -38,13 +44,22 @@ function fixture() {
     profileAssociations: { ProfileAssociations: [] },
     config: { FirewallConfig: { ResourceId: vpcId, FirewallFailOpen: "DISABLED" } },
     rules: { FirewallRules: [{ FirewallRuleGroupId: groupId,
+      FirewallDomainListId: allowListId, Priority: 10, Action: "ALLOW",
+      FirewallDomainRedirectionAction: "TRUST_REDIRECTION_DOMAIN" },
+    { FirewallRuleGroupId: groupId,
       FirewallDomainListId: listId, Priority: 100, Action: "BLOCK",
       BlockResponse: "NODATA" }] },
     domains: { Domains: ["*"] },
+    allowed: { Domains: [
+      `api.ecr.${region}.amazonaws.com`,
+      `${accountId}.dkr.ecr.${region}.amazonaws.com`,
+      `logs.${region}.amazonaws.com`,
+      `prod-${region}-starport-layer-bucket.s3.${region}.amazonaws.com`,
+    ] },
   };
 }
 
-test("accepts only a dedicated VPC with an active block-all fail-closed DNS rule", () => {
+test("accepts only a dedicated VPC with exact private-service DNS and wildcard deny", () => {
   assert.deepEqual(assertDedicatedOwnerDnsBoundary(fixture()), { vpcId, subnetId,
     groupId, associationId });
 });
@@ -63,7 +78,7 @@ test("rejects a shared VPC, public subnet, or external route", () => {
   }
 });
 
-test("rejects fail-open, absent association, allow rule, or weakened wildcard", () => {
+test("rejects fail-open, absent association, changed rules, or weakened wildcard", () => {
   for (const alter of [
     s => { s.config.FirewallConfig.FirewallFailOpen = "ENABLED"; },
     s => { s.association.FirewallRuleGroupAssociation.Status = "UPDATING"; },
@@ -72,11 +87,69 @@ test("rejects fail-open, absent association, allow rule, or weakened wildcard", 
       Status: "COMPLETE" }); },
     s => { s.profileAssociations.ProfileAssociations.push({ ProfileId: "rp-other",
       ResourceId: vpcId, Status: "COMPLETE" }); },
-    s => { s.rules.FirewallRules[0].Action = "ALLOW"; },
+    s => { s.rules.FirewallRules[1].Action = "ALLOW"; },
     s => { s.rules.FirewallRules.push({ Action: "ALLOW" }); },
+    s => { s.rules.FirewallRules[0].FirewallDomainRedirectionAction = "INSPECT_REDIRECTION_DOMAIN"; },
     s => { s.domains.Domains = ["*.example.com"]; },
+    s => { s.allowed.Domains.push("*.example.com"); },
   ]) {
     const s = fixture(); alter(s);
     assert.throws(() => assertDedicatedOwnerDnsBoundary(s));
   }
+});
+
+test("accepts only the exact regional S3 gateway route", () => {
+  const s = fixture();
+  s.gateway = { VpcEndpoints: [{ VpcEndpointId: "vpce-123", VpcId: vpcId,
+    VpcEndpointType: "Gateway", State: "available",
+    ServiceName: `com.amazonaws.${region}.s3`, RouteTableIds: ["rtb-12345678"],
+    PrefixListId: "pl-123",
+    PolicyDocument: JSON.stringify({ Statement: [{ Effect: "Allow", Principal: "*",
+      Action: "s3:GetObject",
+      Resource: `arn:aws:s3:::prod-${region}-starport-layer-bucket/*` }] }) }] };
+  s.routes.RouteTables[0].Routes.push({ DestinationPrefixListId: "pl-123",
+    GatewayId: "vpce-123", State: "active" });
+  assert.doesNotThrow(() => assertDedicatedOwnerDnsBoundary(s));
+  s.gateway.VpcEndpoints[0].ServiceName = `com.amazonaws.${region}.dynamodb`;
+  assert.throws(() => assertDedicatedOwnerDnsBoundary(s));
+});
+
+test("requires VPC-local private endpoints owned by the service stack", () => {
+  const s = fixture();
+  const endpointIds = ["vpce-api", "vpce-dkr", "vpce-logs"];
+  const outputNames = ["EcrApiEndpointId", "EcrDkrEndpointId", "LogsEndpointId"];
+  const logicalNames = ["EcrApiEndpoint", "EcrDkrEndpoint", "LogsEndpoint"];
+  const serviceNames = ["ecr.api", "ecr.dkr", "logs"];
+  const sgId = "sg-owner-endpoint";
+  s.gateway = { VpcEndpoints: [{ VpcEndpointId: "vpce-s3", VpcId: vpcId,
+    VpcEndpointType: "Gateway", State: "available", PrefixListId: "pl-s3",
+    ServiceName: `com.amazonaws.${region}.s3`, RouteTableIds: ["rtb-12345678"],
+    PolicyDocument: JSON.stringify({ Statement: [{ Effect: "Allow", Principal: "*",
+      Action: "s3:GetObject",
+      Resource: `arn:aws:s3:::prod-${region}-starport-layer-bucket/*` }] }) }] };
+  s.routes.RouteTables[0].Routes.push({ DestinationPrefixListId: "pl-s3",
+    GatewayId: "vpce-s3", State: "active" });
+  s.services = {
+    stack: { StackStatus: "CREATE_COMPLETE",
+      StackId: `arn:aws:cloudformation:${region}:${accountId}:stack/service/abc`,
+      Outputs: [...outputNames.map((OutputKey, i) => ({ OutputKey,
+        OutputValue: endpointIds[i] })),
+      { OutputKey: "S3GatewayEndpointId", OutputValue: "vpce-s3" },
+      { OutputKey: "S3PrefixListId", OutputValue: "pl-s3" },
+      { OutputKey: "EndpointSecurityGroupId", OutputValue: sgId }] },
+    resources: { StackResources: [...logicalNames.map((LogicalResourceId, i) => ({
+      LogicalResourceId, ResourceType: "AWS::EC2::VPCEndpoint",
+      PhysicalResourceId: endpointIds[i] })),
+    { LogicalResourceId: "EcrLayerGatewayEndpoint", PhysicalResourceId: "vpce-s3" },
+    { LogicalResourceId: "EndpointSecurityGroup", PhysicalResourceId: sgId }] },
+    endpoints: { VpcEndpoints: [...endpointIds.map((VpcEndpointId, i) => ({
+      VpcEndpointId, VpcId: vpcId, VpcEndpointType: "Interface", State: "available",
+      PrivateDnsEnabled: true, ServiceName: `com.amazonaws.${region}.${serviceNames[i]}`,
+      SubnetIds: [subnetId], Groups: [{ GroupId: sgId }] })), s.gateway.VpcEndpoints[0]] },
+    securityGroup: { SecurityGroups: [{ GroupId: sgId, VpcId: vpcId,
+      IpPermissionsEgress: [{ IpProtocol: "-1", IpRanges: [{ CidrIp: "127.0.0.1/32" }] }] }] },
+  };
+  assert.doesNotThrow(() => assertDedicatedOwnerDnsBoundary(s));
+  s.services.endpoints.VpcEndpoints[0].VpcId = "vpc-other";
+  assert.throws(() => assertDedicatedOwnerDnsBoundary(s));
 });

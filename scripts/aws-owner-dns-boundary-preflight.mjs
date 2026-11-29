@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 
 const EXPECTED_CIDR = "10.227.0.0/24";
 const OUTPUTS = ["OwnerVpcId", "OwnerPrivateSubnetId", "OwnerDnsFirewallRuleGroupId",
-  "OwnerDnsFirewallDomainListId", "OwnerDnsFirewallAssociationId"];
+  "OwnerDnsFirewallDomainListId", "OwnerDnsFirewallAssociationId", "OwnerPrivateServiceDomainListId"];
 
 function assert(condition, message) {
   if (!condition) throw new Error(`Owner DNS boundary preflight: ${message}`);
@@ -18,13 +18,14 @@ export function assertDedicatedOwnerDnsBoundary(snapshot) {
     || snapshot.stack?.StackStatus === "UPDATE_COMPLETE", "stack is not complete");
   for (const key of OUTPUTS) assert(typeof outputs[key] === "string" && outputs[key],
     `missing ${key}`);
-  const [vpcId, subnetId, groupId, listId, associationId] = OUTPUTS.map(key => outputs[key]);
+  const [vpcId, subnetId, groupId, listId, associationId, allowListId] = OUTPUTS.map(key => outputs[key]);
   const owned = snapshot.resources?.StackResources;
   const expectedResources = [
     ["OwnerVpc", "AWS::EC2::VPC", vpcId],
     ["OwnerPrivateSubnet", "AWS::EC2::Subnet", subnetId],
     ["OwnerDnsFirewallRuleGroup", "AWS::Route53Resolver::FirewallRuleGroup", groupId],
     ["BlockAllDomains", "AWS::Route53Resolver::FirewallDomainList", listId],
+    ["PrivateServiceDomains", "AWS::Route53Resolver::FirewallDomainList", allowListId],
     ["OwnerDnsFirewallAssociation", "AWS::Route53Resolver::FirewallRuleGroupAssociation", associationId],
   ];
   assert(Array.isArray(owned) && expectedResources.every(([logicalId, type, physicalId]) =>
@@ -38,6 +39,7 @@ export function assertDedicatedOwnerDnsBoundary(snapshot) {
   const association = snapshot.association?.FirewallRuleGroupAssociation;
   const rules = snapshot.rules?.FirewallRules;
   const domains = snapshot.domains?.Domains;
+  const allowed = snapshot.allowed?.Domains;
   const config = snapshot.config?.FirewallConfig;
   assert(snapshot.vpc?.Vpcs?.length === 1 && vpc.VpcId === vpcId
     && vpc.CidrBlock === EXPECTED_CIDR && vpc.IsDefault === false
@@ -47,14 +49,75 @@ export function assertDedicatedOwnerDnsBoundary(snapshot) {
     && subnet.VpcId === vpcId && subnet.MapPublicIpOnLaunch === false
     && !subnet.Ipv6Native && !(subnet.Ipv6CidrBlockAssociationSet?.length),
   "owner subnet is not private IPv4-only");
+  const gateway = snapshot.gateway?.VpcEndpoints?.[0];
+  if (snapshot.services) {
+    const serviceOutputs = Object.fromEntries((snapshot.services.stack?.Outputs ?? [])
+      .map(({ OutputKey, OutputValue }) => [OutputKey, OutputValue]));
+    const expected = [
+      ["EcrApiEndpoint", "EcrApiEndpointId", `com.amazonaws.${snapshot.region}.ecr.api`],
+      ["EcrDkrEndpoint", "EcrDkrEndpointId", `com.amazonaws.${snapshot.region}.ecr.dkr`],
+      ["LogsEndpoint", "LogsEndpointId", `com.amazonaws.${snapshot.region}.logs`],
+    ];
+    assert(["CREATE_COMPLETE", "UPDATE_COMPLETE"].includes(snapshot.services.stack?.StackStatus)
+      && snapshot.services.stack?.StackId?.includes(`:${snapshot.accountId}:`),
+    "private-services stack is not complete in this account");
+    const endpointRows = snapshot.services.endpoints?.VpcEndpoints ?? [];
+    assert(endpointRows.length === 4 && expected.every(([logical, output, service]) => {
+      const id = serviceOutputs[output];
+      const row = endpointRows.find(item => item.VpcEndpointId === id);
+      return snapshot.services.resources?.StackResources?.some(item =>
+        item.LogicalResourceId === logical && item.ResourceType === "AWS::EC2::VPCEndpoint"
+          && item.PhysicalResourceId === id)
+        && row?.VpcId === vpcId && row.State === "available"
+        && row.VpcEndpointType === "Interface" && row.PrivateDnsEnabled === true
+        && row.ServiceName === service
+        && row.SubnetIds?.length === 1 && row.SubnetIds[0] === subnetId
+        && row.Groups?.length === 1 && row.Groups[0].GroupId === serviceOutputs.EndpointSecurityGroupId;
+    }), "private interface endpoints are absent or changed");
+    assert(serviceOutputs.S3GatewayEndpointId === gateway?.VpcEndpointId
+      && serviceOutputs.S3PrefixListId === gateway.PrefixListId
+      && snapshot.services.resources?.StackResources?.some(item =>
+        item.LogicalResourceId === "EcrLayerGatewayEndpoint"
+          && item.PhysicalResourceId === gateway.VpcEndpointId),
+    "S3 gateway output or prefix list changed");
+    const sg = snapshot.services.securityGroup?.SecurityGroups?.[0];
+    assert(sg?.GroupId === serviceOutputs.EndpointSecurityGroupId
+      && sg.VpcId === vpcId && snapshot.services.securityGroup.SecurityGroups.length === 1
+      && snapshot.services.resources?.StackResources?.some(item =>
+        item.LogicalResourceId === "EndpointSecurityGroup"
+          && item.PhysicalResourceId === sg.GroupId)
+      && sg.IpPermissionsEgress?.length === 1
+      && sg.IpPermissionsEgress[0].IpProtocol === "-1"
+      && sg.IpPermissionsEgress[0].IpRanges?.length === 1
+      && sg.IpPermissionsEgress[0].IpRanges[0].CidrIp === "127.0.0.1/32",
+    "private endpoint security group changed");
+  }
+  let gatewayPolicy;
+  try { gatewayPolicy = gateway && JSON.parse(gateway.PolicyDocument); } catch { /* reject below */ }
+  const gatewayStatements = gatewayPolicy?.Statement;
+  const routeList = routes?.[0]?.Routes ?? [];
+  const localRoute = routeList.find(route => route.DestinationCidrBlock === EXPECTED_CIDR
+    && route.GatewayId === "local" && route.State === "active");
+  const gatewayRoute = routeList.find(route => route.DestinationPrefixListId
+    && route.GatewayId === gateway?.VpcEndpointId && route.State === "active");
   assert(Array.isArray(routes) && routes.length === 1
     && routes[0].VpcId === vpcId
     && routes[0].Associations?.some(item => item.SubnetId === subnetId
       && item.AssociationState?.State === "associated")
-    && routes[0].Routes?.length === 1
-    && routes[0].Routes[0].DestinationCidrBlock === EXPECTED_CIDR
-    && routes[0].Routes[0].GatewayId === "local"
-    && routes[0].Routes[0].State === "active", "owner subnet has an external route");
+    && localRoute && routeList.length === (gateway ? 2 : 1)
+    && (!gateway || (gatewayRoute
+      && gateway.VpcId === vpcId && gateway.VpcEndpointType === "Gateway"
+      && gateway.State === "available"
+      && gateway.ServiceName === `com.amazonaws.${snapshot.region}.s3`
+      && gateway.RouteTableIds?.includes(routes[0].RouteTableId)
+      && gatewayRoute.DestinationPrefixListId === gateway.PrefixListId
+      && gatewayStatements?.length === 1
+      && gatewayStatements[0].Effect === "Allow"
+      && gatewayStatements[0].Principal === "*"
+      && gatewayStatements[0].Action === "s3:GetObject"
+      && gatewayStatements[0].Resource
+        === `arn:aws:s3:::prod-${snapshot.region}-starport-layer-bucket/*`)),
+  "owner subnet has an unapproved route or S3 gateway");
   assert(association?.Id === associationId && association.VpcId === vpcId
     && association.FirewallRuleGroupId === groupId
     && association.Priority === 100 && association.Status === "COMPLETE",
@@ -72,13 +135,26 @@ export function assertDedicatedOwnerDnsBoundary(snapshot) {
     "dedicated VPC has a Route 53 Profile association");
   assert(config?.ResourceId === vpcId && config.FirewallFailOpen === "DISABLED",
     "DNS Firewall is not explicitly fail-closed");
-  assert(Array.isArray(rules) && rules.length === 1
-    && rules[0].FirewallRuleGroupId === groupId
-    && rules[0].FirewallDomainListId === listId
-    && rules[0].Action === "BLOCK" && rules[0].BlockResponse === "NODATA"
-    && rules[0].Priority === 100, "DNS Firewall is not block-all");
+  assert(Array.isArray(rules) && rules.length === 2
+    && rules.some(rule => rule.FirewallRuleGroupId === groupId
+      && rule.FirewallDomainListId === allowListId
+      && rule.Action === "ALLOW" && rule.Priority === 10
+      && rule.FirewallDomainRedirectionAction === "TRUST_REDIRECTION_DOMAIN")
+    && rules.some(rule => rule.FirewallRuleGroupId === groupId
+      && rule.FirewallDomainListId === listId
+      && rule.Action === "BLOCK" && rule.BlockResponse === "NODATA"
+      && rule.Priority === 100), "DNS Firewall rules changed");
   assert(Array.isArray(domains) && domains.length === 1 && domains[0] === "*",
     "DNS Firewall wildcard changed");
+  const expectedDomains = [
+    `api.ecr.${snapshot.region}.amazonaws.com`,
+    `${snapshot.accountId}.dkr.ecr.${snapshot.region}.amazonaws.com`,
+    `logs.${snapshot.region}.amazonaws.com`,
+    `prod-${snapshot.region}-starport-layer-bucket.s3.${snapshot.region}.amazonaws.com`,
+  ];
+  assert(Array.isArray(allowed) && allowed.length === expectedDomains.length
+    && expectedDomains.every(domain => allowed.includes(domain)),
+  "private service DNS allowlist changed");
   return { vpcId, subnetId, groupId, associationId };
 }
 
@@ -88,7 +164,7 @@ function aws(region, service, operation, ...args) {
     timeout: 30_000, maxBuffer: 4 * 1024 * 1024 }));
 }
 
-export function readDedicatedOwnerDnsBoundary(stackName, region) {
+export function readDedicatedOwnerDnsBoundary(stackName, region, privateServicesStackName) {
   assert(/^openapply-staging-[a-z0-9-]{1,80}$/.test(stackName), "invalid stack name");
   assert(/^[a-z]{2}-[a-z]+-[0-9]$/.test(region), "invalid AWS region");
   const stack = aws(region, "cloudformation", "describe-stacks", "--stack-name", stackName).Stacks?.[0];
@@ -98,7 +174,46 @@ export function readDedicatedOwnerDnsBoundary(stackName, region) {
     `missing ${key}`);
   const vpcId = outputs.OwnerVpcId;
   const subnetId = outputs.OwnerPrivateSubnetId;
+  const accountId = /^arn:[^:]+:cloudformation:[^:]+:([0-9]{12}):/.exec(stack.StackId)?.[1];
+  assert(accountId, "unable to identify AWS account");
+  let gateway;
+  let servicesSnapshot;
+  if (privateServicesStackName) {
+    assert(/^openapply-staging-[a-z0-9-]{1,80}$/.test(privateServicesStackName),
+      "invalid private-services stack name");
+    const services = aws(region, "cloudformation", "describe-stacks",
+      "--stack-name", privateServicesStackName).Stacks?.[0];
+    assert(["CREATE_COMPLETE", "UPDATE_COMPLETE"].includes(services?.StackStatus),
+      "private-services stack is not complete");
+    const gatewayId = services.Outputs?.find(row => row.OutputKey === "S3GatewayEndpointId")?.OutputValue;
+    assert(gatewayId, "private-services stack has no S3 gateway output");
+    const ownedGateway = aws(region, "cloudformation", "describe-stack-resources",
+      "--stack-name", privateServicesStackName).StackResources?.find(row =>
+      row.LogicalResourceId === "EcrLayerGatewayEndpoint"
+        && row.ResourceType === "AWS::EC2::VPCEndpoint" && row.PhysicalResourceId === gatewayId
+        && ["CREATE_COMPLETE", "UPDATE_COMPLETE"].includes(row.ResourceStatus));
+    assert(ownedGateway, "S3 gateway is not owned by private-services stack");
+    gateway = aws(region, "ec2", "describe-vpc-endpoints", "--vpc-endpoint-ids", gatewayId);
+    const serviceOutputs = Object.fromEntries((services.Outputs ?? [])
+      .map(({ OutputKey, OutputValue }) => [OutputKey, OutputValue]));
+    const ids = ["EcrApiEndpointId", "EcrDkrEndpointId", "LogsEndpointId"]
+      .map(key => serviceOutputs[key]);
+    assert(ids.every(Boolean) && serviceOutputs.EndpointSecurityGroupId,
+      "private-services outputs are incomplete");
+    servicesSnapshot = {
+      stack: services,
+      resources: aws(region, "cloudformation", "describe-stack-resources",
+        "--stack-name", privateServicesStackName),
+      endpoints: aws(region, "ec2", "describe-vpc-endpoints", "--vpc-endpoint-ids", ...ids,
+        gatewayId),
+      securityGroup: aws(region, "ec2", "describe-security-groups",
+        "--group-ids", serviceOutputs.EndpointSecurityGroupId),
+    };
+  }
   return { stack,
+    region, accountId,
+    gateway,
+    services: servicesSnapshot,
     resources: aws(region, "cloudformation", "describe-stack-resources", "--stack-name", stackName),
     vpc: aws(region, "ec2", "describe-vpcs", "--vpc-ids", vpcId),
     subnet: aws(region, "ec2", "describe-subnets", "--subnet-ids", subnetId),
@@ -114,6 +229,8 @@ export function readDedicatedOwnerDnsBoundary(stackName, region) {
       "--firewall-rule-group-id", outputs.OwnerDnsFirewallRuleGroupId),
     domains: aws(region, "route53resolver", "list-firewall-domains",
       "--firewall-domain-list-id", outputs.OwnerDnsFirewallDomainListId),
+    allowed: aws(region, "route53resolver", "list-firewall-domains",
+      "--firewall-domain-list-id", outputs.OwnerPrivateServiceDomainListId),
     config: aws(region, "route53resolver", "get-firewall-config", "--resource-id", vpcId),
   };
 }
@@ -121,8 +238,10 @@ export function readDedicatedOwnerDnsBoundary(stackName, region) {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const stackName = process.argv[2];
   const region = process.argv[3];
+  const privateServicesStackName = process.argv[4];
   try {
-    const result = assertDedicatedOwnerDnsBoundary(readDedicatedOwnerDnsBoundary(stackName, region));
+    const result = assertDedicatedOwnerDnsBoundary(readDedicatedOwnerDnsBoundary(
+      stackName, region, privateServicesStackName));
     process.stdout.write(`Dedicated owner DNS boundary verified: ${result.vpcId}\n`);
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);

@@ -26,15 +26,16 @@ invocations. A missing or failed stop controller must prevent launch. Prove
 an actual 960-second late-write and deletion race rather than advancing
 timestamps in a fixture.
 
-The owner task security group has only TCP edges to private AWS endpoints,
-the S3 gateway endpoint prefix list, and the private synthetic gateway
-listener. It has no NAT route or public IP when launched in the reviewed
-isolated subnet. This blocks ordinary public HTTP, WebSocket, and UDP egress.
-**It does not prove DNS isolation:** AmazonProvidedDNS can bypass security
-group egress rules. A real capture owner needs a dedicated VPC or a reviewed
-Route 53 Resolver DNS Firewall policy with exact allow rules and a live proof
-that arbitrary DNS queries, WebRTC, UDP, redirects, and popups cannot reach
-unapproved destinations. The synthetic gateway also has no employer POST.
+The owner task security group has only TCP edges to private AWS endpoints and
+the S3 gateway endpoint prefix list. The task's VPC, subnet, endpoint group,
+and prefix list come from dedicated stack exports. It has no NAT route or
+public IP when launched in the reviewed isolated subnet. This blocks ordinary
+public HTTP, WebSocket, and UDP egress. AmazonProvidedDNS can bypass security
+group egress rules; the dedicated VPC therefore uses a Route 53 Resolver DNS
+Firewall exact-service allowlist and wildcard deny. A live proof that arbitrary
+DNS queries, WebRTC, UDP, redirects, and popups cannot reach unapproved
+destinations is still required. The shared-VPC synthetic gateway is not
+connected to this task and has no employer POST.
 
 The next integration must provide a separate owner signing role and current-run
 read only after a private control-plane interface, key rotation, exact-job

@@ -6,17 +6,6 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
-  VpcId:
-    Type: AWS::EC2::VPC::Id
-  IsolatedSubnetId:
-    Type: AWS::EC2::Subnet::Id
-  ExistingEndpointSecurityGroupId:
-    Type: AWS::EC2::SecurityGroup::Id
-  SyntheticGatewayListenerSecurityGroupId:
-    Type: AWS::EC2::SecurityGroup::Id
-  S3PrefixListId:
-    Type: String
-    Default: ''
   BrowserImageUri:
     Type: String
     Default: ''
@@ -31,8 +20,6 @@ Rules:
     Assertions:
       - Assert: !Not [!Equals [!Ref BrowserImageUri, '']]
         AssertDescription: Immutable browser image digest is required.
-      - Assert: !Not [!Equals [!Ref S3PrefixListId, '']]
-        AssertDescription: Regional S3 endpoint prefix list is required.
 
 Resources:
   OwnerTaskSecurityGroup:
@@ -40,39 +27,25 @@ Resources:
     Condition: Enabled
     Properties:
       GroupDescription: Synthetic owner task reaches only private AWS endpoints and synthetic gateway
-      VpcId: !Ref VpcId
+      VpcId: !ImportValue openapply-staging-owner-vpc-id
       SecurityGroupEgress:
         - IpProtocol: tcp
           FromPort: 443
           ToPort: 443
-          DestinationSecurityGroupId: !Ref ExistingEndpointSecurityGroupId
+          DestinationSecurityGroupId: !ImportValue openapply-staging-owner-endpoint-sg-id
         - IpProtocol: tcp
           FromPort: 443
           ToPort: 443
-          DestinationPrefixListId: !Ref S3PrefixListId
-        - IpProtocol: tcp
-          FromPort: 8080
-          ToPort: 8080
-          DestinationSecurityGroupId: !Ref SyntheticGatewayListenerSecurityGroupId
+          DestinationPrefixListId: !ImportValue openapply-staging-owner-s3-prefix-list-id
 
   EndpointIngressFromOwner:
     Type: AWS::EC2::SecurityGroupIngress
     Condition: Enabled
     Properties:
-      GroupId: !Ref ExistingEndpointSecurityGroupId
+      GroupId: !ImportValue openapply-staging-owner-endpoint-sg-id
       IpProtocol: tcp
       FromPort: 443
       ToPort: 443
-      SourceSecurityGroupId: !GetAtt OwnerTaskSecurityGroup.GroupId
-
-  GatewayIngressFromOwner:
-    Type: AWS::EC2::SecurityGroupIngress
-    Condition: Enabled
-    Properties:
-      GroupId: !Ref SyntheticGatewayListenerSecurityGroupId
-      IpProtocol: tcp
-      FromPort: 8080
-      ToPort: 8080
       SourceSecurityGroupId: !GetAtt OwnerTaskSecurityGroup.GroupId
 
   OwnerLogGroup:
@@ -163,4 +136,4 @@ Outputs:
     Value: !GetAtt OwnerTaskSecurityGroup.GroupId
   IsolatedSubnetId:
     Condition: Enabled
-    Value: !Ref IsolatedSubnetId
+    Value: !ImportValue openapply-staging-owner-private-subnet-id
