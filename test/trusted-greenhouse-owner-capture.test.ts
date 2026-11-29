@@ -158,4 +158,13 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
         expect(page.url()).toBe("about:blank");
       } finally { await browser.close(); }
     }, 30_000);
+
+    it("rejects browser storage created during page load", async () => {
+      const f = await fixture();
+      try {
+        await f.context.addInitScript(() => localStorage.setItem("session", "unexpected"));
+        await expect(captureTrustedGreenhouseOwner({ ...owner, page: f.page,
+          fetchRequest: f.fetchRequest })).rejects.toThrow("Session-bearing");
+      } finally { await f.close(); }
+    }, 30_000);
   });
