@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserContext, Route } from "playwright";
@@ -8,6 +8,7 @@ import { captureTrustedGreenhouseOwner, fetchOwnerHtmlBounded,
   type OwnerFetchedResponse } from "../src/browser/trusted-greenhouse-owner-capture.js";
 import { verifySignedProviderCapture }
   from "../src/cloud/provider-material-attestation.js";
+import { officialJobKey } from "../src/cloud/durable-journal.js";
 
 const candidateId = "00000000-0000-4000-8000-000000000001";
 const runId = "00000000-0000-4000-8000-000000000002";
@@ -37,13 +38,14 @@ const form = (extra = "") => `<!doctype html><html><body>
   </form></body></html>`;
 
 async function fixture(html = form(), outer = `<iframe src="${embedUrl}"></iframe>`) {
-  const privateRoot = await mkdtemp(join(tmpdir(), "greenhouse-owner-test-"));
+  const createdRoot = await mkdtemp(join(tmpdir(), "greenhouse-owner-test-"));
+  const privateRoot = await realpath(createdRoot);
   const fetchRequest = async (route: Route): Promise<OwnerFetchedResponse> => {
     const request = route.request();
     return { status: 200, url: request.url(), headers: { "content-type": "text/html" },
       body: Buffer.from(request.url() === postingUrl ? outer : html) };
   };
-  return { privateRoot, fetchRequest, close: () => rm(privateRoot,
+  return { privateRoot, fetchRequest, close: () => rm(createdRoot,
     { recursive: true, force: true }) };
 }
 
@@ -80,6 +82,35 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
         expect(signed.payload.snapshot).toMatchObject({ postUrl, embedUrl });
         expect(await readdir(f.privateRoot)).toEqual([]);
       } finally { await f.close(); }
+    }, 30_000);
+
+    it("keeps the original run binding when the caller mutates its run during navigation", async () => {
+      const f = await fixture();
+      const mutableRun = { ...run, job: { ...run.job } };
+      try {
+        const signed = await captureTrustedGreenhouseOwner({ ...owner,
+          run: mutableRun, privateRoot: f.privateRoot,
+          testOnly: { fetchRequest: f.fetchRequest, beforeNavigate: async () => {
+            mutableRun.job.requisitionId = "99999";
+            mutableRun.leaseToken = "00000000-0000-4000-8000-000000000099";
+          } } });
+        expect(signed.payload.leaseToken).toBe(leaseToken);
+        expect(signed.payload.jobKey).toBe(officialJobKey(run.job));
+        expect(verifySignedProviderCapture(signed, new Map([["owner-1", publicPem]])))
+          .toEqual(signed);
+      } finally { await f.close(); }
+    }, 30_000);
+
+    it("rejects a symlinked private root before creating a browser profile", async () => {
+      const f = await fixture();
+      const alias = `${f.privateRoot}-alias`;
+      try {
+        await symlink(f.privateRoot, alias);
+        await expect(captureTrustedGreenhouseOwner({ ...owner, privateRoot: alias,
+          testOnly: { fetchRequest: f.fetchRequest } }))
+          .rejects.toThrow("Private owner root is unsafe");
+        expect(await readdir(f.privateRoot)).toEqual([]);
+      } finally { await rm(alias, { force: true }); await f.close(); }
     }, 30_000);
 
     it("rejects changed posting, duplicate hidden name, and script-bearing form", async () => {

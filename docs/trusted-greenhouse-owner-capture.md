@@ -27,5 +27,10 @@ Before deployment, wire this function to a dedicated owner process with a
 fresh browser context, current trusted lead lookup, key management and
 rotation, request authentication, no browser-task signer access, audit logging
 without token values, crash-safe cleanup, and a controlled employer sandbox.
+The runtime must have deny-by-default network egress at the container or VPC
+boundary. Browser request routing does not cover every channel: WebRTC can use
+UDP outside HTTP routing. A controlled deployment proof must show that WebRTC,
+UDP, DNS, popups, and redirects cannot reach an unapproved destination before
+this owner is enabled for any real employer page.
 Real Greenhouse pages may require additional read-only assets or session
 cookies; those cases currently fail closed and need a reviewed adapter.

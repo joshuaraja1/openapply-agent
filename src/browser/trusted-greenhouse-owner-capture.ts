@@ -1,5 +1,5 @@
 import { createPrivateKey, sign, type KeyObject } from "node:crypto";
-import { lstat, mkdtemp, rm } from "node:fs/promises";
+import { lstat, mkdtemp, realpath, rm } from "node:fs/promises";
 import { join, resolve, isAbsolute } from "node:path";
 import type { BrowserContext, Frame, Page, Route } from "playwright";
 import { z } from "zod";
@@ -189,11 +189,20 @@ export async function captureTrustedGreenhouseOwner(input: {
     beforeNavigate?: (context: BrowserContext) => Promise<void>;
     onBlockedRequest?: (url: string, method: string) => void };
 }): Promise<SignedProviderCapture> {
-  const { run } = input;
+  // Copy the entire trusted binding before the first await. A caller may still
+  // own and mutate its run object while navigation or form capture is pending.
+  const run: FactBackedRun = Object.freeze({ ...input.run,
+    job: Object.freeze({ ...input.run.job }) });
+  const postingUrl = input.postingUrl;
+  const privateRoot = input.privateRoot;
+  const captureInput = { run, postingUrl, attestedBy: input.attestedBy,
+    ownerPrivateKeyPem: input.ownerPrivateKeyPem,
+    ...(input.pdfFilename === undefined ? {} : { pdfFilename: input.pdfFilename }),
+    ...(input.nowEpoch === undefined ? {} : { nowEpoch: input.nowEpoch }) };
   if (input.testOnly && process.env.NODE_ENV !== "test") {
     throw new Error("Owner fixture ports are unavailable outside tests");
   }
-  const official = officialSourceForLead(input.postingUrl);
+  const official = officialSourceForLead(postingUrl);
   if (run.job.provider !== "greenhouse" || !official
     || official.source.provider !== "greenhouse"
     || official.source.boardToken.toLowerCase() !== run.job.employerId.toLowerCase()
@@ -202,10 +211,12 @@ export async function captureTrustedGreenhouseOwner(input: {
       run.job.requisitionId)) {
     throw new Error("Exact Greenhouse owner posting is unavailable");
   }
-  if (!isAbsolute(input.privateRoot)) throw new Error("Private owner root is required");
-  const root = resolve(input.privateRoot);
+  if (!isAbsolute(privateRoot)) throw new Error("Private owner root is required");
+  const root = resolve(privateRoot);
   const rootStat = await lstat(root);
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()
+    || (process.getuid && rootStat.uid !== process.getuid())
+    || await realpath(root) !== root
     || (process.platform !== "win32" && (rootStat.mode & 0o077) !== 0)) {
     throw new Error("Private owner root is unsafe");
   }
@@ -215,7 +226,7 @@ export async function captureTrustedGreenhouseOwner(input: {
   const routeRequest = async (route: Route) => {
     const request = route.request();
     const raw = request.url();
-    const allowed = raw === input.postingUrl || exactEmbedUrl(raw, run);
+    const allowed = raw === postingUrl || exactEmbedUrl(raw, run);
     if (!allowed || !["GET", "HEAD"].includes(request.method().toUpperCase())) {
       blocked++;
       input.testOnly?.onBlockedRequest?.(raw, request.method().toUpperCase());
@@ -270,11 +281,11 @@ export async function captureTrustedGreenhouseOwner(input: {
     if (!await noBrowserSession(page)) {
       throw new Error("Fresh private Greenhouse owner page required");
     }
-    await page.goto(input.postingUrl, { waitUntil: "domcontentloaded", timeout: 15_000 });
+    await page.goto(postingUrl, { waitUntil: "domcontentloaded", timeout: 15_000 });
     const embed = page.frames().find(frame => exactEmbed(frame, run));
     if (embed) await embed.waitForLoadState("domcontentloaded", { timeout: 15_000 });
     if (blocked) throw new Error("Greenhouse owner page attempted unapproved network access");
-    const signed = await captureLoadedTrustedGreenhouseOwner({ ...input, page });
+    const signed = await captureLoadedTrustedGreenhouseOwner({ ...captureInput, page });
     if (blocked || context.pages().length !== 1) {
       throw new Error("Greenhouse owner page attempted unapproved network access");
     }
