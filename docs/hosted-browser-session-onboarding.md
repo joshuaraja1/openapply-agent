@@ -69,7 +69,7 @@ revocation tombstone, and TTL only after an encrypted object's versions are
 purged. The disconnect lifecycle orders tombstone, confirmed task stop, S3
 version purge, then purge confirmation; an interrupted step leaves the
 tombstone for retry. This remains a library contract until the authenticated
-account endpoint and ECS task-stop adapter are wired and deployed. A browser
+account endpoint and ECS task-stop adapter are connected and deployed. A browser
 task must recheck the active registry revision immediately before using the
 restored session. DynamoDB TTL is asynchronous and never grants or denies
 access by itself.
@@ -81,6 +81,21 @@ click to disconnect. Both the page and Cloudflare proxy switches remain off
 until a real login handoff, per-site save, task-stop adapter, and authenticated
 account service are deployed. The panel must never be described as an active
 browser connection while those gates are missing.
+
+Expired active sessions are discovered through a sparse lifecycle due index.
+The bounded sweeper stores a versioned cursor per lifecycle state, advances it
+conditionally before cleanup, strongly re-reads every hinted row, skips a
+renewed revision, tombstones expired active rows, and retries revoked rows
+whose cleanup stopped midway. A failed row cannot indefinitely starve later
+job seekers; the cursor wraps at the end of the index. Its schedule and Lambda
+are disabled by default in
+staging. Activation requires a reviewed immutable Lambda ZIP and exact-version
+digest preflight, a task-stop drill that reaches ECS `STOPPED` for both the
+browser `TASK` and any dedicated `OWNER_TASK` from the guarded submit path,
+S3 version-purge
+proof, a confirmed alert path, and account-deletion integration. A failed
+cleanup leaves a tombstone and causes the scheduled invocation to fail, so it
+cannot silently claim complete deletion.
 
 ## Previously applied jobs
 

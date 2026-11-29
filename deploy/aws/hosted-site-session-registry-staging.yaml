@@ -11,11 +11,24 @@ Resources:
           AttributeType: S
         - AttributeName: sk
           AttributeType: S
+        - AttributeName: lifecycleState
+          AttributeType: S
+        - AttributeName: lifecycleDueEpoch
+          AttributeType: N
       KeySchema:
         - AttributeName: pk
           KeyType: HASH
         - AttributeName: sk
           KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: LifecycleDueIndex
+          KeySchema:
+            - AttributeName: lifecycleState
+              KeyType: HASH
+            - AttributeName: lifecycleDueEpoch
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
       SSESpecification:
         SSEEnabled: true
       PointInTimeRecoverySpecification:
