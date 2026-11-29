@@ -11,6 +11,9 @@ import { DynamoApplicationDispatchStore } from "../cloud/aws-durable-dispatch.js
 import { DynamoFargateLaunchStore } from "../cloud/fargate-launcher.js";
 import { DurableApplicationJournal } from "../cloud/durable-journal.js";
 import { verifyTaskTimeOfficialLead } from "../cloud/task-time-official-lead.js";
+import { officialJobKey } from "../cloud/durable-journal.js";
+import { officialSourceForLead } from "../browser/verify-official.js";
+import { handleApplicationHandoffsHttp } from "./application-handoffs-http.js";
 import type { OfficialLeadRow } from "../cloud/official-lead-sync.js";
 import { handleHttpApiEvent, type HttpApiEvent } from "./aws-lambda-adapter.js";
 
@@ -70,8 +73,41 @@ function runtime() {
       createOrGet: (record, lead, now, reviewedFrom) => runCreator.createOrGet(record, lead, now, reviewedFrom),
     },
   });
-  return { handleRequest: (request: Request) => new URL(request.url).pathname ===
-    "/api/applications/reviewed-retry" ? retry(request) : createRun(request),
+  const handoffs = (request: Request) => handleApplicationHandoffsHttp(request, {
+    appOrigin, issuer, verifySubject,
+    async list(candidateId) {
+      const deleted = (await db.send(new GetCommand({ TableName: ledgerTable,
+        Key: { pk: `CANDIDATE#${candidateId}`, sk: "DELETED" }, ConsistentRead: true }))).Item;
+      if (deleted) return [];
+      const rows = await dispatch.listNeedsHuman(candidateId);
+      const result = [];
+      for (const row of rows) {
+        const run = await admission.loadPreviewRun(candidateId, row.runId);
+        if (!await admission.hasCurrentConsent(candidateId, row.runId)) continue;
+        const lead = (await db.send(new GetCommand({ TableName: ledgerTable,
+          Key: { pk: `LEAD#${run.leadId}`, sk: "VERIFIED" }, ConsistentRead: true }))).Item;
+        const url = typeof lead?.canonicalUrl === "string"
+          ? officialSourceForLead(lead.canonicalUrl) : null;
+        if (!url || lead?.jobKey !== officialJobKey(run.job)
+          || url.postingId.toLowerCase() !== run.job.requisitionId.toLowerCase()
+          || url.source.provider !== run.job.provider
+          || typeof lead?.provenance?.title !== "string"
+          || typeof lead?.provenance?.company !== "string") {
+          throw new Error("Handoff posting metadata is unavailable");
+        }
+        result.push({ runId: row.runId, blockerCodes: row.blockerCodes,
+          createdAt: row.createdAt, title: lead.provenance.title,
+          company: lead.provenance.company, officialUrl: lead.canonicalUrl,
+          job: run.job });
+      }
+      return result;
+    },
+  });
+  return { handleRequest: (request: Request) => {
+    const path = new URL(request.url).pathname;
+    return path === "/api/applications/reviewed-retry" ? retry(request)
+      : path === "/api/applications/handoffs" ? handoffs(request) : createRun(request);
+  },
     processReady: async () => ({ processed: 0, deferred: 0 }) };
 }
 

@@ -104,7 +104,7 @@ export class DynamoTrustedRunCreator {
         ...(reviewedFrom ? [
           { Update: { TableName: this.table,
             Key: { pk, sk: `DISPATCH#${uuid.parse(reviewedFrom.blockedRunId)}` },
-            UpdateExpression: "SET reviewedRetryRunId=:newRun",
+            UpdateExpression: "SET reviewedRetryRunId=:newRun REMOVE gsi1pk, gsi1sk",
             ConditionExpression: "#state=:human AND attribute_exists(handoffArtifactId) AND attribute_exists(handoffSha256) AND (attribute_not_exists(reviewedRetryRunId) OR reviewedRetryRunId=:newRun)",
             ExpressionAttributeNames: { "#state": "state" },
             ExpressionAttributeValues: { ":human": "needs_human", ":newRun": record.runId } } },

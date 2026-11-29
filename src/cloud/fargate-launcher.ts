@@ -13,6 +13,7 @@ const launchRow = z.object({ pk: z.string(), sk: z.string(),
   reservedAt: z.number().int().positive(), taskArn: arn.optional(),
   slotIndex: z.number().int().min(0).max(31).default(0),
   generation: z.number().int().nonnegative().max(2).default(0),
+  taskDefinitionArn: arn.optional(), realSubmission: z.boolean().optional(),
   state: z.enum(["reserved", "started", "stopped"]) });
 type LaunchRow = z.infer<typeof launchRow>;
 
@@ -29,6 +30,8 @@ export interface FargateLaunchConfig {
   /** Durable browser-task ceiling. Increase only after task and cost validation. */
   maxConcurrentTasks?: number;
   environment: "staging";
+  /** Selected only for one operator-reviewed run; omitted means preview. */
+  realSubmission?: { taskDefinitionArn: string; taskRoleArn: string; runId: string };
 }
 
 export interface FargateStopConfig {
@@ -58,6 +61,12 @@ function validated(config: FargateLaunchConfig): FargateLaunchConfig {
     || (config.maxConcurrentTasks ?? 1) < 1
     || (config.maxConcurrentTasks ?? 1) > 32) {
     throw new Error("Invalid Fargate launcher configuration");
+  }
+  if (config.realSubmission && (!/^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task-definition\/[A-Za-z0-9_-]+:\d+$/.test(config.realSubmission.taskDefinitionArn)
+    || config.realSubmission.taskDefinitionArn === config.taskDefinitionArn
+    || !/^arn:aws[a-z-]*:iam::\d{12}:role\/[A-Za-z0-9_+=,.@\/-]+$/.test(config.realSubmission.taskRoleArn)
+    || !uuid.safeParse(config.realSubmission.runId).success)) {
+    throw new Error("Invalid real submission task configuration");
   }
   return config;
 }
@@ -89,6 +98,33 @@ export class DynamoFargateLaunchStore {
     const row = launchRow.parse(item);
     if (row.pk !== key.pk || row.sk !== key.sk) throw new Error("Launch row key mismatch");
     return row;
+  }
+
+  /** A stopped browser can leave its candidate lease alive until expiry. Keep
+   * later queued runs pending instead of spending another task on lease_busy. */
+  async hasAnotherActiveTask(candidateId: string, runId: string,
+    nowEpoch = Math.floor(Date.now() / 1000)): Promise<boolean> {
+    const candidate = uuid.parse(candidateId);
+    uuid.parse(runId);
+    if (!Number.isSafeInteger(nowEpoch) || nowEpoch < 0) throw new Error("Invalid launch clock");
+    const pk = `CANDIDATE#${candidate}`;
+    const activeItem = (await this.db.send(new GetCommand({ TableName: this.table,
+      Key: candidateActiveKey(candidate), ConsistentRead: true }))).Item;
+    if (activeItem) {
+      const active = z.object({ pk: z.string(), sk: z.literal("ACTIVE_TASK"),
+        runId: uuid, clientToken: z.string().length(64) }).parse(activeItem);
+      if (active.pk !== pk) throw new Error("Active task key mismatch");
+      // A queued record for this same reserved run must be able to retry its
+      // ECS client token after a launcher crash before RunTask returns.
+      return active.runId !== uuid.parse(runId);
+    }
+    const leaseItem = (await this.db.send(new GetCommand({ TableName: this.table,
+      Key: { pk, sk: "LEASE" }, ConsistentRead: true }))).Item;
+    if (!leaseItem) return false;
+    const lease = z.object({ pk: z.string(), sk: z.literal("LEASE"),
+      ownerToken: uuid, runId: uuid, expiresAt: z.number().int().positive() }).parse(leaseItem);
+    if (lease.pk !== pk) throw new Error("Application lease key mismatch");
+    return lease.expiresAt > nowEpoch;
   }
 
   async readActiveSlot(index = 0): Promise<{ candidateId: string; runId: string;
@@ -164,6 +200,10 @@ export class DynamoFargateLaunchStore {
           { Put: { TableName: this.table, Item: { ...candidateActiveKey(row.candidateId),
             runId: row.runId, clientToken },
             ConditionExpression: "attribute_not_exists(pk)" } },
+          { ConditionCheck: { TableName: this.table,
+            Key: { pk: row.pk, sk: "LEASE" },
+            ConditionExpression: "attribute_not_exists(pk) OR expiresAt<=:now",
+            ExpressionAttributeValues: { ":now": row.reservedAt } } },
         ] }));
         return "created";
       } catch (error) {
@@ -192,6 +232,10 @@ export class DynamoFargateLaunchStore {
           Item: { ...candidateActiveKey(row.candidateId),
             runId: row.runId, clientToken: row.clientToken },
           ConditionExpression: "attribute_not_exists(pk)" } },
+        { ConditionCheck: { TableName: this.table,
+          Key: { pk: row.pk, sk: "LEASE" },
+          ConditionExpression: "attribute_not_exists(pk) OR expiresAt<=:now",
+          ExpressionAttributeValues: { ":now": row.reservedAt } } },
       ] }));
       return "created";
     } catch (error) {
@@ -284,17 +328,24 @@ export async function launchQueuedFargateRun(candidateId: string, runId: string,
   }, nowEpoch = Math.floor(Date.now() / 1000)): Promise<LaunchOutcome> {
   const config = validated(configValue);
   const key = runKey(candidateId, runId);
+  if (config.realSubmission?.runId !== undefined && config.realSubmission.runId !== runId) {
+    throw new Error("Real submission run mismatch");
+  }
+  const selectedTask = config.realSubmission?.taskDefinitionArn ?? config.taskDefinitionArn;
+  const realSubmission = config.realSubmission !== undefined;
   if (!await ports.authorize(candidateId, runId)) throw new Error("Run launch unauthorized");
   const configHash = createHash("sha256").update(JSON.stringify({
-    cluster: config.clusterArn, task: config.taskDefinitionArn,
-    role: config.taskRoleArn, subnets: [...config.subnets].sort(),
+    cluster: config.clusterArn, task: selectedTask,
+    role: config.realSubmission?.taskRoleArn ?? config.taskRoleArn,
+    subnets: [...config.subnets].sort(),
     securityGroup: config.securityGroupId, container: config.containerName,
     queue: config.queueUrl,
   })).digest("hex");
   const clientToken = createHash("sha256").update(`${candidateId}:${runId}`).digest("hex");
   const fresh = launchRow.parse({ ...key, candidateId, runId,
     capability: mintArtifactRunCapability(candidateId, runId, ports.signingKey, nowEpoch),
-    clientToken, configHash, reservedAt: nowEpoch, state: "reserved" });
+    clientToken, configHash, reservedAt: nowEpoch, state: "reserved",
+    taskDefinitionArn: selectedTask, realSubmission });
   const result = await ports.store.reserve(fresh, config.maxConcurrentTasks ?? 1);
   if (result === "busy") return "capacity_busy";
   const row = await ports.store.read(candidateId, runId);
@@ -304,6 +355,9 @@ export async function launchQueuedFargateRun(candidateId: string, runId: string,
   if (!row || row.configHash !== configHash || row.clientToken !== expectedToken) {
     throw new Error("Existing launch configuration differs");
   }
+  if (realSubmission && (row.taskDefinitionArn !== selectedTask || row.realSubmission !== true)) {
+    throw new Error("Real submission launch registry mismatch");
+  }
   if (row.state === "stopped") return "already_stopped";
   if (!row.capability) throw new Error("Launch capability unavailable");
   if (nowEpoch - row.reservedAt > 1200) {
@@ -311,7 +365,7 @@ export async function launchQueuedFargateRun(candidateId: string, runId: string,
   }
   if (!await ports.authorize(candidateId, runId)) throw new Error("Run launch unauthorized");
   const response = await ports.ecs.send(new RunTaskCommand({
-    cluster: config.clusterArn, taskDefinition: config.taskDefinitionArn,
+    cluster: config.clusterArn, taskDefinition: selectedTask,
     launchType: "FARGATE", count: 1, clientToken: row.clientToken,
     startedBy: runId,
     enableExecuteCommand: false,
@@ -319,12 +373,17 @@ export async function launchQueuedFargateRun(candidateId: string, runId: string,
       subnets: [...config.subnets].sort(), securityGroups: [config.securityGroupId],
       assignPublicIp: "DISABLED",
     } },
-    overrides: { taskRoleArn: config.taskRoleArn,
+    overrides: { taskRoleArn: config.realSubmission?.taskRoleArn ?? config.taskRoleArn,
       containerOverrides: [{ name: config.containerName, environment: [
         { name: "OPENAPPLY_RUN_CAPABILITY", value: row.capability },
         { name: "OPENAPPLY_CANDIDATE_ID", value: candidateId },
         { name: "OPENAPPLY_RUN_ID", value: runId },
-        { name: "OPENAPPLY_SUBMISSION_MODE", value: "disabled" },
+        { name: "OPENAPPLY_SUBMISSION_MODE", value: realSubmission ? "enabled" : "disabled" },
+        ...(realSubmission ? [
+          { name: "OPENAPPLY_CLOUD_TASK_MODE", value: "greenhouse" },
+          { name: "OPENAPPLY_CLOUD_GREENHOUSE_ENABLED", value: "1" },
+          { name: "OPENAPPLY_CLOUD_SUBMISSION_RUN_ID", value: runId },
+        ] : []),
       ] }] },
     tags: [{ key: "openapply-environment", value: "staging" },
       { key: "openapply-run", value: runId }],

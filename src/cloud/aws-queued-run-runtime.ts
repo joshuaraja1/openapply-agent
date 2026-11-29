@@ -89,7 +89,7 @@ export function createAwsQueuedRunRuntime(
       await handoffStore.save(leaseToken, handoff);
       // The checkpoint pointer exists before the broker makes this task
       // terminal; its transition checks the same lease and no submit intent.
-      await state.dispatch.markNeedsHuman(leaseToken, handoff.job);
+      await state.dispatch.markNeedsHuman(leaseToken, handoff.job, handoff.blockerCodes);
     } },
     application,
     receiptVerifier,

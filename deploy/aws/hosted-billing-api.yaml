@@ -198,6 +198,22 @@ Resources:
       RouteKey: 'OPTIONS /api/applications/reviewed-retry'
       Target: !Sub 'integrations/${RunCreatorIntegration}'
 
+  ApplicationHandoffsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: HostedRunCreationEnabled
+    Properties:
+      ApiId: !Ref BillingHttpApi
+      RouteKey: 'GET /api/applications/handoffs'
+      Target: !Sub 'integrations/${RunCreatorIntegration}'
+
+  ApplicationHandoffsPreflightRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: HostedRunCreationEnabled
+    Properties:
+      ApiId: !Ref BillingHttpApi
+      RouteKey: 'OPTIONS /api/applications/handoffs'
+      Target: !Sub 'integrations/${RunCreatorIntegration}'
+
   RunCreatorPermission:
     Type: AWS::Lambda::Permission
     Condition: HostedRunCreationEnabled
@@ -233,6 +249,24 @@ Resources:
       FunctionName: !Ref RunCreatorFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${BillingHttpApi}/*/OPTIONS/api/applications/reviewed-retry'
+
+  ApplicationHandoffsPermission:
+    Type: AWS::Lambda::Permission
+    Condition: HostedRunCreationEnabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref RunCreatorFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${BillingHttpApi}/*/GET/api/applications/handoffs'
+
+  ApplicationHandoffsPreflightPermission:
+    Type: AWS::Lambda::Permission
+    Condition: HostedRunCreationEnabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref RunCreatorFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${BillingHttpApi}/*/OPTIONS/api/applications/handoffs'
 
   BillingApiRole:
     Type: AWS::IAM::Role
