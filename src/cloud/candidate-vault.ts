@@ -18,6 +18,8 @@ const envelopeSchema = z.strictObject({
 const MAX_PLAINTEXT_BYTES = 64 * 1024 * 1024;
 const MAX_ENVELOPE_BYTES = 90 * 1024 * 1024;
 const MAX_RECEIPT_ENVELOPE_BYTES = 32 * 1024;
+const MAX_APPROVED_FORM_PLAINTEXT_BYTES = 128 * 1024;
+const MAX_APPROVED_FORM_ENVELOPE_BYTES = 192 * 1024;
 
 export interface DataKeyPort {
   generate(context: Record<string, string>): Promise<{ plaintext: Uint8Array; wrapped: Uint8Array }>;
@@ -56,6 +58,11 @@ export function handoffObjectKey(candidateId: string, runId: string, artifactId:
   return `${candidatePrefix(candidateId)}runs/${canonicalId(runId)}/handoffs/${canonicalId(artifactId)}`;
 }
 
+/** Never grant browser-task IAM write access to this prefix. */
+export function approvedFormObjectKey(candidateId: string, runId: string, artifactId: string): string {
+  return `${candidatePrefix(candidateId)}runs/${canonicalId(runId)}/approved-forms/${canonicalId(artifactId)}`;
+}
+
 function encryptionContext(candidateId: string, artifactId: string): Record<string, string> {
   return { application: "openapply", version: "1", candidateId, artifactId };
 }
@@ -91,6 +98,17 @@ export class CandidateVault {
     plaintext: Uint8Array): Promise<void> {
     return this.putAtKey(candidateIdInput, artifactIdInput, plaintext,
       (candidateId, artifactId) => handoffObjectKey(candidateId, runId, artifactId));
+  }
+
+  /** Trusted reviewer only. The encrypted manifest may include provider tokens
+   * and cookies and must not be exposed through the browser artifact broker. */
+  async putApprovedForm(candidateId: string, runId: string, artifactId: string,
+    plaintext: Uint8Array): Promise<void> {
+    if (plaintext.byteLength < 1 || plaintext.byteLength > MAX_APPROVED_FORM_PLAINTEXT_BYTES) {
+      throw new Error("Approved form manifest exceeds the staging size limit");
+    }
+    return this.putAtKey(candidateId, artifactId, plaintext,
+      (id, formId) => approvedFormObjectKey(id, runId, formId));
   }
 
   private async putAtKey(candidateIdInput: string, artifactIdInput: string, plaintext: Uint8Array,
@@ -159,6 +177,22 @@ export class CandidateVault {
     if (!timingSafeEqual(actual, Buffer.from(expectedSha256, "hex"))) {
       plaintext.fill(0);
       throw new Error("Handoff digest mismatch");
+    }
+    return plaintext;
+  }
+
+  /** Trusted capture identity only. Caller must zero the returned buffer. */
+  async readApprovedFormVerified(candidateId: string, runId: string, artifactId: string,
+    expectedSha256: string): Promise<Buffer> {
+    if (!/^[a-f0-9]{64}$/.test(expectedSha256)) throw new Error("Approved form digest unavailable");
+    const plaintext = await this.readAtKey(candidateId, artifactId,
+      (id, formId) => approvedFormObjectKey(id, runId, formId),
+      MAX_APPROVED_FORM_ENVELOPE_BYTES);
+    if (plaintext.byteLength < 1 || plaintext.byteLength > MAX_APPROVED_FORM_PLAINTEXT_BYTES
+      || !timingSafeEqual(createHash("sha256").update(plaintext).digest(),
+        Buffer.from(expectedSha256, "hex"))) {
+      plaintext.fill(0);
+      throw new Error("Approved form digest mismatch");
     }
     return plaintext;
   }
