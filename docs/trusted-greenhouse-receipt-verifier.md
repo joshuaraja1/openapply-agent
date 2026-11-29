@@ -34,6 +34,10 @@ condition-checks the claimed send, reserved submit intent, and deletion fence
 while creating the independent attestation row. It invokes only the exact
 verifier function. A crash after an S3 write or attestation write remains
 `needs_reconciliation`; this adapter never retries the employer POST. The
+capture contract reports `captured` only when the verifier invocation returns
+the exact JSON string `"confirmed"`. A successful Lambda transport response
+with an empty, malformed, or `"needs_reconciliation"` payload remains
+`needs_reconciliation` and cannot authorize another send. The
 pre-write claim and deletion-fence reads cannot make S3 and DynamoDB atomic,
 so a sender/deletion race and orphan cleanup require a separate staging drill
 before deployment.
