@@ -145,6 +145,7 @@ async function sweepHandler(config: FargateLaunchConfig) {
       const outcome = await dispatchOnePendingApplication({
         store: new DynamoApplicationDispatchStore(db, config.ledgerTable),
         authorize: eligible,
+        hasAnotherActiveTask: (candidateId, runId) => store.hasAnotherActiveTask(candidateId, runId),
         launch: async (candidateId, runId) => {
           const selected = await configForRun(config, db, candidateId, runId);
           const authorize = selected.realSubmission ? async (candidate: string, run: string) => {
