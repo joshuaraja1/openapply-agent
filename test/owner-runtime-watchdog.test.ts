@@ -4,8 +4,15 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { OWNER_PROCESS_LIMIT_MS, runBoundedOwnerChild }
   from "../src/cloud/owner-runtime-watchdog.js";
+import { OWNER_STOP_AGE_SECONDS } from "../src/cloud/owner-stop-watchdog.js";
 
 describe("synthetic owner runtime deadline", () => {
+  it("leaves at least three minutes after process kill and an earlier independent stop", () => {
+    expect(900_000 - OWNER_PROCESS_LIMIT_MS).toBeGreaterThanOrEqual(180_000);
+    expect(OWNER_PROCESS_LIMIT_MS / 1_000 - OWNER_STOP_AGE_SECONDS)
+      .toBeGreaterThanOrEqual(120);
+  });
+
   it("rejects a deadline that could outlive the receipt reservation", async () => {
     await expect(runBoundedOwnerChild("unused", OWNER_PROCESS_LIMIT_MS + 1))
       .rejects.toThrow("exceeds the receipt hold budget");
