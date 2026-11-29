@@ -33,6 +33,17 @@ Parameters:
   EcsTaskDefinitionArn:
     Type: String
     Default: ''
+  EnableReviewedGreenhouseRuns:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  EcsReviewedGreenhouseTaskDefinitionArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws[a-z-]*:ecs:[a-z0-9-]+:[0-9]{12}:task-definition/[A-Za-z0-9_-]+:[0-9]+$'
+  ReviewedOperatorIds:
+    Type: String
+    Default: ''
   EcsTaskRoleArn:
     Type: String
     Default: ''
@@ -67,8 +78,16 @@ Parameters:
 Conditions:
   LauncherEnabled: !Equals [!Ref EnableFargateLauncher, 'true']
   LauncherReservationEnabled: !Not [!Equals [!Ref LauncherReservedConcurrentExecutions, 0]]
+  ReviewedGreenhouseEnabled: !Equals [!Ref EnableReviewedGreenhouseRuns, 'true']
 
 Rules:
+  ReviewedGreenhouseConfiguration:
+    RuleCondition: !Equals [!Ref EnableReviewedGreenhouseRuns, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref EcsReviewedGreenhouseTaskDefinitionArn, '']]
+        AssertDescription: An immutable reviewed Greenhouse task revision is required.
+      - Assert: !Not [!Equals [!Ref ReviewedOperatorIds, '']]
+        AssertDescription: An explicit operator allowlist is required.
   EnabledConfiguration:
     RuleCondition: !Equals [!Ref EnableFargateLauncher, 'true']
     Assertions:
@@ -132,6 +151,15 @@ Resources:
                 Condition:
                   ArnEquals:
                     ecs:cluster: !Ref EcsClusterArn
+              - !If
+                - ReviewedGreenhouseEnabled
+                - Effect: Allow
+                  Action: ecs:RunTask
+                  Resource: !Ref EcsReviewedGreenhouseTaskDefinitionArn
+                  Condition:
+                    ArnEquals:
+                      ecs:cluster: !Ref EcsClusterArn
+                - !Ref 'AWS::NoValue'
               - Effect: Allow
                 Action: [ecs:DescribeTasks, ecs:StopTask]
                 Resource: !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/*'
@@ -178,6 +206,9 @@ Resources:
           ARTIFACT_SIGNING_SECRET_ARN: !Ref ArtifactSigningSecretArn
           ECS_CLUSTER_ARN: !Ref EcsClusterArn
           ECS_TASK_DEFINITION_ARN: !Ref EcsTaskDefinitionArn
+          FARGATE_REAL_SUBMISSION_ENABLED: !Ref EnableReviewedGreenhouseRuns
+          ECS_REVIEWED_GREENHOUSE_TASK_DEFINITION_ARN: !Ref EcsReviewedGreenhouseTaskDefinitionArn
+          FARGATE_REVIEWED_OPERATOR_IDS: !Ref ReviewedOperatorIds
           ECS_TASK_ROLE_ARN: !Ref EcsTaskRoleArn
           PRIVATE_SUBNET_IDS: !Join [',', !Ref PrivateSubnetIds]
           ECS_SECURITY_GROUP_ID: !Ref EcsSecurityGroupId
