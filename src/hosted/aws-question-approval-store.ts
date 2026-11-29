@@ -66,8 +66,8 @@ function attemptKey(candidateId: string, runId: string, promptId: string) {
   return { pk: key.pk, sk: `QUESTION_APPROVAL_ATTEMPT#${uuid.parse(runId)}#${uuid.parse(promptId)}` };
 }
 
-/** Encrypted answer storage for a future trusted question-capture service.
- * No deployed route uses this class; it cannot create a prompt or authorize a send. */
+/** Encrypted answer storage for trusted, signed question prompts.
+ * This cannot create a prompt or authorize an employer submission. */
 export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
   "createApproval" | "revokeApproval"> {
   constructor(private readonly db: Pick<DynamoDBDocumentClient, "send">,

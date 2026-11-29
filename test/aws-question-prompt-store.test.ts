@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, QueryCommand, TransactWriteCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
 import { officialLeadReviewFingerprint } from "../src/cloud/real-submission-permit.js";
 import { officialJobKey } from "../src/cloud/durable-journal.js";
@@ -110,6 +110,21 @@ function fixture(overrides: { deleted?: boolean; dispatch?: Record<string, unkno
 }
 
 describe("trusted question prompt ledger", () => {
+  it("lists only exact-run opaque prompt IDs and rejects forged index rows", async () => {
+    const row = { pk: `CANDIDATE#${candidateId}`,
+      sk: `QUESTION_PROMPT#${runId}#${promptId}`, candidateId, runId, promptId };
+    const { store, send } = fixture();
+    send.mockImplementation(async (command) => command instanceof QueryCommand
+      ? { Items: [row] } : { Item: undefined });
+    expect(await store.listPromptIds(candidateId, runId)).toEqual([promptId]);
+    const query = send.mock.calls[0]?.[0] as unknown as QueryCommand;
+    expect(query.input).toMatchObject({ ConsistentRead: true,
+      ExpressionAttributeValues: { ":pk": `CANDIDATE#${candidateId}`,
+        ":prefix": `QUESTION_PROMPT#${runId}#` } });
+    send.mockImplementation(async (command) => command instanceof QueryCommand
+      ? { Items: [{ ...row, runId: leaseToken }] } : { Item: undefined });
+    await expect(store.listPromptIds(candidateId, runId)).rejects.toThrow("index");
+  });
   it("requires an independent signature and create-only transaction with all run fences", async () => {
     const { store, send } = fixture();
     await store.createSignedPrompt(signed());

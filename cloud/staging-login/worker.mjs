@@ -16,6 +16,7 @@ export default {
       const runCreation = url.pathname === '/api/applications/runs';
       const reviewedRetry = url.pathname === '/api/applications/reviewed-retry';
       const handoffs = url.pathname === '/api/applications/handoffs';
+      const questionApprovals = url.pathname === '/api/applications/question-approvals';
       const enqueue = url.pathname === '/api/applications/enqueue';
       const jobs = url.pathname === '/api/jobs/matches';
       if (jobs && env.JOB_DISCOVERY_ENABLED !== 'true') {
@@ -27,15 +28,19 @@ export default {
       if ((runCreation && env.APPLICATION_RUN_CREATION_ENABLED !== 'true')
         || (reviewedRetry && env.APPLICATION_REVIEWED_RETRY_ENABLED !== 'true')
         || (handoffs && env.APPLICATION_HANDOFF_REVIEW_ENABLED !== 'true')
+        || (questionApprovals && env.QUESTION_APPROVAL_ENABLED !== 'true')
         || (enqueue && env.APPLICATION_ENQUEUE_ENABLED !== 'true')) {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }
-      const readOnly = jobs || handoffs;
-      if ((!onboarding && !plan && !deletion && !runCreation && !reviewedRetry && !handoffs && !enqueue && !jobs
-        && url.pathname !== '/api/billing/checkout') || request.method !== (readOnly ? 'GET' : 'POST')) {
+      const readOnly = jobs || handoffs || (questionApprovals && request.method === 'GET');
+      if ((!onboarding && !plan && !deletion && !runCreation && !reviewedRetry && !handoffs
+        && !questionApprovals && !enqueue && !jobs && url.pathname !== '/api/billing/checkout')
+        || (questionApprovals ? !['GET', 'POST'].includes(request.method)
+          : request.method !== (readOnly ? 'GET' : 'POST'))) {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }
-      const apiOrigin = onboarding || plan || deletion || jobs ? env.ONBOARDING_API_ORIGIN : env.AWS_API_ORIGIN;
+      const apiOrigin = onboarding || plan || deletion || jobs || questionApprovals
+        ? env.ONBOARDING_API_ORIGIN : env.AWS_API_ORIGIN;
       if (!apiOrigin) {
         return new Response('API not configured', { status: 503, headers: securityHeaders });
       }
@@ -52,6 +57,19 @@ export default {
         return new Response('Invalid page', { status: 400, headers: securityHeaders });
       }
       if (handoffs && url.search) return new Response('Invalid request', { status: 400, headers: securityHeaders });
+      if (questionApprovals) {
+        if (readOnly) {
+          const keys = [...url.searchParams.keys()];
+          const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+          if (!keys.length || keys.some(key => key !== 'runId' && key !== 'promptId')
+            || url.searchParams.getAll('runId').length !== 1
+            || url.searchParams.getAll('promptId').length > 1
+            || !uuid.test(url.searchParams.get('runId') ?? '')
+            || (url.searchParams.has('promptId') && !uuid.test(url.searchParams.get('promptId') ?? ''))) {
+            return new Response('Invalid request', { status: 400, headers: securityHeaders });
+          }
+        } else if (url.search) return new Response('Invalid request', { status: 400, headers: securityHeaders });
+      }
       let upstream;
       try {
         upstream = new URL(apiOrigin);
@@ -68,7 +86,8 @@ export default {
           const { done, value } = await reader.read();
           if (done) break;
           size += value.byteLength;
-          if (size > (onboarding ? 7_500_000 : runCreation || reviewedRetry ? 2048 : 1024)) {
+          if (size > (onboarding ? 7_500_000 : questionApprovals ? 4096
+            : runCreation || reviewedRetry ? 2048 : 1024)) {
             await reader.cancel();
             return new Response('Request too large', { status: 413, headers: securityHeaders });
           }
@@ -79,7 +98,7 @@ export default {
       let offset = 0;
       for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
       upstream.pathname = url.pathname;
-      if (jobs) upstream.search = url.search;
+      if (jobs || (questionApprovals && readOnly)) upstream.search = url.search;
       try {
         const response = await fetch(upstream, {
           method: readOnly ? 'GET' : 'POST', ...(readOnly ? {} : { body }), redirect: 'manual',

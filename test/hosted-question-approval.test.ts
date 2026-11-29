@@ -21,6 +21,8 @@ const prompt: TrustedQuestionPrompt = { candidateId, runId, subjectId: subject,
   state: "needs_human" };
 const approval = { runId, promptId, formFingerprint: fingerprint, questionFingerprint,
   answer: "2", acknowledgement: "I reviewed this exact answer for this job" };
+const reviewPorts = { listPromptIds: async () => [promptId],
+  hasReviewableRun: async () => true };
 
 function ports(options: { prompt?: TrustedQuestionPrompt; consent?: boolean;
   access?: boolean;
@@ -75,7 +77,8 @@ describe("hosted exact-question approval", () => {
           "content-type": "application/json" }, body: JSON.stringify(approval),
       });
     const deps = { appOrigin: "https://app.openapplyagent.xyz", issuer,
-      verifySubject: async () => subject, ports: store.value, nowEpoch: 150 };
+      verifySubject: async () => subject, ports: store.value, nowEpoch: 150,
+      ...reviewPorts };
     expect((await handleQuestionApprovalHttp(request("https://evil.example"), deps)).status).toBe(403);
     const ok = await handleQuestionApprovalHttp(request(deps.appOrigin), deps);
     expect(ok.status).toBe(201);
@@ -98,7 +101,7 @@ describe("hosted exact-question approval", () => {
       body: JSON.stringify(approval),
     });
     const base = { appOrigin: "https://app.openapplyagent.xyz", issuer,
-      verifySubject: async () => subject, nowEpoch: 150 };
+      verifySubject: async () => subject, nowEpoch: 150, ...reviewPorts };
     expect((await handleQuestionApprovalHttp(request(), {
       ...base, ports: ports({ outcome: "identical" }).value })).status).toBe(200);
     expect((await handleQuestionApprovalHttp(request(), {
@@ -119,8 +122,51 @@ describe("hosted exact-question approval", () => {
     const result = await handleQuestionApprovalHttp(request, {
       appOrigin: "https://app.openapplyagent.xyz", issuer,
       verifySubject: async () => subject, ports: ports().value, nowEpoch: 150,
+      ...reviewPorts,
     });
     expect(result.status).toBe(413);
     expect(canceled).toBe(true);
+  });
+
+  it("lists opaque prompt IDs and reveals one exact signed-in question", async () => {
+    const deps = { appOrigin: "https://app.openapplyagent.xyz", issuer,
+      verifySubject: async () => subject, ports: ports().value,
+      ...reviewPorts };
+    const get = (query: string, origin = deps.appOrigin) => new Request(
+      `https://app.openapplyagent.xyz/api/applications/question-approvals?${query}`, {
+        headers: { origin, authorization: "Bearer aaa.bbb.ccc" },
+      });
+    const list = await handleQuestionApprovalHttp(get(`runId=${runId}`), deps);
+    expect(list.status).toBe(200);
+    expect(await list.json()).toEqual({ runId, promptIds: [promptId] });
+    const detail = await handleQuestionApprovalHttp(get(`runId=${runId}&promptId=${promptId}`), deps);
+    expect(detail.status).toBe(200);
+    expect(await detail.json()).toMatchObject({ runId, promptId,
+      questionText: prompt.questionText, job: prompt.job,
+      formFingerprint: fingerprint, questionFingerprint });
+    expect((await handleQuestionApprovalHttp(get(`runId=${runId}&promptId=${promptId}`,
+      "https://evil.example"), deps)).status).toBe(403);
+    expect((await handleQuestionApprovalHttp(get(`runId=${runId}&runId=${runId}`), deps)).status).toBe(400);
+    expect((await handleQuestionApprovalHttp(get(`runId=${runId}&promptId=${promptId}&extra=1`), deps)).status).toBe(400);
+  });
+
+  it("does not reveal a prompt for another subject, revoked consent, or unpaid access", async () => {
+    const get = new Request(`https://app.openapplyagent.xyz/api/applications/question-approvals?runId=${runId}&promptId=${promptId}`, {
+      headers: { origin: "https://app.openapplyagent.xyz", authorization: "Bearer aaa.bbb.ccc" },
+    });
+    const base = { appOrigin: "https://app.openapplyagent.xyz", issuer,
+      verifySubject: async () => subject, ...reviewPorts };
+    const other = await handleQuestionApprovalHttp(get, { ...base,
+      ports: ports({ prompt: { ...prompt, subjectId: "other" } }).value });
+    expect(other.status).toBe(403);
+    const noConsent = await handleQuestionApprovalHttp(get, { ...base,
+      ports: ports({ consent: false }).value });
+    expect(noConsent.status).toBe(403);
+    const unpaid = await handleQuestionApprovalHttp(get, { ...base,
+      ports: ports({ access: false }).value });
+    expect(unpaid.status).toBe(403);
+    const wrongRun = await handleQuestionApprovalHttp(get, { ...base, ports: ports().value,
+      hasReviewableRun: async () => false });
+    expect(wrongRun.status).toBe(403);
   });
 });

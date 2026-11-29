@@ -10,6 +10,35 @@ function assets() {
 }
 
 describe('staging login Worker', () => {
+  it('gates exact-question review and forwards only bounded signed-in calls', async () => {
+    const env = { ...assets(), ONBOARDING_API_ORIGIN: 'https://candidate.example.com',
+      QUESTION_APPROVAL_ENABLED: 'true' };
+    const upstream = vi.fn(async (_url: URL, _options: RequestInit) =>
+      new Response('{"promptIds":[]}', { status: 200 }));
+    vi.stubGlobal('fetch', upstream);
+    const url = 'https://test.workers.dev/api/applications/question-approvals';
+    const headers = { origin: 'https://test.workers.dev', authorization: 'Bearer a.b.c',
+      'content-type': 'application/json' };
+    const runId = '00000000-0000-4000-8000-000000000001';
+    try {
+      expect((await worker.fetch(new Request(`${url}?runId=${runId}`, { headers }),
+        { ...env, QUESTION_APPROVAL_ENABLED: 'false' })).status).toBe(404);
+      expect((await worker.fetch(new Request(`${url}?runId=${runId}`, { headers }), env)).status).toBe(200);
+      expect(String(upstream.mock.calls[0]?.[0])).toBe(
+        `https://candidate.example.com/api/applications/question-approvals?runId=${runId}`);
+      expect((await worker.fetch(new Request(url, { method: 'POST', headers,
+        body: '{"runId":"test"}' }), env)).status).toBe(200);
+      expect((upstream.mock.calls[1]?.[1] as RequestInit).method).toBe('POST');
+      expect((await worker.fetch(new Request(`${url}?runId=${runId}&extra=1`, { headers }), env)).status).toBe(400);
+      expect((await worker.fetch(new Request(`${url}?runId=${runId}`, { headers: {
+        ...headers, origin: 'https://evil.example' } }), env)).status).toBe(403);
+      expect((await worker.fetch(new Request(url, { method: 'DELETE', headers,
+        body: '{}' }), env)).status).toBe(404);
+      expect((await worker.fetch(new Request(url, { method: 'POST', headers,
+        body: 'x'.repeat(4097) }), env)).status).toBe(413);
+      expect(upstream).toHaveBeenCalledTimes(2);
+    } finally { vi.unstubAllGlobals(); }
+  });
   it('keeps job discovery off by default and forwards only bounded signed-in pages', async () => {
     const env = { ...assets(), ONBOARDING_API_ORIGIN: 'https://candidate.example.com',
       JOB_DISCOVERY_ENABLED: 'true' };
