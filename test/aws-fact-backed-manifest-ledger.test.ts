@@ -28,6 +28,14 @@ const answerSha256 = createHash("sha256").update("Yes").digest("hex");
 const now = 1_800_000_000;
 const pk = `CANDIDATE#${candidateId}`;
 const taskArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply:1";
+const lead = { leadId, status: "open", jobKey,
+  canonicalUrl: "https://job-boards.greenhouse.io/example/jobs/12345",
+  sourceKey: "SOURCE#" + "a".repeat(64), expiresAt: now + 100,
+  provenance: { kind: "official-ats-api", provider: "greenhouse",
+    sourceUrl: "https://boards-api.greenhouse.io/v1/boards/example/jobs/12345",
+    title: "Engineer", company: "example", location: "Remote",
+    descriptionText: "Work on software", sourcePublishedAt: null } };
+const leadFingerprint = officialLeadReviewFingerprint(lead);
 const attester = "arn:aws:iam::123456789012:user/reviewer";
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const rawQuestion = { name: "question_1", id: "question_1", kind: "text",
@@ -38,20 +46,13 @@ const embedUrl = "https://job-boards.greenhouse.io/embed/job_app?for=example&tok
 const snapshot = { jobKey, embedUrl, postUrl, formFingerprint,
   hiddenNames: [], questions: [{ ...rawQuestion, fingerprint: questionFingerprint }] };
 const signedPayload = { candidateId, runId: sourceRunId, subjectId: "user-1",
+  leadId, reviewedLeadFingerprint: leadFingerprint,
   promptId, leaseToken: sourceLeaseToken, consentVersion: 1, jobKey,
   embedUrl, postUrl, formFingerprint, snapshotSha256: questionSnapshotDigest(snapshot),
   snapshot, question: rawQuestion, questionFingerprint,
   capturedAtEpoch: now - 100, expiresAtEpoch: now + 100, attestedBy: attester };
 const signatureBase64 = sign(null, canonicalQuestionPromptPayload(signedPayload),
   privateKey).toString("base64");
-const lead = { leadId, status: "open", jobKey,
-  canonicalUrl: "https://job-boards.greenhouse.io/example/jobs/12345",
-  sourceKey: "SOURCE#" + "a".repeat(64), expiresAt: now + 100,
-  provenance: { kind: "official-ats-api", provider: "greenhouse",
-    sourceUrl: "https://boards-api.greenhouse.io/v1/boards/example/jobs/12345",
-    title: "Engineer", company: "example", location: "Remote",
-    descriptionText: "Work on software", sourcePublishedAt: null } };
-const leadFingerprint = officialLeadReviewFingerprint(lead);
 const retryRun = { candidateId, runId: retryRunId, subjectId: "user-1",
   leadId, profileArtifactId, consentVersion: 1, jobKey, job,
   reviewedFromRunId: sourceRunId };
@@ -62,6 +63,7 @@ const approval = { candidateId, runId: sourceRunId, promptId, jobKey,
   leaseToken: sourceLeaseToken, consentVersion: 1, useScope: "this-run-only",
   state: "active", version: 1, createdAtEpoch: now - 10 };
 const prompt = { candidateId, runId: sourceRunId, promptId, jobKey,
+  leadId, reviewedLeadFingerprint: signedPayload.reviewedLeadFingerprint,
   formFingerprint, questionFingerprint, snapshotSha256: signedPayload.snapshotSha256,
   leaseToken: sourceLeaseToken, consentVersion: 1, state: "needs_human",
   attestedBy: attester,
@@ -139,7 +141,8 @@ describe("trusted manifest ledger", () => {
     vi.spyOn(ledger, "loadCurrentRun").mockResolvedValue({ ...retryRun,
       leaseToken, postUrl });
     vi.spyOn(ledger, "loadExactAnswer").mockResolvedValue({ promptId,
-      candidateId, runId: sourceRunId, jobKey, formFingerprint,
+      candidateId, runId: sourceRunId, jobKey, leadId,
+      reviewedLeadFingerprint: leadFingerprint, formFingerprint,
       questionFingerprint, leaseToken: sourceLeaseToken,
       consentVersion: 1, state: "active", useScope: "this-run-only",
       answer: "Yes", answerSha256 });
@@ -160,7 +163,8 @@ describe("trusted manifest ledger", () => {
       leaseToken, consentVersion: 1,
       approvedQuestions: [{ promptId, sourceRunId,
         sourceLeaseToken, sourceConsentVersion: 1,
-        questionFingerprint, answerSha256 }] };
+        questionFingerprint, answerSha256,
+        reviewedLeadFingerprint: leadFingerprint }] };
     const originalRead = (ledger as unknown as { read: Function }).read.bind(ledger);
     (ledger as unknown as { read: Function }).read = async (key: string, sk: string) => {
       if (key === `LEAD#${leadId}` && sk === "VERIFIED") return lead;

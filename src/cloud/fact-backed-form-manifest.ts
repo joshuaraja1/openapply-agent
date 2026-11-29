@@ -31,7 +31,8 @@ export interface ReviewedApprovalSource {
 
 export interface ExactQuestionAnswer {
   promptId: string; questionFingerprint: string; formFingerprint: string;
-  candidateId: string; runId: string; jobKey: string; leaseToken: string;
+  candidateId: string; runId: string; jobKey: string; leadId: string;
+  reviewedLeadFingerprint: string; leaseToken: string;
   consentVersion: number; state: "active"; useScope: "this-run-only";
   answer: string; answerSha256: string;
 }
@@ -72,7 +73,8 @@ export interface ManifestVersionRecord {
   postUrl: string; leaseToken: string; consentVersion: number;
   approvedQuestions: { promptId: string; sourceRunId: string;
     sourceLeaseToken: string; sourceConsentVersion: number;
-    questionFingerprint: string; answerSha256: string }[];
+    questionFingerprint: string; answerSha256: string;
+    reviewedLeadFingerprint: string }[];
 }
 
 /** Only raise this when the ledger confirms that its create transaction did
@@ -114,7 +116,9 @@ function validateApprovedAnswer(answer: ExactQuestionAnswer, run: FactBackedRun,
     && uuid.safeParse(answer.leaseToken).success;
   if (!uuid.safeParse(answer.promptId).success || !digest.test(answer.answerSha256)
     || answer.candidateId !== run.candidateId
-    || answer.jobKey !== snapshot.jobKey || !(fromCurrentRun || fromReviewedSource)
+    || answer.jobKey !== snapshot.jobKey || answer.leadId !== run.leadId
+    || !digest.test(answer.reviewedLeadFingerprint)
+    || !(fromCurrentRun || fromReviewedSource)
     || answer.state !== "active"
     || answer.useScope !== "this-run-only" || answer.formFingerprint !== snapshot.formFingerprint
     || answer.questionFingerprint !== question.fingerprint || answer.answer.length < 1
@@ -199,7 +203,8 @@ export async function issueFactBackedFormManifest(candidateId: string, runId: st
         sourceRunId: approval.runId, sourceLeaseToken: approval.leaseToken,
         sourceConsentVersion: approval.consentVersion,
         questionFingerprint: approval.questionFingerprint,
-        answerSha256: approval.answerSha256 });
+        answerSha256: approval.answerSha256,
+        reviewedLeadFingerprint: approval.reviewedLeadFingerprint });
     } else if (question.required) {
       throw new Error("Required employer question needs exact job seeker approval");
     }

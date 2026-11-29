@@ -8,6 +8,7 @@ const candidateId = "00000000-0000-4000-8000-000000000001";
 const runId = "00000000-0000-4000-8000-000000000002";
 const profileArtifactId = "00000000-0000-4000-8000-000000000003";
 const leaseToken = "00000000-0000-4000-8000-000000000004";
+const reviewedLeadFingerprint = "a".repeat(64);
 const promptId = "00000000-0000-4000-8000-000000000005";
 const job = { provider: "greenhouse" as const, employerId: "example", requisitionId: "12345" };
 const jobKey = officialJobKey(job);
@@ -84,7 +85,8 @@ describe("fact-backed form manifest issuer", () => {
       .rejects.toThrow("needs exact job seeker approval");
     expect(put).not.toHaveBeenCalled();
     ports.loadExactAnswer = vi.fn(async () => ({ promptId,
-      candidateId, runId, jobKey, leaseToken, consentVersion: 1,
+      candidateId, runId, jobKey, leadId: run.leadId,
+      reviewedLeadFingerprint, leaseToken, consentVersion: 1,
       state: "active" as const, useScope: "this-run-only" as const, formFingerprint: form.formFingerprint,
       questionFingerprint: form.questions[1]!.fingerprint,
       answer: "Yes", answerSha256: createHash("sha256").update("Yes").digest("hex") }));
@@ -92,7 +94,8 @@ describe("fact-backed form manifest issuer", () => {
     expect(record.approvedQuestions).toEqual([{ promptId,
       sourceRunId: runId, sourceLeaseToken: leaseToken, sourceConsentVersion: 1,
       questionFingerprint: form.questions[1]!.fingerprint,
-      answerSha256: createHash("sha256").update("Yes").digest("hex") }]);
+      answerSha256: createHash("sha256").update("Yes").digest("hex"),
+      reviewedLeadFingerprint }]);
   });
 
   it("uses an old exact approval only through both reviewed retry pointers", async () => {
@@ -109,7 +112,8 @@ describe("fact-backed form manifest issuer", () => {
     ports.loadReviewedApprovalSource = vi.fn(async () => source);
     ports.loadExactAnswer = vi.fn(async (_candidateId, sourceRunId, fingerprint) =>
       sourceRunId === oldRunId ? { promptId, candidateId, runId: oldRunId,
-        jobKey, leaseToken: oldLeaseToken, consentVersion: 1, state: "active" as const,
+        jobKey, leadId: run.leadId, reviewedLeadFingerprint,
+        leaseToken: oldLeaseToken, consentVersion: 1, state: "active" as const,
         useScope: "this-run-only" as const, formFingerprint: form.formFingerprint,
         questionFingerprint: fingerprint, answer: "Yes",
         answerSha256: createHash("sha256").update("Yes").digest("hex") } : null);
@@ -117,7 +121,8 @@ describe("fact-backed form manifest issuer", () => {
     expect(record.approvedQuestions).toEqual([{ promptId, sourceRunId: oldRunId,
       sourceLeaseToken: oldLeaseToken, sourceConsentVersion: 1,
       questionFingerprint: form.questions[1]!.fingerprint,
-      answerSha256: createHash("sha256").update("Yes").digest("hex") }]);
+      answerSha256: createHash("sha256").update("Yes").digest("hex"),
+      reviewedLeadFingerprint }]);
     ports.loadReviewedApprovalSource = vi.fn(async () => ({ ...source,
       reviewedRetryRunId: "00000000-0000-4000-8000-000000000009" }));
     await expect(issueFactBackedFormManifest(candidateId, runId, ports))
@@ -132,7 +137,8 @@ describe("fact-backed form manifest issuer", () => {
     const form = snapshot([question("question_1", "Are you authorized to work?")]);
     const bad = fixture(form);
     bad.ports.loadExactAnswer = vi.fn(async () => ({ promptId,
-      candidateId, runId, jobKey: "JOB#" + "0".repeat(64), leaseToken,
+      candidateId, runId, jobKey: "JOB#" + "0".repeat(64),
+      leadId: run.leadId, reviewedLeadFingerprint, leaseToken,
       consentVersion: 1, state: "active" as const, useScope: "this-run-only" as const,
       formFingerprint: form.formFingerprint,
       questionFingerprint: form.questions[0]!.fingerprint,

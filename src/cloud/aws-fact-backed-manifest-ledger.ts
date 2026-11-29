@@ -25,6 +25,7 @@ const runSchema = z.object({ candidateId: uuid, runId: uuid,
   job: jobSchema, reviewedFromRunId: uuid.optional() });
 const promptSchema = z.object({ candidateId: uuid, runId: uuid,
   promptId: uuid, jobKey: jobKeySchema, formFingerprint: hex,
+  leadId: uuid, reviewedLeadFingerprint: hex,
   questionFingerprint: hex, snapshotSha256: hex,
   leaseToken: uuid, consentVersion: z.number().int().positive(),
   state: z.literal("needs_human"), attestedBy: z.string().min(1),
@@ -33,6 +34,7 @@ const promptSchema = z.object({ candidateId: uuid, runId: uuid,
   signatureBase64: z.base64() });
 const signedPromptIdentity = z.object({ candidateId: uuid, runId: uuid,
   promptId: uuid, jobKey: jobKeySchema, formFingerprint: hex,
+  leadId: uuid, reviewedLeadFingerprint: hex,
   questionFingerprint: hex, snapshotSha256: hex, leaseToken: uuid,
   consentVersion: z.number().int().positive(), attestedBy: z.string().min(1),
   capturedAtEpoch: z.number().int().nonnegative(),
@@ -50,7 +52,8 @@ const recordSchema = z.object({ version: z.literal(1), artifactId: uuid,
   leaseToken: uuid, consentVersion: z.number().int().positive(),
   approvedQuestions: z.array(z.object({ promptId: uuid, sourceRunId: uuid,
     sourceLeaseToken: uuid, sourceConsentVersion: z.number().int().positive(),
-    questionFingerprint: hex, answerSha256: hex })).max(35) });
+    questionFingerprint: hex, answerSha256: hex,
+    reviewedLeadFingerprint: hex })).max(35) });
 const conditional = (error: unknown) => {
   const value = error as { name?: string; CancellationReasons?: { Code?: string }[] } | null;
   if (value?.name === "ConditionalCheckFailedException") return true;
@@ -228,6 +231,7 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
     catch { return null; }
     if (!signatureValid || Object.entries({ candidateId: p.candidateId,
       runId: p.runId, promptId: p.promptId, jobKey: p.jobKey,
+      leadId: p.leadId, reviewedLeadFingerprint: p.reviewedLeadFingerprint,
       formFingerprint: p.formFingerprint, questionFingerprint: p.questionFingerprint,
       snapshotSha256: p.snapshotSha256, leaseToken: p.leaseToken,
       consentVersion: p.consentVersion, attestedBy: p.attestedBy,
@@ -247,6 +251,7 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
         || createHash("sha256").update(bytes).digest("hex") !== a.answerSha256) return null;
       const answer = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       return { promptId, candidateId, runId, jobKey: a.jobKey,
+        leadId: p.leadId, reviewedLeadFingerprint: p.reviewedLeadFingerprint,
         formFingerprint: a.formFingerprint,
         questionFingerprint, leaseToken: a.leaseToken,
         consentVersion: a.consentVersion, state: "active",
@@ -416,13 +421,17 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
         || answer.leaseToken !== item.sourceLeaseToken
         || answer.consentVersion !== item.sourceConsentVersion
         || answer.answerSha256 !== item.answerSha256
+        || answer.leadId !== record.leadId
+        || answer.reviewedLeadFingerprint !== item.reviewedLeadFingerprint
+        || answer.reviewedLeadFingerprint !== leadFingerprint
         || answer.formFingerprint !== record.formFingerprint) {
         throw new ManifestVersionRejectedError("Exact answer changed");
       }
       check(`QUESTION_PROMPT#${item.sourceRunId}#${item.promptId}`,
-        "candidateId=:candidate AND runId=:source AND promptId=:prompt AND jobKey=:job AND formFingerprint=:form AND questionFingerprint=:question AND leaseToken=:owner AND consentVersion=:version AND #state=:human",
+        "candidateId=:candidate AND runId=:source AND promptId=:prompt AND jobKey=:job AND leadId=:lead AND reviewedLeadFingerprint=:fingerprint AND formFingerprint=:form AND questionFingerprint=:question AND leaseToken=:owner AND consentVersion=:version AND #state=:human",
         { ":candidate": record.candidateId, ":source": item.sourceRunId,
           ":prompt": item.promptId, ":job": record.jobKey,
+          ":lead": record.leadId, ":fingerprint": leadFingerprint,
           ":form": record.formFingerprint, ":question": item.questionFingerprint,
           ":owner": item.sourceLeaseToken, ":version": item.sourceConsentVersion,
           ":human": "needs_human" }, { "#state": "state" });
