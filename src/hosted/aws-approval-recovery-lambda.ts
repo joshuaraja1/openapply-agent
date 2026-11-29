@@ -31,8 +31,15 @@ export async function handler(event: unknown) {
     },
   };
   const nowEpoch = Math.floor(Date.now() / 1000);
+  // Approval writes require current paid access, but this recovery identity
+  // only reconciles orphaned ciphertext. Keep its narrower IAM role: if a
+  // future code path attempts an approval, it fails before any paid-row read.
+  const noPaidAccess = { loadStablePaidRows: async () => {
+    throw new Error("Recovery cannot read paid access");
+  } };
   const result = await recoverApprovalArtifacts(new DynamoApprovalRecoveryQueue(db, table),
-    new DynamoQuestionApprovalStore(db, table, vault), nowEpoch);
+    new DynamoQuestionApprovalStore(db, table, vault, noPaidAccess,
+      "recovery-does-not-read-entitlements"), nowEpoch);
   console.log(JSON.stringify(approvalRecoveryMetricEvent(result, nowEpoch)));
   return result;
 }
