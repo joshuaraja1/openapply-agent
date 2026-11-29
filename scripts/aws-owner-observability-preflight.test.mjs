@@ -49,7 +49,8 @@ function fixture() {
         ArnLike: { "aws:SourceArn": `arn:aws:ec2:${region}:${accountId}:vpc-flow-log/*` } } }] } } },
     rolePolicy: { PolicyDocument: { Statement: [{ Effect: "Allow",
       Action: ["logs:CreateLogStream", "logs:PutLogEvents", "logs:DescribeLogStreams"],
-      Resource: arn(flowName) }] } },
+      Resource: arn(flowName) }, { Effect: "Allow", Action: "logs:DescribeLogGroups",
+      Resource: "*" }] } },
     inlinePolicies: { PolicyNames: ["owner-flow-log-delivery"] },
     attachedPolicies: { AttachedPolicies: [] },
   };
@@ -78,6 +79,7 @@ test("rejects longer retention and broader log-writer permissions", () => {
     s => { s.role.Role.AssumeRolePolicyDocument.Statement[0].Condition = {}; },
     s => { s.rolePolicy.PolicyDocument.Statement[0].Resource = "*"; },
     s => { s.rolePolicy.PolicyDocument.Statement[0].Action.push("logs:DeleteLogGroup"); },
+    s => { s.rolePolicy.PolicyDocument.Statement[1].Action = "logs:DeleteLogGroup"; },
     s => { s.inlinePolicies.PolicyNames.push("another-policy"); },
     s => { s.attachedPolicies.AttachedPolicies.push({ PolicyName: "Admin" }); },
   ]) {
@@ -92,5 +94,8 @@ test("CloudFormation template remains disabled by default and imports only owned
   assert.match(template, /ResourceId: !ImportValue openapply-staging-owner-vpc-id/);
   assert.match(template, /ResourceId: !ImportValue openapply-staging-owner-private-subnet-id/);
   assert.match(template, /RetentionInDays: 3/g);
+  assert.match(template, /Resource: !GetAtt OwnerVpcFlowLogGroup\.Arn/);
+  assert.doesNotMatch(template, /OwnerVpcFlowLogGroup\.Arn}:\*/);
+  assert.match(template, /aws:SourceArn: !Sub 'arn:\$\{AWS::Partition\}:ec2:\$\{AWS::Region\}:\$\{AWS::AccountId\}:vpc-flow-log\/\*'/);
   assert.doesNotMatch(template, /AWS::EC2::VPC\n/);
 });

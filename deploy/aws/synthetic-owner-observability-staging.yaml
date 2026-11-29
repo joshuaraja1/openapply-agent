@@ -67,6 +67,11 @@ Resources:
                   - logs:PutLogEvents
                   - logs:DescribeLogStreams
                 Resource: !GetAtt OwnerVpcFlowLogGroup.Arn
+              # DescribeLogGroups has no resource-level IAM scope. The service
+              # needs it for delivery; writes stay on the exact group above.
+              - Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: '*'
 
   OwnerPrivateSubnetFlowLog:
     Type: AWS::EC2::FlowLog
