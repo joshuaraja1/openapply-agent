@@ -48,17 +48,25 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("fixture email applic
         { cwd: process.cwd(), timeout: 45_000 });
         return JSON.parse(stdout) as Array<{ id: string; stage: string }>;
       };
+      const requestIdFor = (applicationId: string): string => {
+        const saved = new LocalDemoWorkflow(databasePath);
+        try {
+          const id = saved.get(applicationId)?.checkpoint?.emailRequestId;
+          if (typeof id !== "string") throw new Error("Fixture email request ID missing");
+          return id;
+        } finally { saved.close(); }
+      };
       const first = await worker();
       expect(first.find((entry) => entry.id === "application-a-email")?.stage).toBe("WAITING_EMAIL");
       const request = new VerificationService(mailbox, new EncryptedApplicationStateStore(
         join(directory, "verification-requests.enc.json"), key));
-      expect((await request.status("application-a-email-verification", "fictional-user",
+      expect((await request.status(requestIdFor("application-a-email"), "fictional-user",
         "application-a-email")).status).toBe("pending");
       expect((await mailbox.listSince(new Date(Date.now() - 60_000).toISOString()))).toHaveLength(1);
 
       const second = await worker();
       expect(second.find((entry) => entry.id === "application-b-email")?.stage).toBe("WAITING_EMAIL");
-      expect((await request.status("application-b-email-verification", "fictional-user",
+      expect((await request.status(requestIdFor("application-b-email"), "fictional-user",
         "application-b-email")).status).toBe("pending");
       expect((await mailbox.listSince(new Date(Date.now() - 60_000).toISOString()))).toHaveLength(2);
 
@@ -82,9 +90,9 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("fixture email applic
       expect(saved.get("application-a-email")?.receipt?.jobId).toBe("fixture-email");
       expect(saved.get("application-b-email")?.receipt?.jobId).toBe("fixture-second-email");
       saved.close();
-      expect((await request.status("application-a-email-verification", "fictional-user",
+      expect((await request.status(requestIdFor("application-a-email"), "fictional-user",
         "application-a-email")).status).toBe("consumed");
-      expect((await request.status("application-b-email-verification", "fictional-user",
+      expect((await request.status(requestIdFor("application-b-email"), "fictional-user",
         "application-b-email")).status).toBe("consumed");
       expect((await worker()).find((entry) => entry.id === "application-a-email")?.stage).toBe("SUBMITTED");
       expect(server.submissionRequests.get("application-a-email")).toBe(1);

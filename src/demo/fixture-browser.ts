@@ -78,6 +78,7 @@ export async function startFixtureAtsServer(options: {
   const solved = new Set<string>();
   const verifiedEmail = new Set<string>();
   const sentCodes = new Map<string, string>();
+  const sentRequests = new Map<string, { applicationId: string; jobId: string }>();
   const submissions = new Map<string, Submission>();
   const submissionRequests = new Map<string, number>();
   let baseUrl = "";
@@ -188,17 +189,23 @@ export async function startFixtureAtsServer(options: {
           return sendJson(res, 200, { solved: true });
         }
         if (url.pathname === "/api/request-code") {
-          if (!jobId.endsWith("-email") || !options.deliverVerification)
+          const requestId = body.requestId;
+          if (!jobId.endsWith("-email") || !options.deliverVerification
+            || typeof requestId !== "string" || !validId(requestId))
             return sendJson(res, 400, { error: "email fixture unavailable" });
-          if (!sentCodes.has(id)) {
+          const previous = sentRequests.get(requestId);
+          if (previous && (previous.applicationId !== id || previous.jobId !== jobId))
+            return sendJson(res, 409, { error: "email request identity conflict" });
+          if (!previous) {
             const code = String(100000 + (Number.parseInt(createHash("sha256")
-              .update(`${id}:${jobId}`).digest("hex").slice(0, 8), 16) % 900000));
+              .update(`${id}:${jobId}:${requestId}`).digest("hex").slice(0, 8), 16) % 900000));
             const draft = drafts.get(id)!;
-            await options.deliverVerification({ id: `fixture-mail-${id}`, receivedAt: new Date().toISOString(),
+            await options.deliverVerification({ id: `fixture-mail-${requestId}`, receivedAt: new Date().toISOString(),
               from: "verify@fictional-works.example", to: [draft.email],
-              subject: `Fictional Works verification req-${id}`,
+              subject: `Fictional Works verification req-${id}-${requestId}`,
               bodyText: `Your verification code is ${code}.` });
             sentCodes.set(id, code);
+            sentRequests.set(requestId, { applicationId: id, jobId });
           }
           return sendJson(res, 200, { requested: true });
         }
@@ -306,10 +313,11 @@ export class FixtureBrowserAdapter {
     return { kind: "ready", checkpoint };
   }
 
-  async requestVerification(application: FixtureApplication): Promise<void> {
+  async requestVerification(application: FixtureApplication, requestId: string): Promise<void> {
+    if (!validId(requestId)) throw new Error("Invalid fixture email request ID");
     const response = await fetch(`${this.baseUrl}/api/request-code`, { method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ applicationId: application.id, jobId: application.jobId }) });
+      body: JSON.stringify({ applicationId: application.id, jobId: application.jobId, requestId }) });
     if (!response.ok) throw new Error(`Fixture email request failed: ${response.status}`);
   }
 

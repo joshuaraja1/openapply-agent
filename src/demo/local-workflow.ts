@@ -23,7 +23,7 @@ export interface FixtureDriver {
     | { kind: "waiting-email"; checkpoint: Record<string, unknown> }
     | { kind: "ready"; checkpoint: Record<string, unknown> }
   >;
-  requestVerification?(application: FixtureApplication): Promise<void>;
+  requestVerification?(application: FixtureApplication, requestId: string): Promise<void>;
   completeVerification?(application: FixtureApplication, code: string): Promise<void>;
   submit(application: FixtureApplication, attemptId: string): Promise<FixtureReceipt>;
   findReceipt(application: FixtureApplication): Promise<FixtureReceipt | null>;
@@ -161,7 +161,7 @@ export class LocalDemoWorkflow {
     const interventionId = outcome.kind === "waiting-human" ? randomUUID() : null;
     const checkpoint = outcome.kind === "waiting-email"
       ? { ...outcome.checkpoint, emailRequestedAt: new Date().toISOString(),
-        emailRequestId: `${id}-verification` } : outcome.checkpoint;
+        emailRequestId: randomUUID() } : outcome.checkpoint;
     this.db.prepare(`UPDATE demo_applications SET stage=?, checkpoint_json=?, blocker=?, intervention_id=?,
       lease_owner=CASE WHEN ? IN ('WAITING_HUMAN','WAITING_EMAIL') THEN NULL ELSE lease_owner END,
       lease_expires_at=CASE WHEN ? IN ('WAITING_HUMAN','WAITING_EMAIL') THEN NULL ELSE lease_expires_at END,
@@ -184,8 +184,8 @@ export class LocalDemoWorkflow {
       applicationId: id, accountEmail: record.applicant.email, company: "Fictional Works",
       portalHost: "fictional-works.example", purpose: "application email verification",
       requestedAt, expiresAt: new Date(Date.parse(requestedAt) + 300_000).toISOString(),
-      allowedSenderDomains: ["fictional-works.example"], correlationTag: `req-${id}` });
-    await driver.requestVerification(asDriverInput(record));
+      allowedSenderDomains: ["fictional-works.example"], correlationTag: `req-${id}-${requestId}` });
+    await driver.requestVerification(asDriverInput(record), requestId);
   }
 
   /** Polling a mailbox does not hold a worker lease. A ready code gets a fenced lease. */
@@ -199,10 +199,12 @@ export class LocalDemoWorkflow {
     await verification.reconcile(new Date().toISOString());
     const request = await verification.status(requestId, initial.userId, id);
     if (request.status === "expired" || request.status === "ambiguous") {
-      this.db.prepare(`UPDATE demo_applications SET stage='WAITING_HUMAN',blocker=?,intervention_id=?,
-        version=version+1,updated_at=? WHERE id=? AND stage='WAITING_EMAIL'`)
+      const changed = this.db.prepare(`UPDATE demo_applications SET stage='WAITING_HUMAN',blocker=?,intervention_id=?,
+        version=version+1,updated_at=? WHERE id=? AND stage='WAITING_EMAIL'
+        AND lease_epoch=? AND (lease_owner IS NULL OR lease_expires_at<=?)`)
         .run(request.status === "expired" ? "Email code expired" : "Ambiguous email verification",
-          randomUUID(), new Date().toISOString(), id);
+          randomUUID(), new Date().toISOString(), id, initial.leaseEpoch, Date.now());
+      if (changed.changes === 0) return this.get(id)!;
       return this.get(id)!;
     }
     if (request.status !== "ready") return initial;
