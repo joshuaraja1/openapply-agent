@@ -46,8 +46,12 @@ Before enabling the stack, provide:
   table must already have the narrowly scoped ECR layer S3 endpoint route.
   Existing ECR API, ECR Docker, and Logs interface endpoints must be reachable
   from that subnet. The template adds a Secrets Manager interface endpoint.
-- A new random token (at least 32 characters) in a dedicated Secrets Manager
-  secret. The template grants the execution role read of only that ARN. If
+- A new random, printable token (at least 32 characters, with no whitespace or
+  trailing newline) in a dedicated Secrets Manager secret. For example, pipe
+  `openssl rand -hex 32 | tr -d '\n'` directly to the AWS CLI's
+  `--secret-string file:///dev/stdin`; never print the token. The gateway and
+  client reject whitespace before serving or requesting the fixture. The
+  template grants the execution role read of only that ARN. If
   a customer-managed KMS key encrypts the secret, its key policy and a narrow
   `kms:Decrypt` grant must be added before deployment.
 
