@@ -195,11 +195,12 @@ export async function captureTrustedGreenhouseOwner(input: {
     job: Object.freeze({ ...input.run.job }) });
   const postingUrl = input.postingUrl;
   const privateRoot = input.privateRoot;
+  const testOnly = input.testOnly && Object.freeze({ ...input.testOnly });
   const captureInput = { run, postingUrl, attestedBy: input.attestedBy,
     ownerPrivateKeyPem: input.ownerPrivateKeyPem,
     ...(input.pdfFilename === undefined ? {} : { pdfFilename: input.pdfFilename }),
     ...(input.nowEpoch === undefined ? {} : { nowEpoch: input.nowEpoch }) };
-  if (input.testOnly && process.env.NODE_ENV !== "test") {
+  if (testOnly && process.env.NODE_ENV !== "test") {
     throw new Error("Owner fixture ports are unavailable outside tests");
   }
   const official = officialSourceForLead(postingUrl);
@@ -229,14 +230,14 @@ export async function captureTrustedGreenhouseOwner(input: {
     const allowed = raw === postingUrl || exactEmbedUrl(raw, run);
     if (!allowed || !["GET", "HEAD"].includes(request.method().toUpperCase())) {
       blocked++;
-      input.testOnly?.onBlockedRequest?.(raw, request.method().toUpperCase());
+      testOnly?.onBlockedRequest?.(raw, request.method().toUpperCase());
       await route.abort("blockedbyclient");
       return;
     }
     let fetched: OwnerFetchedResponse;
     try {
-      fetched = input.testOnly?.fetchRequest
-        ? await input.testOnly.fetchRequest(route)
+      fetched = testOnly?.fetchRequest
+        ? await testOnly.fetchRequest(route)
         : await fetchOwnerHtmlBounded(raw, request.method().toUpperCase() as "GET" | "HEAD");
     } catch {
       blocked++;
@@ -270,7 +271,7 @@ export async function captureTrustedGreenhouseOwner(input: {
       blocked++;
       socket.close({ code: 1008, reason: "Owner capture network gate" });
     });
-    if (input.testOnly?.beforeNavigate) await input.testOnly.beforeNavigate(context);
+    if (testOnly?.beforeNavigate) await testOnly.beforeNavigate(context);
     const page = await context.newPage();
     context.on("page", opened => {
       if (opened !== page) {

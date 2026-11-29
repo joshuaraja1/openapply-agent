@@ -101,6 +101,25 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
       } finally { await f.close(); }
     }, 30_000);
 
+    it("keeps the checked fixture callbacks when the caller mutates them before navigation", async () => {
+      const f = await fixture();
+      let substitutedCalls = 0;
+      const testOnly = { fetchRequest: f.fetchRequest,
+        beforeNavigate: async () => {
+          testOnly.fetchRequest = async route => {
+            substitutedCalls++;
+            return { status: 302, url: route.request().url(), headers: {}, body: Buffer.alloc(0) };
+          };
+        } };
+      try {
+        const signed = await captureTrustedGreenhouseOwner({ ...owner,
+          privateRoot: f.privateRoot, testOnly });
+        expect(signed.payload.hiddenValues).toEqual([
+          { name: "authenticity_token", value: "owner-secret" }]);
+        expect(substitutedCalls).toBe(0);
+      } finally { await f.close(); }
+    }, 30_000);
+
     it("rejects a symlinked private root before creating a browser profile", async () => {
       const f = await fixture();
       const alias = `${f.privateRoot}-alias`;
