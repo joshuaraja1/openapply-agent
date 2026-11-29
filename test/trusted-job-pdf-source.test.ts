@@ -4,6 +4,38 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PDFDocument, PDFString, StandardFonts } from "pdf-lib";
 import { describe, expect, it, vi } from "vitest";
+
+const pdfFsFaults = vi.hoisted(() => ({ close: false, remove: false, capture: false,
+  readBuffer: null as Buffer | null }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      if (!pdfFsFaults.capture) return handle;
+      const read = handle.read.bind(handle);
+      handle.read = (async (...readArgs: Parameters<typeof handle.read>) => {
+        if (Buffer.isBuffer(readArgs[0]) && readArgs[0].byteLength > 100) {
+          pdfFsFaults.readBuffer = readArgs[0];
+        }
+        return read(...readArgs);
+      }) as typeof handle.read;
+      if (pdfFsFaults.close) {
+        const close = handle.close.bind(handle);
+        handle.close = async () => { await close(); throw new Error("injected PDF close failure"); };
+      }
+      return handle;
+    },
+    rm: async (...args: Parameters<typeof actual.rm>) => {
+      if (pdfFsFaults.remove && String(args[0]).includes("trusted-job-pdf-")) {
+        pdfFsFaults.remove = false;
+        throw new Error("injected work removal failure");
+      }
+      return actual.rm(...args);
+    },
+  };
+});
 import { candidateProfileSchema } from "../src/candidate/schema.js";
 import { officialJobKey } from "../src/cloud/durable-journal.js";
 import type { FactBackedRun } from "../src/cloud/fact-backed-form-manifest.js";
@@ -75,6 +107,56 @@ function ports(): { value: TrustedJobPdfPorts; profileBytes: Buffer } {
 }
 
 describe("trusted job PDF source", () => {
+  it("zeros plaintext PDF bytes if closing the read handle fails", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "openapply-trusted-pdf-test-")));
+    try {
+      const p = ports();
+      const render = p.value.renderResume!;
+      p.value.renderResume = async (...args) => {
+        const result = await render(...args);
+        pdfFsFaults.capture = true;
+        pdfFsFaults.close = true;
+        return result;
+      };
+      await expect(renderTrustedJobPdf(run, p.value, {
+        privateRoot: root, tectonicBinary: "/unused/tectonic", tectonicCache: "/unused/cache",
+        now: () => now,
+      })).rejects.toThrow("injected PDF close failure");
+      expect(pdfFsFaults.readBuffer).not.toBeNull();
+      expect(pdfFsFaults.readBuffer!.every(byte => byte === 0)).toBe(true);
+    } finally {
+      pdfFsFaults.close = false;
+      pdfFsFaults.capture = false;
+      pdfFsFaults.readBuffer = null;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("zeros plaintext PDF bytes if work removal fails after verification", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "openapply-trusted-pdf-test-")));
+    try {
+      const p = ports();
+      const render = p.value.renderResume!;
+      p.value.renderResume = async (...args) => {
+        const result = await render(...args);
+        pdfFsFaults.capture = true;
+        pdfFsFaults.remove = true;
+        return result;
+      };
+      await expect(renderTrustedJobPdf(run, p.value, {
+        privateRoot: root, tectonicBinary: "/unused/tectonic", tectonicCache: "/unused/cache",
+        now: () => now,
+      })).rejects.toThrow("injected work removal failure");
+      expect(pdfFsFaults.readBuffer).not.toBeNull();
+      expect(pdfFsFaults.readBuffer!.every(byte => byte === 0)).toBe(true);
+    } finally {
+      pdfFsFaults.remove = false;
+      pdfFsFaults.capture = false;
+      pdfFsFaults.readBuffer = null;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("returns only the verified exact-job PDF and clears approved profile bytes", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "openapply-trusted-pdf-test-")));
     try {
