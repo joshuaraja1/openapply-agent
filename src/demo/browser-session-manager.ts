@@ -21,6 +21,7 @@ interface Session {
 export interface SessionLaunch {
   profileDirectory: string;
   headless?: boolean;
+  serviceWorkers?: "block";
 }
 
 export interface SessionStatus {
@@ -36,6 +37,7 @@ export interface SessionStatus {
 export class LocalBrowserSessionManager {
   private readonly sessions = new Map<string, Session>();
   private readonly opening = new Set<string>();
+  private readonly closing = new Set<string>();
 
   constructor(
     private readonly launch: (options: SessionLaunch) => Promise<BrowserRuntime> = launchBrowser,
@@ -153,20 +155,35 @@ export class LocalBrowserSessionManager {
     delete session.handoff;
   }
 
+  /** Validate human control again immediately before its bounded browser action. */
+  assertHandoffActive(ownerId: string, id: string, token: string): void {
+    this.assertHandoff(ownerId, id, token);
+  }
+
   async close(ownerId: string, id: string): Promise<void> {
     const session = this.get(ownerId, id);
-    this.sessions.delete(id);
-    await session.runtime.close();
+    if (session.busy || this.closing.has(id)) throw new Error("Browser session action is in progress");
+    this.closing.add(id);
+    try {
+      await session.runtime.close();
+      this.sessions.delete(id);
+    } finally { this.closing.delete(id); }
   }
 
   /** Expiry removes only the live browser; durable workflow/checkpoint data lives elsewhere. */
   async sweepExpired(): Promise<string[]> {
-    const expired = [...this.sessions.values()].filter(s => s.expiresAt <= this.now() && !s.busy);
+    const expired = [...this.sessions.values()].filter(s => s.expiresAt <= this.now()
+      && !s.busy && !this.closing.has(s.id));
+    const closed: string[] = [];
     for (const session of expired) {
-      this.sessions.delete(session.id);
-      await session.runtime.close();
+      this.closing.add(session.id);
+      try {
+        await session.runtime.close();
+        this.sessions.delete(session.id);
+        closed.push(session.id);
+      } finally { this.closing.delete(session.id); }
     }
-    return expired.map(s => s.id);
+    return closed;
   }
 
   private get(ownerId: string, id: string): Session {

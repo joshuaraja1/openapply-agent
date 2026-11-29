@@ -341,7 +341,8 @@ export class FixtureBrowserAdapter {
     return page;
   }
 
-  async submit(application: FixtureApplication, attemptId: string): Promise<FixtureReceipt> {
+  async submit(application: FixtureApplication, attemptId: string,
+    beforeFinalClick: () => void = () => {}): Promise<FixtureReceipt> {
     if (!validId(attemptId)) throw new Error("invalid fixture attempt ID");
     const bytes = await readFile(application.resumePath);
     const currentHash = createHash("sha256").update(bytes).digest("hex");
@@ -357,7 +358,8 @@ export class FixtureBrowserAdapter {
     await page.locator("#expected-resume-sha256").evaluate((input, value) => {
       (input as HTMLInputElement).value = value;
     }, expectedHash);
-    await page.getByRole("button", { name: "Submit simulated application" }).click();
+    beforeFinalClick();
+    await page.getByRole("button", { name: "Submit simulated application" }).click({ timeout: 5000 });
     await page.waitForURL(`${this.baseUrl}/apply/${application.jobId}/confirmation?applicationId=${application.id}`);
     const visible = await page.locator("#confirmation").textContent();
     if (!visible?.includes(`Fictional Works for ${application.jobId}`))
