@@ -27,11 +27,22 @@ Parameters:
     Default: 0
     MinValue: 0
     MaxValue: 1
+  EnableWatchdogHealthAlarms:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  AlertEmail:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}$'
 
 Conditions:
   Enabled: !Equals [!Ref EnableSyntheticOwnerStopWatchdog, 'true']
   ScheduleEnabled: !Equals [!Ref EnableSchedule, 'true']
   ReserveConcurrency: !Equals [!Ref WatchdogReservedConcurrentExecutions, 1]
+  HealthAlarmsEnabled: !And
+    - !Condition Enabled
+    - !Equals [!Ref EnableWatchdogHealthAlarms, 'true']
 
 Rules:
   EnabledConfiguration:
@@ -45,6 +56,15 @@ Rules:
         AssertDescription: Reviewed code key is required.
       - Assert: !Not [!Equals [!Ref CodeObjectVersion, '']]
         AssertDescription: Immutable reviewed code object version is required.
+  HealthAlarmConfiguration:
+    RuleCondition: !Equals [!Ref EnableWatchdogHealthAlarms, 'true']
+    Assertions:
+      - Assert: !Equals [!Ref EnableSyntheticOwnerStopWatchdog, 'true']
+        AssertDescription: Watchdog health alarms require the enabled watchdog.
+      - Assert: !Equals [!Ref EnableSchedule, 'true']
+        AssertDescription: Watchdog health alarms require the enabled schedule.
+      - Assert: !Not [!Equals [!Ref AlertEmail, '']]
+        AssertDescription: An alert email address is required; confirm its SNS subscription before launch.
 
 Resources:
   OwnerCluster:
@@ -128,6 +148,128 @@ Resources:
       Principal: events.amazonaws.com
       SourceArn: !GetAtt OwnerStopRule.Arn
 
+  HealthAlertTopic:
+    Type: AWS::SNS::Topic
+    Condition: HealthAlarmsEnabled
+    Properties:
+      TopicName: !Sub '${AWS::StackName}-owner-watchdog-alerts'
+
+  HealthAlertSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HealthAlarmsEnabled
+    Properties:
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+      TopicArn: !Ref HealthAlertTopic
+
+  HealthAlertTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Condition: HealthAlarmsEnabled
+    Properties:
+      Topics: [!Ref HealthAlertTopic]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ExactWatchdogAlarmsPublish
+            Effect: Allow
+            Principal: { Service: cloudwatch.amazonaws.com }
+            Action: sns:Publish
+            Resource: !Ref HealthAlertTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn:
+                  - !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${AWS::StackName}-owner-missed'
+                  - !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${AWS::StackName}-owner-errors'
+                  - !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${AWS::StackName}-owner-throttles'
+                  - !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${AWS::StackName}-owner-delivery'
+
+  WatchdogMissedInvocationsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HealthAlarmsEnabled
+    DependsOn: HealthAlertTopicPolicy
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-owner-missed'
+      AlarmDescription: Synthetic owner watchdog Lambda did not run in three consecutive one-minute periods.
+      Namespace: AWS/Lambda
+      MetricName: Invocations
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref OwnerStopFunction
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref HealthAlertTopic]
+      OKActions: [!Ref HealthAlertTopic]
+
+  WatchdogErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HealthAlarmsEnabled
+    DependsOn: HealthAlertTopicPolicy
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-owner-errors'
+      AlarmDescription: Synthetic owner watchdog Lambda failed to inspect or stop tasks.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref OwnerStopFunction
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref HealthAlertTopic]
+      OKActions: [!Ref HealthAlertTopic]
+
+  WatchdogThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HealthAlarmsEnabled
+    DependsOn: HealthAlertTopicPolicy
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-owner-throttles'
+      AlarmDescription: Synthetic owner watchdog Lambda was throttled.
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref OwnerStopFunction
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref HealthAlertTopic]
+      OKActions: [!Ref HealthAlertTopic]
+
+  WatchdogDeliveryFailuresAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HealthAlarmsEnabled
+    DependsOn: HealthAlertTopicPolicy
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-owner-delivery'
+      AlarmDescription: EventBridge permanently failed to invoke the synthetic owner watchdog.
+      Namespace: AWS/Events
+      MetricName: FailedInvocations
+      Dimensions:
+        - Name: RuleName
+          Value: !Ref OwnerStopRule
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref HealthAlertTopic]
+      OKActions: [!Ref HealthAlertTopic]
+
 Outputs:
   OwnerClusterArn:
     Condition: Enabled
@@ -138,3 +280,18 @@ Outputs:
   ScheduleState:
     Condition: Enabled
     Value: !If [ScheduleEnabled, ENABLED, DISABLED]
+  HealthAlarmTopicArn:
+    Condition: HealthAlarmsEnabled
+    Value: !Ref HealthAlertTopic
+  MissedInvocationsAlarmName:
+    Condition: HealthAlarmsEnabled
+    Value: !Ref WatchdogMissedInvocationsAlarm
+  ErrorsAlarmName:
+    Condition: HealthAlarmsEnabled
+    Value: !Ref WatchdogErrorsAlarm
+  ThrottlesAlarmName:
+    Condition: HealthAlarmsEnabled
+    Value: !Ref WatchdogThrottlesAlarm
+  DeliveryFailuresAlarmName:
+    Condition: HealthAlarmsEnabled
+    Value: !Ref WatchdogDeliveryFailuresAlarm
