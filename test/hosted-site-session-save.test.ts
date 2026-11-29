@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { saveHostedSiteSession } from "../src/hosted/hosted-site-session-save.js";
+import { siteCaptureMessage } from "../src/cloud/site-capture-attestation.js";
 import type { DynamoSiteConnectIntents } from "../src/cloud/aws-site-connect-intent.js";
 import type { DynamoHostedSiteSessionRegistry } from "../src/cloud/aws-hosted-site-session-registry.js";
 import type { CandidateVault } from "../src/cloud/candidate-vault.js";
@@ -9,13 +11,17 @@ const handoff = "00000000-0000-4000-8000-000000000002";
 const host = "jobs.example.com";
 const taskArn = "arn:aws:ecs:us-east-1:123456789012:task/reviewed/abc123";
 const now = new Date("2026-11-29T15:04:00.000Z");
+const nonce = "a".repeat(64);
+const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+const capturePublicKey = publicKey.export({ format: "der", type: "spki" }).toString("base64url");
 const state = { cookies: [{ name: "session", value: "synthetic", domain: host,
   path: "/", expires: -1, httpOnly: true, secure: true, sameSite: "Lax" }], origins: [] };
 
 function fixture() {
   const events: string[] = [];
   let bytes: Uint8Array | undefined;
-  const intents = { requireConsented: vi.fn(async () => ({ ownerTaskArn: taskArn })),
+  const intents = { requireConsented: vi.fn(async () => ({ ownerTaskArn: taskArn,
+    capturePublicKey, captureNonce: nonce })),
     reserveSave: vi.fn(async () => { events.push("reserve"); }),
     requireSaving: vi.fn(async () => { events.push("recheck"); }),
     markSaved: vi.fn(async () => { events.push("saved"); }),
@@ -29,8 +35,11 @@ function fixture() {
     events.push("encrypt"); bytes = plaintext;
   }), deleteSiteSession: vi.fn(async () => { events.push("purge"); }) };
   const assertCandidateActive = vi.fn(async () => { events.push("candidate"); });
-  const capture = vi.fn(async () => { events.push("capture"); return {
-    taskArn, capturedAt: now.toISOString(), browserState: state };
+  const capture = vi.fn(async () => { events.push("capture"); const capturedAt = now.toISOString();
+    return { taskArn, capturedAt, browserState: state,
+      signature: sign(null, siteCaptureMessage({ candidateId: candidate,
+        handoffId: handoff, siteHost: host, taskArn, capturedAt,
+        browserState: state, nonce }), privateKey).toString("base64url") };
   });
   const ports = { intents: intents as unknown as DynamoSiteConnectIntents,
     registry: registry as unknown as DynamoHostedSiteSessionRegistry,
@@ -54,10 +63,76 @@ describe("trusted hosted site session save", () => {
 
   it("rejects a capture from another ECS task without uploading credentials", async () => {
     const value = fixture();
-    value.capture.mockResolvedValueOnce({ taskArn: taskArn + "other",
-      capturedAt: now.toISOString(), browserState: state });
+    const captured = await value.capture();
+    value.capture.mockResolvedValueOnce({ ...captured, taskArn: taskArn + "other" });
     await expect(saveHostedSiteSession(candidate, handoff, host, value.ports, () => now))
       .rejects.toThrow("task changed");
+    expect(value.vault.putSiteSession).not.toHaveBeenCalled();
+  });
+
+  it("rejects changed browser state after the owner task signs it", async () => {
+    const value = fixture();
+    const captured = await value.capture();
+    value.capture.mockResolvedValueOnce({ ...captured, browserState: { cookies: [], origins: [] } });
+    await expect(saveHostedSiteSession(candidate, handoff, host, value.ports, () => now))
+      .rejects.toThrow("proof is invalid");
+    expect(value.vault.putSiteSession).not.toHaveBeenCalled();
+  });
+
+  it("rejects a capture signed for another handoff even with the same task", async () => {
+    const value = fixture();
+    const captured = await value.capture();
+    const signature = sign(null, siteCaptureMessage({ candidateId: candidate,
+      handoffId: "00000000-0000-4000-8000-000000000003", siteHost: host,
+      taskArn, capturedAt: captured.capturedAt, browserState: state, nonce }), privateKey)
+      .toString("base64url");
+    value.capture.mockResolvedValueOnce({ ...captured, signature });
+    await expect(saveHostedSiteSession(candidate, handoff, host, value.ports, () => now))
+      .rejects.toThrow("proof is invalid");
+    expect(value.vault.putSiteSession).not.toHaveBeenCalled();
+  });
+
+  it("rejects a capture whose task signing key differs from the bound intent", async () => {
+    const value = fixture();
+    const otherKey = generateKeyPairSync("ed25519").publicKey
+      .export({ format: "der", type: "spki" }).toString("base64url");
+    value.intents.requireConsented.mockResolvedValueOnce({ ownerTaskArn: taskArn,
+      capturePublicKey: otherKey, captureNonce: nonce });
+    await expect(saveHostedSiteSession(candidate, handoff, host, value.ports, () => now))
+      .rejects.toThrow("proof is invalid");
+    expect(value.vault.putSiteSession).not.toHaveBeenCalled();
+  });
+
+  it("rejects a capture whose nonce differs from the bound intent", async () => {
+    const value = fixture();
+    value.intents.requireConsented.mockResolvedValueOnce({ ownerTaskArn: taskArn,
+      capturePublicKey, captureNonce: "b".repeat(64) });
+    await expect(saveHostedSiteSession(candidate, handoff, host, value.ports, () => now))
+      .rejects.toThrow("proof is invalid");
+    expect(value.vault.putSiteSession).not.toHaveBeenCalled();
+  });
+
+  it("rejects a stale capture even when the task signed it", async () => {
+    const value = fixture();
+    const capturedAt = new Date(now.getTime() - 61_000).toISOString();
+    const signature = sign(null, siteCaptureMessage({ candidateId: candidate,
+      handoffId: handoff, siteHost: host, taskArn, capturedAt,
+      browserState: state, nonce }), privateKey).toString("base64url");
+    value.capture.mockResolvedValueOnce({ taskArn, capturedAt, browserState: state, signature });
+    await expect(saveHostedSiteSession(candidate, handoff, host, value.ports, () => now))
+      .rejects.toThrow("stale");
+    expect(value.vault.putSiteSession).not.toHaveBeenCalled();
+  });
+
+  it("rejects changed task binding after capture before reserving upload", async () => {
+    const value = fixture();
+    value.intents.requireConsented.mockResolvedValueOnce({ ownerTaskArn: taskArn,
+      capturePublicKey, captureNonce: nonce });
+    value.intents.requireConsented.mockResolvedValueOnce({ ownerTaskArn: taskArn,
+      capturePublicKey, captureNonce: "b".repeat(64) });
+    await expect(saveHostedSiteSession(candidate, handoff, host, value.ports, () => now))
+      .rejects.toThrow("binding changed");
+    expect(value.intents.reserveSave).not.toHaveBeenCalled();
     expect(value.vault.putSiteSession).not.toHaveBeenCalled();
   });
 
