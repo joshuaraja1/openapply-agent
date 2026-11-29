@@ -8,6 +8,7 @@ import { verifyReservedGreenhouseReceipt, type TrustedReceiptPorts } from
 const candidateId = "4fd29cf4-edda-4e66-9440-172c167bb0aa";
 const runId = "621e5016-1649-43b2-b97c-79219a9ac703";
 const artifactId = "5e0e71de-a271-41b7-847d-df2a59b487fe";
+const activeLeaseToken = ["6e38463a", "b47e", "4830", "b2cc", "a1c541ad9aaa"].join("-");
 const job = { provider: "greenhouse", employerId: "acme", requisitionId: "12345" };
 const receipt = () => Buffer.from(JSON.stringify({ version: 1, job,
   url: "https://boards.greenhouse.io/acme/jobs/12345",
@@ -53,6 +54,26 @@ describe("trusted Greenhouse receipt reconciliation", () => {
       "6e38463a-b47e-4830-b2cc-a1c541ad9aaa", runId, 3, job,
       { artifactId, sha256: f.digest });
     expect(f.journal.releaseLease).toHaveBeenCalledOnce();
+  });
+
+  it("confirms under the sender's active lease without a second acquisition", async () => {
+    const f = fixture();
+    f.journal.acquireLease.mockResolvedValueOnce(null as never);
+    expect(await verifyReservedGreenhouseReceipt(candidateId, runId, f.ports,
+      activeLeaseToken)).toBe("confirmed");
+    expect(f.journal.acquireLease).not.toHaveBeenCalled();
+    expect(f.journal.confirmTrustedReceipt).toHaveBeenCalledWith(candidateId,
+      activeLeaseToken, runId, 3, job, { artifactId, sha256: f.digest });
+    expect(f.journal.releaseLease).not.toHaveBeenCalled();
+  });
+
+  it("keeps a stale sender lease uncertain and leaves the owner lease untouched", async () => {
+    const f = fixture();
+    f.journal.confirmTrustedReceipt.mockResolvedValueOnce(false);
+    expect(await verifyReservedGreenhouseReceipt(candidateId, runId, f.ports,
+      "00000000-0000-4000-8000-000000000099")).toBe("needs_reconciliation");
+    expect(f.journal.acquireLease).not.toHaveBeenCalled();
+    expect(f.journal.releaseLease).not.toHaveBeenCalled();
   });
 
   it("keeps missing, undecryptable, and unreserved objects unconfirmed", async () => {

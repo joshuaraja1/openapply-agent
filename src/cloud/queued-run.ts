@@ -17,6 +17,9 @@ export interface VerifiedReceipt {
   /** Raw confirmation evidence, never included in a queue message or log. */
   evidence: Uint8Array;
   job: OfficialJobIdentity;
+  /** The separate sender claims it handled the POST. This is only a prompt to
+   * re-read trusted journal state; browser data cannot establish a receipt. */
+  trustedCapture?: true;
 }
 
 export interface PreparedApplication {
@@ -46,6 +49,7 @@ export interface CloudRunPorts {
     releaseLease(candidateId: string, token: string): Promise<void>;
     readSubmission(candidateId: string, job: OfficialJobIdentity): Promise<{
       status: SubmissionStatus; receiptArtifactId?: string;
+      receiptSha256?: string; runId?: string;
     }>;
     /** Atomically checks the consent version and reserves the receipt ID. */
     beginSubmission(candidateId: string, token: string, runId: string, consentVersion: number,
@@ -275,6 +279,26 @@ export async function handleQueuedApplication(
         } catch {
           await ports.journal.markUncertain(run.candidateId, token, record.job);
           return "needs_reconciliation";
+        }
+        if (receipt?.trustedCapture === true) {
+          // The browser can only report that the private sender returned. A
+          // trusted verifier must independently have moved this exact run and
+          // reserved receipt slot to confirmed. Never upload or confirm a
+          // browser-authored artifact a second time.
+          let confirmed = false;
+          try {
+            const current = await ports.journal.readSubmission(run.candidateId, record.job);
+            confirmed = finalGuardPassed
+              && receipt.evidence.byteLength === 0
+              && officialJobKey(receipt.job) === officialJobKey(record.job)
+              && current.status === "confirmed" && current.runId === run.runId
+              && current.receiptArtifactId === artifactId
+              && typeof current.receiptSha256 === "string"
+              && /^[a-f0-9]{64}$/.test(current.receiptSha256);
+          } catch { confirmed = false; }
+          if (!confirmed) return "needs_reconciliation";
+          shouldAck = true;
+          return "confirmed";
         }
         if (!finalGuardPassed || !receipt || receipt.evidence.byteLength === 0
           || receipt.evidence.byteLength > MAX_RECEIPT_BYTES

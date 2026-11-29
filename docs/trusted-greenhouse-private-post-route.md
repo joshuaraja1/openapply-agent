@@ -30,6 +30,24 @@ transport, exact-job parser, and receipt evidence. It proves duplicate
 delivery cannot produce a second synthetic POST. It does not establish that a
 real Greenhouse employer returns the parser's narrow confirmation shape.
 
+The queue now recognizes a `trustedCapture` completion marker from a future
+browser adapter. That marker contains no receipt bytes and is never itself
+proof of submission. The queue acknowledges the run only after a fresh broker
+read says the independently verified journal row is `confirmed` for the same
+run, exact job, and receipt artifact reserved by its submit intent, with a
+valid receipt digest. A missing or mismatched confirmation remains
+`needs_reconciliation`; it never triggers another final click. The browser
+adapter and its private sender call are still unwired and disabled.
+
+The sender invokes the independent verifier while the browser task still
+owns the journal lease. It passes that exact lease token through its private
+Lambda invocation, and the verifier uses it only for the final DynamoDB
+transaction that checks current ownership, expiry, consent, permit, run, and
+reserved receipt. It does not release the browser's lease. After a crash,
+operator reconciliation continues to acquire its own fresh lease. An expired
+or mismatched token leaves the one-send claim and receipt uncertain; it cannot
+cause a second employer POST.
+
 Before enabling the route, verify the reviewed task role ARN and its exact
 role name, task definition, cluster, private endpoint, isolated network,
 dedicated NAT sender subnet, KMS key, artifact prefixes, and entitlement and
