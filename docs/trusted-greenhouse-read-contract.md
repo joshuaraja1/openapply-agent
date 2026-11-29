@@ -31,18 +31,21 @@ It rechecks the binding before releasing bytes so an observed revocation or
 replacement during the fetch suppresses the response. It does not forward a
 browser cookie or persist a response as a submission receipt.
 
-The private API template provisions HTTPS through an `execute-api` VPC endpoint
-and one Lambda in a NAT subnet. It applies a small stage request budget and
-exposes only the official posting HTML. Its outbound security group allows
-HTTPS; the code pins the exact Greenhouse host and path, rejects redirects,
-and never sends employer POST. The template adds no IAM grant to the browser
-task until its `TrustedReadApiExecutionArn` parameter is explicitly set.
+The Lambda returns strict UTF-8 HTML text through the REST proxy integration;
+invalid UTF-8 is denied instead of exposing a base64 payload. The private API
+template provisions HTTPS through an `execute-api` VPC endpoint and one Lambda
+in a NAT subnet. It applies a small stage request budget and exposes only the
+official posting HTML. Its outbound security group allows HTTPS; the code
+pins the exact Greenhouse host and path, rejects redirects, and never sends
+employer POST. **Enabling this stack grants the reviewed task role read-route
+access** through the API resource and endpoint policies. A separate task-role
+identity-policy update is not an activation gate for a same-account API.
 
 Before deployment, run the isolated-subnet synthetic drill and direct-socket
 denial, verify the chosen NAT subnet's route and the private endpoint policy,
-build the reviewed Lambda artifact, and inspect a change set. Enable the
-reviewed task definition first without API invoke rights, then the private
-read stack, then update the task role with the exact API execution ARN. Test
+build the reviewed Lambda artifact, and inspect a change set. Keep
+`EnableTrustedRead=false` until the role, endpoint, network, task definition,
+and source artifact are ready together. Test
 wrong task, role, endpoint, method, expired lease, consent revocation, paid
 revocation, and a consented read-only Greenhouse posting. The browser's signed
 client invocation still needs wiring. Browser scripts, XHR, WebSockets,

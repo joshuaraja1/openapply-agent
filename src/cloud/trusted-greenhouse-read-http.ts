@@ -107,8 +107,11 @@ export async function handlePrivateGreenhouseRead(event: PrivateReadEvent,
       leaseToken, method: event.httpMethod }, {
       authenticateCaller: async () => caller, loadBinding, fetchOnce });
     if (!result) return denied(403);
+    // REST Lambda proxy responses without BinaryMediaTypes must return text.
+    // Reject non-UTF-8 HTML instead of forwarding a base64 string to the task.
+    const html = new TextDecoder("utf-8", { fatal: true }).decode(result.body);
     return { statusCode: 200, headers: { "cache-control": "no-store",
       "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff" },
-      body: Buffer.from(result.body).toString("base64"), isBase64Encoded: true };
+      body: html, isBase64Encoded: false };
   } catch { return denied(403); }
 }

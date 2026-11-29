@@ -68,7 +68,8 @@ describe("private Greenhouse read adapter", () => {
     const loadBinding = vi.fn(async () => binding);
     const result = await handlePrivateGreenhouseRead(event, db, config, loadBinding, fetchOnce);
     expect(result.statusCode).toBe(200);
-    expect(Buffer.from(result.body, "base64").toString()).toBe("<html>job</html>");
+    expect(result.isBase64Encoded).toBe(false);
+    expect(result.body).toBe("<html>job</html>");
     expect(fetchOnce).toHaveBeenCalledWith(binding.postingUrl,
       expect.objectContaining({ method: "GET", redirect: "manual",
         headers: { accept: "text/html" } }));
@@ -81,6 +82,17 @@ describe("private Greenhouse read adapter", () => {
       db, config, loadBinding, fetchOnce);
     expect(head.statusCode).toBe(200);
     expect(head.body).toBe("");
+  });
+
+  it("rejects non-UTF-8 HTML instead of returning base64 text", async () => {
+    const fetchOnce = vi.fn(async () => {
+      const response = new Response(new Uint8Array([0xff, 0xfe]), { status: 200,
+        headers: { "content-type": "text/html" } });
+      Object.defineProperty(response, "url", { value: binding.postingUrl });
+      return response;
+    });
+    expect((await handlePrivateGreenhouseRead(event, db, config,
+      async () => binding, fetchOnce)).statusCode).toBe(403);
   });
 
   it("fails closed on spoofed headers, missing IAM context, body, or revoked binding", async () => {
