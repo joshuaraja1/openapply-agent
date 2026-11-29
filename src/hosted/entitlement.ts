@@ -35,6 +35,13 @@ const semester = z.strictObject({
 export const hostedEntitlementSchema = z.discriminatedUnion("kind", [subscription, freeGrant, semester]);
 export type HostedEntitlement = z.infer<typeof hostedEntitlementSchema>;
 
+/** Canonical Dynamo sort key shared by the reconciler and trusted readers. */
+export function hostedEntitlementStorageKey(record: HostedEntitlement): string {
+  const sourceId = record.kind === "subscription" ? record.subscriptionId
+    : record.kind === "semester" ? record.checkoutSessionId : record.grantId;
+  return `ENTITLEMENT#${record.kind}#${sourceId}`;
+}
+
 export interface HostedAccess {
   kind: HostedEntitlement["kind"];
   sourceId: string;

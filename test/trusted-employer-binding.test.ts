@@ -17,7 +17,7 @@ const jobKey = officialJobKey(job);
 const pk = `CANDIDATE#${candidateId}`;
 const canonicalUrl = "https://boards.greenhouse.io/acme/jobs/123456";
 const postUrl = `${canonicalUrl}/apply`;
-const lead = { pk: `LEAD#${leadId}`, sk: "VERIFIED", status: "open", leadId,
+const lead = { pk: `LEAD#${leadId}`, sk: "VERIFIED", status: "open", leadId, job,
   jobKey, canonicalUrl, sourceKey: `SOURCE#${"a".repeat(64)}`, expiresAt: nowEpoch + 600,
   verifiedAtEpoch: nowEpoch - 60,
   provenance: { kind: "official-ats-api", provider: "greenhouse",
@@ -25,6 +25,9 @@ const lead = { pk: `LEAD#${leadId}`, sk: "VERIFIED", status: "open", leadId,
     title: "Engineer", company: "Acme", location: "Remote",
     descriptionText: "Build services", sourcePublishedAt: null } };
 const reviewedLeadFingerprint = officialLeadReviewFingerprint(lead);
+const entitlement = { kind: "free-grant" as const, subjectId: "user-1",
+  grantId: "fixture", approvedBy: "staging", startsAt: "2020-01-01T00:00:00Z",
+  endsAt: "2099-01-01T00:00:00Z", revokedAt: null };
 
 function fixture() {
   const rows = new Map<string, Record<string, unknown>>();
@@ -47,6 +50,7 @@ function fixture() {
   put({ pk, sk: jobKey, state: "submit_intent", runId, ownerToken: leaseToken,
     consentVersion: 1, receiptArtifactId });
   let eligible = true;
+  let entitlementSk = "ENTITLEMENT#free-grant#fixture";
   const send = vi.fn(async (command: unknown) => {
     if (command instanceof GetCommand) {
       expect(command.input.ConsistentRead).toBe(true);
@@ -54,9 +58,7 @@ function fixture() {
       return { Item: rows.get(`${key.pk}|${key.sk}`) };
     }
     if (command instanceof QueryCommand) return { Items: eligible ? [{ pk: "SUBJECT#user-1",
-      sk: "ENTITLEMENT#grant", record: { kind: "free-grant", subjectId: "user-1",
-        grantId: "fixture", approvedBy: "staging", startsAt: "2020-01-01T00:00:00Z",
-        endsAt: "2099-01-01T00:00:00Z", revokedAt: null } }] : [] };
+      sk: entitlementSk, record: entitlement }] : [] };
     throw new Error("Unexpected ledger mutation");
   });
   const reader = new DynamoTrustedEmployerBinding(
@@ -68,16 +70,21 @@ function fixture() {
     if (!current) throw new Error("Fixture row missing");
     put({ ...current, ...values });
   };
-  return { rows, put, patch, load, send, revokeEntitlement: () => { eligible = false; } };
+  return { rows, put, patch, load, send, revokeEntitlement: () => { eligible = false; },
+    setEntitlementKey: (value: string) => { entitlementSk = value; } };
 }
 
 describe("trusted employer POST binding", () => {
   it("returns only the current exact run, form action, and reserved receipt", async () => {
     const f = fixture();
-    await expect(f.load()).resolves.toMatchObject({ candidateId, runId, leaseToken,
+    await expect(f.load()).resolves.toMatchObject({ candidateId, runId,
+      subjectId: "user-1", leaseToken,
       job, leadId, leadVerifiedAtEpoch: nowEpoch - 60,
       reviewedLeadFingerprint, consentVersion: 1,
-      taskDefinitionArn: taskArn, postUrl, receiptArtifactId });
+      permitReviewedPostingUrl: canonicalUrl, permitApprovedAtEpoch: nowEpoch - 60,
+      taskDefinitionArn: taskArn, postUrl, receiptArtifactId,
+      entitlement: { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#free-grant#fixture",
+        record: entitlement } });
     expect(f.send.mock.calls.some(([command]) => command instanceof QueryCommand)).toBe(true);
   });
 
@@ -123,6 +130,12 @@ describe("trusted employer POST binding", () => {
   it("rejects lost paid access before returning the binding", async () => {
     const f = fixture();
     f.revokeEntitlement();
+    await expect(f.load()).resolves.toBeNull();
+  });
+
+  it("rejects a legacy or noncanonical entitlement sort key", async () => {
+    const f = fixture();
+    f.setEntitlementKey("ENTITLEMENT#grant");
     await expect(f.load()).resolves.toBeNull();
   });
 });

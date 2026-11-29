@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { captureTrustedGreenhousePost, type TrustedEmployerPostPorts }
   from "../src/cloud/trusted-employer-post.js";
+import { officialJobKey } from "../src/cloud/durable-journal.js";
 
 const candidateId = "00000000-0000-4000-8000-000000000001";
 const runId = "00000000-0000-4000-8000-000000000002";
@@ -10,16 +11,25 @@ const leaseToken = "00000000-0000-4000-8000-000000000004";
 const leadId = "00000000-0000-4000-8000-000000000005";
 const job = { provider: "greenhouse", employerId: "acme", requisitionId: "123456" };
 const url = "https://boards.greenhouse.io/acme/jobs/123456/apply";
-const binding = { candidateId, runId, leaseToken, job, leadId,
+const binding = { candidateId, runId, subjectId: "user-1", leaseToken, job, leadId,
   leadVerifiedAtEpoch: 1_800_000_000,
   reviewedLeadFingerprint: "a".repeat(64), consentVersion: 1,
   taskDefinitionArn: "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-staging-greenhouse:7",
   permitApprovedBy: "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh",
+  permitReviewedPostingUrl: "https://boards.greenhouse.io/acme/jobs/123456",
+  permitApprovedAtEpoch: 1_799_999_940,
   formActionApprovedBy: "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh",
   formActionReviewedAtEpoch: 1_800_000_000,
-  postUrl: url, receiptArtifactId: artifactId };
+  postUrl: url, receiptArtifactId: artifactId,
+  entitlement: { pk: "SUBJECT#user-1", sk: "ENTITLEMENT#free-grant#fixture",
+    record: { kind: "free-grant" as const, subjectId: "user-1", grantId: "fixture",
+      approvedBy: "staging", startsAt: "2020-01-01T00:00:00Z",
+      endsAt: "2099-01-01T00:00:00Z", revokedAt: null } } };
 const request = () => ({ candidateId, runId, leaseToken, url, contentType: "application/x-www-form-urlencoded",
   body: new TextEncoder().encode("first_name=Taylor") });
+const manifest = { candidateId, runId, leaseToken, jobKey: officialJobKey(job), leadId,
+  consentVersion: 1, postUrl: url, answers: [{ name: "first_name", value: "Taylor" }],
+  providerTokens: [], files: [] };
 
 function fixture() {
   let claimed = false;
@@ -27,6 +37,7 @@ function fixture() {
   let attested: string | undefined;
   const ports: TrustedEmployerPostPorts = {
     loadAuthorizedBinding: vi.fn(async () => binding),
+    loadApprovedFormManifest: vi.fn(async () => manifest),
     claimOneSend: vi.fn(async () => {
       if (claimed) return false;
       claimed = true;
@@ -71,6 +82,47 @@ describe("trusted employer POST capture contract", () => {
       leaseToken: "00000000-0000-4000-8000-000000000099" }, f.ports))
       .rejects.toThrow("not bound");
     expect(f.ports.claimOneSend).not.toHaveBeenCalled();
+  });
+
+  it("rejects changed and extra applicant answers before making the permanent claim", async () => {
+    const f = fixture();
+    await expect(captureTrustedGreenhousePost({ ...request(),
+      body: new TextEncoder().encode("first_name=Invented") }, f.ports)).rejects.toThrow("form data");
+    await expect(captureTrustedGreenhousePost({ ...request(),
+      body: new TextEncoder().encode("first_name=Taylor&visa=yes") }, f.ports)).rejects.toThrow("form data");
+    await expect(captureTrustedGreenhousePost({ ...request(),
+      body: new TextEncoder().encode("first_name=Taylor&first_name=Taylor") }, f.ports))
+      .rejects.toThrow("form data");
+    await expect(captureTrustedGreenhousePost({ ...request(), cookie: "secret=x" }, f.ports))
+      .rejects.toThrow("form data");
+    expect(f.ports.claimOneSend).not.toHaveBeenCalled();
+    expect(f.ports.sendOnce).not.toHaveBeenCalled();
+  });
+
+  it("sends the exact approved snapshot when the browser mutates its request during claim", async () => {
+    const f = fixture();
+    const intercepted = request();
+    const original = Uint8Array.from(intercepted.body);
+    let sent: Uint8Array | undefined;
+    f.ports.sendOnce = vi.fn(async (_destination, body) => {
+      sent = Uint8Array.from(body);
+      return { status: 200, url,
+        body: new TextEncoder().encode("Application received for 123456") };
+    });
+    f.ports.claimOneSend = vi.fn(async () => {
+      intercepted.body.fill(0);
+      intercepted.url = "https://boards.greenhouse.io/acme/jobs/999/apply";
+      intercepted.contentType = "application/x-www-form-urlencoded; changed=yes";
+      return true;
+    });
+    expect(await captureTrustedGreenhousePost(intercepted, f.ports)).toBe("captured");
+    expect(f.ports.sendOnce).toHaveBeenCalledOnce();
+    const [destination, transmitted, contentType] = vi.mocked(f.ports.sendOnce).mock.calls[0]!;
+    expect(destination).toBe(url);
+    expect(sent).toEqual(original);
+    // The capture service zeroes its private buffer after sending.
+    expect(Uint8Array.from(transmitted)).toEqual(new Uint8Array(original.length).fill(0));
+    expect(contentType).toBe("application/x-www-form-urlencoded");
   });
 
   it("rejects oversized form bytes and header injection before loading a run", async () => {
