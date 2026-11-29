@@ -82,7 +82,9 @@ export function assertOwnerObservability(snapshot) {
   }
   const trust = snapshot.role?.Role?.AssumeRolePolicyDocument;
   const trustStatement = trust?.Statement?.[0];
-  const rolePolicy = snapshot.rolePolicy?.PolicyDocument?.Statement?.[0];
+  const roleStatements = snapshot.rolePolicy?.PolicyDocument?.Statement;
+  const rolePolicy = roleStatements?.[0];
+  const describePolicy = roleStatements?.[1];
   const region = snapshot.region;
   const account = snapshot.accountId;
   assert(trust?.Statement?.length === 1 && trustStatement?.Effect === "Allow"
@@ -92,7 +94,7 @@ export function assertOwnerObservability(snapshot) {
     && trustStatement.Condition?.ArnLike?.["aws:SourceArn"]
       === `arn:aws:ec2:${region}:${account}:vpc-flow-log/*`,
   "flow delivery role trust broadened");
-  assert(snapshot.rolePolicy?.PolicyDocument?.Statement?.length === 1
+  assert(roleStatements?.length === 2
     && JSON.stringify(snapshot.inlinePolicies?.PolicyNames) === JSON.stringify(["owner-flow-log-delivery"])
     && snapshot.attachedPolicies?.AttachedPolicies?.length === 0
     && rolePolicy.Effect === "Allow"
@@ -100,6 +102,8 @@ export function assertOwnerObservability(snapshot) {
       "logs:CreateLogStream", "logs:DescribeLogStreams", "logs:PutLogEvents"].sort())
     && rolePolicy.Resource === outputs.FlowLogGroupArn,
   "flow delivery role policy broadened");
+  assert(describePolicy.Effect === "Allow" && describePolicy.Action === "logs:DescribeLogGroups"
+    && describePolicy.Resource === "*", "flow delivery read permission changed");
   return { vpcId: outputs.OwnerVpcId, dnsLogGroup: outputs.DnsQueryLogGroupName,
     flowLogGroup: outputs.FlowLogGroupName };
 }

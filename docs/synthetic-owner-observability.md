@@ -4,7 +4,7 @@
 
 - A Route 53 Resolver query logging configuration associated with only the dedicated owner VPC, sent to a CloudWatch Logs group with three-day retention.
 - An `ALL` traffic VPC Flow Log for the dedicated owner private subnet, sent to a separate CloudWatch Logs group with three-day retention and one-minute aggregation.
-- A flow log delivery role restricted to the flow log service, this AWS account and region, and the exact flow log group ARN. Resolver uses the AWS-managed `AWSServiceRoleForRoute53Resolver` service-linked role; no custom account-wide Resolver writer is created.
+- A flow log delivery role restricted to the flow log service, this AWS account and region, and the exact flow log group ARN for writes. It has account-wide `logs:DescribeLogGroups` read access because that API has no resource-level scope. The log group is pre-created, so the role cannot create log groups. Resolver uses the AWS-managed `AWSServiceRoleForRoute53Resolver` service-linked role; no custom account-wide Resolver writer is created.
 
 The stack outputs the VPC and subnet IDs, both log group names and ARNs, the Resolver config and association IDs, and the Flow Log ID. Its log group names include the stack name to avoid collisions between staging drills.
 
