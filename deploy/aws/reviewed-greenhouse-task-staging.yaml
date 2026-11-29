@@ -1,0 +1,137 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disabled-by-default immutable Greenhouse browser task for one operator-reviewed staging run.
+
+Parameters:
+  EnableReviewedGreenhouseTask:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  BrowserImageUri:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^.+\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/.+@sha256:[a-f0-9]{64}$'
+  ArtifactBucketName:
+    Type: String
+    Default: ''
+  ArtifactKmsKeyArn:
+    Type: String
+    Default: ''
+  ArtifactBrokerArn:
+    Type: String
+    Default: ''
+
+Conditions:
+  TaskEnabled: !Equals [!Ref EnableReviewedGreenhouseTask, 'true']
+
+Rules:
+  EnabledConfiguration:
+    RuleCondition: !Equals [!Ref EnableReviewedGreenhouseTask, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref BrowserImageUri, '']]
+        AssertDescription: An immutable reviewed browser image digest is required.
+      - Assert: !Not [!Equals [!Ref ArtifactBucketName, '']]
+        AssertDescription: Private artifact bucket is required.
+      - Assert: !Not [!Equals [!Ref ArtifactKmsKeyArn, '']]
+        AssertDescription: Artifact encryption key is required.
+      - Assert: !Not [!Equals [!Ref ArtifactBrokerArn, '']]
+        AssertDescription: Exact-run broker is required.
+
+Resources:
+  ReviewedGreenhouseLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: TaskEnabled
+    Properties:
+      LogGroupName: /openapply/staging/reviewed-greenhouse
+      RetentionInDays: 14
+
+  ReviewedGreenhouseExecutionRole:
+    Type: AWS::IAM::Role
+    Condition: TaskEnabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: PullReviewedImageAndWriteLogs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:GetDownloadUrlForLayer, ecr:BatchGetImage]
+                Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/openapply-staging-browser'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/openapply/staging/reviewed-greenhouse:*'
+
+  ReviewedGreenhouseTaskRole:
+    Type: AWS::IAM::Role
+    Condition: TaskEnabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: InvokeExactRunBroker
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Ref ArtifactBrokerArn
+              # No direct DynamoDB, SQS, S3, or KMS access.
+
+  ReviewedGreenhouseTask:
+    Type: AWS::ECS::TaskDefinition
+    Condition: TaskEnabled
+    Properties:
+      Family: openapply-staging-reviewed-greenhouse
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform: { OperatingSystemFamily: LINUX, CpuArchitecture: X86_64 }
+      Cpu: '1024'
+      Memory: '4096'
+      ExecutionRoleArn: !GetAtt ReviewedGreenhouseExecutionRole.Arn
+      TaskRoleArn: !GetAtt ReviewedGreenhouseTaskRole.Arn
+      ContainerDefinitions:
+        - Name: browser-worker
+          Image: !Ref BrowserImageUri
+          Essential: true
+          User: '10001:10001'
+          ReadonlyRootFilesystem: false
+          LinuxParameters:
+            Capabilities:
+              Drop: [ALL]
+          Environment:
+            - { Name: OPENAPPLY_CLOUD_TASK_MODE, Value: greenhouse }
+            - { Name: OPENAPPLY_CLOUD_GREENHOUSE_ENABLED, Value: '1' }
+            - { Name: OPENAPPLY_SUBMISSION_MODE, Value: disabled }
+            - { Name: AWS_REGION, Value: !Ref 'AWS::Region' }
+            - { Name: OPENAPPLY_ARTIFACT_BUCKET, Value: !Ref ArtifactBucketName }
+            - { Name: OPENAPPLY_ARTIFACT_KMS_KEY_ARN, Value: !Ref ArtifactKmsKeyArn }
+            - { Name: OPENAPPLY_ARTIFACT_BROKER_ARN, Value: !Ref ArtifactBrokerArn }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref ReviewedGreenhouseLogGroup
+              awslogs-region: !Ref 'AWS::Region'
+              awslogs-stream-prefix: reviewed-greenhouse
+
+Outputs:
+  TaskDefinitionArn:
+    Condition: TaskEnabled
+    Value: !Ref ReviewedGreenhouseTask
+  TaskRoleArn:
+    Condition: TaskEnabled
+    Value: !GetAtt ReviewedGreenhouseTaskRole.Arn
+  ExecutionRoleArn:
+    Condition: TaskEnabled
+    Value: !GetAtt ReviewedGreenhouseExecutionRole.Arn
