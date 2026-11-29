@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-/** Leave 20 seconds before the receipt writer's 900-second maximum for task
- * exit and the independent ECS StopTask watchdog. This process is PID 1 in
+/** Leave three minutes before the receipt writer's 900-second maximum for task
+ * exit if the independent ECS StopTask watchdog is delayed. This process is PID 1 in
  * the synthetic owner task, not part of a browser worker. */
-export const OWNER_PROCESS_LIMIT_MS = 880_000;
+export const OWNER_PROCESS_LIMIT_MS = 720_000;
 const KILL_REAP_LIMIT_MS = 5_000;
 
 export async function runBoundedOwnerChild(entry: string, limitMs = OWNER_PROCESS_LIMIT_MS): Promise<number> {

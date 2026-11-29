@@ -27,8 +27,18 @@ jobs:
       - name: Install supported NSIS compiler
         shell: pwsh
         run: |
-          choco install nsis --version=3.13.0 -y --no-progress
-          if ($LASTEXITCODE -ne 0) { throw 'NSIS compiler installation failed' }
+          $installed = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            choco install nsis --version=3.13.0 -y --no-progress
+            if ($LASTEXITCODE -eq 0) {
+              $installed = $true
+              break
+            }
+            if ($attempt -lt 3) {
+              Start-Sleep -Seconds (15 * $attempt)
+            }
+          }
+          if (-not $installed) { throw 'NSIS compiler installation failed after three attempts' }
       - run: npm ci
       - name: Build, install, and remove unsigned NSIS package
         shell: pwsh

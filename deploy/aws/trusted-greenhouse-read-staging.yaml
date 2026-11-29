@@ -21,6 +21,8 @@ Parameters:
   EntitlementTableName: { Type: String, Default: '' }
   LambdaCodeBucket: { Type: String, Default: '' }
   LambdaCodeKey: { Type: String, Default: '' }
+  LambdaCodeObjectVersion: { Type: String, Default: '' }
+  ReviewedLambdaZipSha256: { Type: String, Default: '' }
 
 Conditions:
   Enabled: !Equals [!Ref EnableTrustedRead, 'true']
@@ -51,6 +53,10 @@ Rules:
         AssertDescription: Reviewed Lambda artifact bucket is required.
       - Assert: !Not [!Equals [!Ref LambdaCodeKey, '']]
         AssertDescription: Reviewed Lambda artifact key is required.
+      - Assert: !Not [!Equals [!Ref LambdaCodeObjectVersion, '']]
+        AssertDescription: Reviewed Lambda artifact version is required.
+      - Assert: !Not [!Equals [!Ref ReviewedLambdaZipSha256, '']]
+        AssertDescription: Reviewed Lambda ZIP digest is required.
 
 Resources:
   ApiEndpointSecurityGroup:
@@ -136,7 +142,9 @@ Resources:
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt ReadLogGroup.Arn
               - Effect: Allow
-                Action: [ec2:CreateNetworkInterface, ec2:DescribeNetworkInterfaces, ec2:DeleteNetworkInterface]
+                Action: [ec2:CreateNetworkInterface, ec2:DescribeNetworkInterfaces,
+                         ec2:DeleteNetworkInterface, ec2:DescribeSubnets,
+                         ec2:AssignPrivateIpAddresses, ec2:UnassignPrivateIpAddresses]
                 Resource: '*'
 
   ReadLambda:
@@ -145,7 +153,10 @@ Resources:
     Properties:
       Runtime: nodejs22.x
       Handler: index.handler
-      Code: { S3Bucket: !Ref LambdaCodeBucket, S3Key: !Ref LambdaCodeKey }
+      Code:
+        S3Bucket: !Ref LambdaCodeBucket
+        S3Key: !Ref LambdaCodeKey
+        S3ObjectVersion: !Ref LambdaCodeObjectVersion
       Role: !GetAtt ReadRole.Arn
       MemorySize: 256
       Timeout: 25
@@ -266,3 +277,6 @@ Outputs:
   EndpointId:
     Condition: Enabled
     Value: !Ref PrivateApiEndpoint
+  ReviewedCodeSha256:
+    Condition: Enabled
+    Value: !Ref ReviewedLambdaZipSha256

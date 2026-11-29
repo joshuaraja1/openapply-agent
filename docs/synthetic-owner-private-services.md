@@ -48,7 +48,7 @@ DNS response and therefore an escape. TCP refusal, TLS errors, timeouts, and
 missing WebRTC candidates remain `awaiting-aws-evidence`; they do not prove
 that a packet was denied. If there is no observed escape or inconclusive
 probe, the task reports `awaiting-aws-evidence` and stays alive for the
-independent ECS watchdog. The process watchdog kills it at 880 seconds if
+independent ECS watchdog. The process watchdog kills it at 720 seconds if
 ECS does not stop it first.
 
 The application log never declares an isolation pass. Confirm DNS Firewall

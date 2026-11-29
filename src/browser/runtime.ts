@@ -24,6 +24,8 @@ export interface BrowserLaunchOptions {
   profileDirectory: string;
   headless?: boolean;
   serviceWorkers?: "allow" | "block";
+  /** Static review only: page scripts cannot create WebRTC or other unmanaged sockets. */
+  javaScriptEnabled?: boolean;
   launch?: typeof chromium.launchPersistentContext;
 }
 
@@ -157,6 +159,7 @@ export async function launchBrowser(options: BrowserLaunchOptions): Promise<Brow
       headless: options.headless ?? false,
       acceptDownloads: true,
       serviceWorkers: options.serviceWorkers ?? "allow",
+      javaScriptEnabled: options.javaScriptEnabled ?? true,
     };
     context = options.launch
       ? await options.launch(profileDirectory, launchOptions)

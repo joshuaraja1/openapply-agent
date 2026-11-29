@@ -71,7 +71,7 @@ function conditionalFailure(error: unknown): boolean {
 
 /** Durable, non-expiring claim for the one employer POST. A successful claim
  * never gets released, including after a timeout, crash, or invalid receipt.
- * This adapter is deliberately unwired until the browser has enforced egress. */
+ * The private sender route remains disabled until browser egress is proven. */
 export class DynamoTrustedOneSendClaim {
   constructor(private readonly db: Pick<DynamoDBDocumentClient, "send">,
     private readonly table: string, private readonly entitlementTable: string,

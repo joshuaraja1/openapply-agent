@@ -25,8 +25,11 @@ absence of a submit intent, current paid entitlement, and the subject's
 stable entitlement revision. It reads only the canonical
 `https://boards.greenhouse.io/<board>/jobs/<post-id>` (or equivalent
 `job-boards.greenhouse.io`) URL from the trusted lead. The transport uses one
-15-second `GET` or `HEAD`, disables redirects, sends only an HTML Accept header,
-requires an exact 200 URL and HTML response, and caps the body at 512 KiB.
+15-second `GET` or `HEAD`, resolves only public IPv4 answers, pins the chosen
+address while verifying the Greenhouse TLS hostname, and never follows a
+redirect. It sends no cookies and only HTML Accept and identity-encoding
+headers, requires an exact 200 URL and HTML response, and caps the body at
+512 KiB. A mixed public/private DNS answer fails before a socket opens.
 It rechecks the binding before releasing bytes so an observed revocation or
 replacement during the fetch suppresses the response. It does not forward a
 browser cookie or persist a response as a submission receipt.
@@ -43,7 +46,10 @@ identity-policy update is not an activation gate for a same-account API.
 
 Before deployment, run the isolated-subnet synthetic drill and direct-socket
 denial, verify the chosen NAT subnet's route and the private endpoint policy,
-build the reviewed Lambda artifact, and inspect a change set. Keep
+build the reviewed Lambda artifact, compare the exact S3 object version against
+its reviewed ZIP SHA-256 with `scripts/aws-trusted-read-code-preflight.mjs`,
+and inspect a change set. The template records that version and digest, while
+the read-only preflight must be run and retained as deployment evidence. Keep
 `EnableTrustedRead=false` until the role, endpoint, network, task definition,
 and source artifact are ready together. Test
 wrong task, role, endpoint, method, expired lease, consent revocation, paid
