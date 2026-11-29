@@ -8,6 +8,16 @@ account, a fake applicant, or a synthetic job to send a real employer form.
 
 ## Deployment gate
 
+Staging preparation on 2026-11-29: CloudFormation stack
+`openapply-staging-reviewed-greenhouse` registered task definition
+`openapply-staging-reviewed-greenhouse:1` from an immutable ECR digest. Its
+container default is `OPENAPPLY_SUBMISSION_MODE=disabled`. The task role has
+one inline policy allowing `lambda:InvokeFunction` on the staging artifact
+broker and no attached policies; the ECS cluster has zero running tasks. The
+launcher and broker still have empty reviewed-task and operator parameters,
+the launcher real-submission switch is `false`, and the preview task remains
+selected with a one-task ceiling. This registration starts no application.
+
 1. Integrate and review the hosted submission PR stack, including the exact
    Greenhouse adapter, encrypted handoff, queue crash fences, and permit gate.
    All CI checks must pass on the combined SHA. Build the browser image from
