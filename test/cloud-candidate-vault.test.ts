@@ -224,6 +224,17 @@ describe("S3 version purge", () => {
     expect(Buffer.from(await store.get(artifactObjectKey(alice, resume))).toString()).toBe("abcd");
   });
 
+  it("cancels an oversized S3 receipt before streaming its body", async () => {
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array>({ cancel });
+    const send = vi.fn(async () => ({ ContentLength: 32 * 1024 + 1,
+      Body: { transformToWebStream: () => stream } }));
+    const store = new S3ArtifactStore({ send } as unknown as S3Client, "private-bucket");
+    await expect(store.get(receiptObjectKey(alice, bob, profile), 32 * 1024))
+      .rejects.toThrow("oversized");
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it("walks all version and delete-marker pages but deletes only the exact key", async () => {
     const key = artifactObjectKey(alice, resume);
     const deleted: { Key?: string | undefined; VersionId?: string | undefined }[] = [];

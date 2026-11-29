@@ -47,7 +47,9 @@ export class S3ArtifactStore implements ArtifactStorePort {
       throw new Error("Invalid artifact read limit");
     }
     const result = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
-    if (!result.Body || (result.ContentLength ?? 0) > maxBytes) {
+    if (!result.Body) throw new Error("Encrypted artifact is missing or oversized");
+    if ((result.ContentLength ?? 0) > maxBytes) {
+      await result.Body.transformToWebStream().getReader().cancel().catch(() => {});
       throw new Error("Encrypted artifact is missing or oversized");
     }
     const reader = result.Body.transformToWebStream().getReader();
