@@ -33,3 +33,14 @@ connection or a separate approved answer capture, plus a durable encrypted
 handoff and end-to-end pause/resume test. A newly started task must re-open
 the exact job and re-read the form; it cannot restore unsent field values
 from cookies alone.
+
+`inspectReadOnlyHandoff` now performs that fresh re-open as a bounded
+prerequisite. It validates the candidate, run, exact job, host, and age of a
+lease-scoped handoff; requires a new empty browser profile; restores only
+same-host cookies and local storage; and arms network write and cross-host
+request fences before navigating. It returns a fresh snapshot and closes the
+browser. The caller must have loaded the encrypted handoff under the active
+run lease and keep the returned snapshot out of logs. This check does not
+restore unsent form values, expose an editing connection to the job seeker,
+approve answers, or permit a final click. It is not wired into the deployed
+preview task yet.
