@@ -6,6 +6,8 @@ IAM role, reads the exact reserved S3 key, decrypts it with the candidate and
 artifact KMS context, computes the plaintext SHA-256, checks the Greenhouse job
 and URL, and requires a matching independent first-party attestation before it
 transacts the journal state to `confirmed`.
+The verifier caps the encrypted receipt envelope at 32 KiB before decryption;
+the S3 reader enforces that cap against object metadata and while streaming.
 
 The confirmation transaction requires the original trusted `RUN` row and the
 one-run approved permit row, plus current consent and a verifier-owned lease.

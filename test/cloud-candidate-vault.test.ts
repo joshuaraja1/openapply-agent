@@ -88,6 +88,14 @@ describe("cloud candidate vault", () => {
     objects.injectVersion(key, Buffer.from(JSON.stringify(envelope)));
     await expect(vault.readReceipt(alice, bob, profile)).rejects.toThrow();
   });
+  it("rejects an oversized receipt envelope before KMS decrypt", async () => {
+    const keys = new FakeKeys();
+    const objects = new FakeObjects();
+    const vault = new CandidateVault(keys, objects);
+    objects.injectVersion(receiptObjectKey(alice, bob, profile), Buffer.alloc(32 * 1024 + 1));
+    await expect(vault.readReceipt(alice, bob, profile)).rejects.toThrow("size limit");
+    expect(keys.unwrapCalls).toBe(0);
+  });
   it("verifies an encrypted browser checkpoint and purges all versions with the job seeker", async () => {
     const objects = new FakeObjects();
     const vault = new CandidateVault(new FakeKeys(), objects);
