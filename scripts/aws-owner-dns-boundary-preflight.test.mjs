@@ -64,6 +64,22 @@ test("accepts only a dedicated VPC with exact private-service DNS and wildcard d
     groupId, associationId });
 });
 
+test("accepts AWS's terminal-dot DNS normalization without broadening domains", () => {
+  const s = fixture();
+  s.domains.Domains = ["*."];
+  s.allowed.Domains = s.allowed.Domains.map(domain => `${domain}.`);
+  assert.doesNotThrow(() => assertDedicatedOwnerDnsBoundary(s));
+  for (const changed of ["*.amazonaws.com.", "api.ecr.us-east-1.amazonaws.com..",
+    "api.ecr.us-east-1.amazonaws.com.evil."]) {
+    const other = fixture();
+    other.domains.Domains = ["*."];
+    other.allowed.Domains[0] = changed;
+    assert.throws(() => assertDedicatedOwnerDnsBoundary(other));
+  }
+  s.domains.Domains = ["*.."];
+  assert.throws(() => assertDedicatedOwnerDnsBoundary(s));
+});
+
 test("rejects a shared VPC, public subnet, or external route", () => {
   for (const alter of [
     s => { s.vpc.Vpcs[0].Tags[0].Value = "shared"; },
