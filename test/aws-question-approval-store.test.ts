@@ -149,6 +149,23 @@ describe("Dynamo question approval store", () => {
     expect(retry.deleteArtifact).toHaveBeenCalledWith(candidateId, row.answerArtifactId);
   });
 
+  it("creates a tombstone before an in-flight create can commit", async () => {
+    const tombstone = { pk, sk, candidateId, runId, promptId, state: "revoked", version: 1 };
+    const { store, deleteArtifact } = fixture(async command => {
+      if (command instanceof UpdateCommand) {
+        expect(command.input.ConditionExpression).toContain("attribute_not_exists(pk)");
+        expect(command.input.UpdateExpression).toContain("if_not_exists(#version,:zero)");
+        return { Attributes: tombstone };
+      }
+      if (command instanceof TransactWriteCommand) throw conditionalFailure();
+      if (command instanceof GetCommand) return { Item: tombstone };
+      return {};
+    });
+    expect(await store.revokeApproval(candidateId, runId, promptId)).toBe(true);
+    expect(deleteArtifact).not.toHaveBeenCalled();
+    expect(await store.createApproval(record, answer)).toBe("conflict");
+  });
+
   it("rejects bytes that do not match the approved digest before any storage call", async () => {
     const { store, put } = fixture(async () => ({}));
     await expect(store.createApproval(record, Buffer.from("different"))).rejects.toThrow("answer mismatch");

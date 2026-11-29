@@ -19,6 +19,10 @@ const rowSchema = recordSchema.extend({
   pk: z.string(), sk: z.string(), state: z.enum(["active", "revoked"]),
   answerArtifactId: uuid, version: z.number().int().positive(),
 });
+const tombstoneSchema = z.object({ pk: z.string(), sk: z.string(),
+  candidateId: uuid, runId: uuid, promptId: uuid,
+  state: z.literal("revoked"), version: z.number().int().positive(),
+  answerArtifactId: uuid.optional() });
 
 function conditional(error: unknown): boolean {
   const value = error as { name?: string; CancellationReasons?: { Code?: string }[] } | null;
@@ -138,10 +142,15 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
     let row;
     try {
       const result = await this.db.send(new UpdateCommand({ TableName: this.table,
-        Key: key, UpdateExpression: "SET #state=:revoked, #version=#version+:one",
-        ConditionExpression: "attribute_exists(pk) AND candidateId=:candidate AND runId=:run AND promptId=:prompt AND #state=:active",
+        Key: key,
+        // A DELETE racing ahead of an in-flight create must leave a permanent
+        // tombstone. The create-only Put will then fail instead of resurrecting
+        // an answer the job seeker just revoked.
+        UpdateExpression: "SET #state=:revoked, #version=if_not_exists(#version,:zero)+:one, candidateId=if_not_exists(candidateId,:candidate), runId=if_not_exists(runId,:run), promptId=if_not_exists(promptId,:prompt)",
+        ConditionExpression: "attribute_not_exists(pk) OR (candidateId=:candidate AND runId=:run AND promptId=:prompt AND #state=:active)",
         ExpressionAttributeNames: { "#state": "state", "#version": "version" },
-        ExpressionAttributeValues: { ":revoked": "revoked", ":active": "active", ":one": 1,
+        ExpressionAttributeValues: { ":revoked": "revoked", ":active": "active",
+          ":zero": 0, ":one": 1,
           ":candidate": candidateId, ":run": runId, ":prompt": promptId },
         ReturnValues: "ALL_NEW" }));
       row = result.Attributes;
@@ -151,12 +160,14 @@ export class DynamoQuestionApprovalStore implements Pick<QuestionApprovalPorts,
         Key: key, ConsistentRead: true }));
       row = existing.Item;
     }
-    const parsed = rowSchema.safeParse(row);
+    const parsed = tombstoneSchema.safeParse(row);
     if (!parsed.success || parsed.data.pk !== key.pk || parsed.data.sk !== key.sk
       || parsed.data.candidateId !== candidateId || parsed.data.runId !== runId
       || parsed.data.promptId !== promptId
       || parsed.data.state !== "revoked") return false;
-    await this.vault.deleteArtifact(candidateId, parsed.data.answerArtifactId);
+    if (parsed.data.answerArtifactId) {
+      await this.vault.deleteArtifact(candidateId, parsed.data.answerArtifactId);
+    }
     return true;
   }
 }
