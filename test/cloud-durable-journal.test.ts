@@ -83,7 +83,9 @@ class LedgerMemory {
         } else if (!action.Update.UpdateExpression?.includes(":confirmed")) {
           if (existing.state !== "submit_intent" || existing.ownerToken !== values?.[":token"]) conflict();
         } else if (!(["submit_intent", "uncertain"].includes(String(existing.state)))
-          || existing.receiptSha256 || existing.receiptArtifactId !== values?.[":artifact"]) conflict();
+          || existing.receiptSha256 || existing.receiptArtifactId !== values?.[":artifact"]
+          || (values?.[":runId"] !== undefined && existing.runId !== values?.[":runId"])
+          || (values?.[":version"] !== undefined && existing.consentVersion !== values?.[":version"])) conflict();
       }
     }
     for (const action of actions) {
@@ -223,6 +225,35 @@ describe("durable cloud application journal", () => {
     expect(await journal.confirmAfterVerification(candidateId, next, job,
       { artifactId, sha256: receiptDigest })).toBe(false);
     expect(await journal.beginSubmission(candidateId, next, secondRun, 1, job)).toBeNull();
+  });
+
+  it("trusted confirmation atomically fences consent, original run, lease, and reserved receipt", async () => {
+    const db = new LedgerMemory();
+    const journal = db.journal();
+    const token = (await journal.acquireLease(candidateId, firstRun))!;
+    await journal.grantConsent(candidateId, firstRun, 1);
+    const artifactId = (await journal.beginSubmission(candidateId, token, firstRun, 1, job))!;
+    expect((await journal.readSubmission(candidateId, job)).runId).toBe(firstRun);
+    expect(await journal.confirmTrustedReceipt(candidateId, token, firstRun, 1, job,
+      { artifactId: secondRun, sha256: receiptDigest })).toBe(false);
+    expect(await journal.confirmTrustedReceipt(candidateId, token, secondRun, 1, job,
+      { artifactId, sha256: receiptDigest })).toBe(false);
+    await journal.revokeConsent(candidateId, firstRun, 1);
+    expect(await journal.confirmTrustedReceipt(candidateId, token, firstRun, 1, job,
+      { artifactId, sha256: receiptDigest })).toBe(false);
+    await journal.grantConsent(candidateId, firstRun, 2);
+    expect(await journal.confirmTrustedReceipt(candidateId, token, firstRun, 2, job,
+      { artifactId, sha256: receiptDigest })).toBe(false);
+
+    const fresh = new LedgerMemory();
+    const trusted = fresh.journal();
+    const freshToken = (await trusted.acquireLease(candidateId, firstRun))!;
+    await trusted.grantConsent(candidateId, firstRun, 1);
+    const reserved = (await trusted.beginSubmission(candidateId, freshToken, firstRun, 1, job))!;
+    expect(await trusted.confirmTrustedReceipt(candidateId, freshToken, firstRun, 1, job,
+      { artifactId: reserved, sha256: receiptDigest })).toBe(true);
+    expect(await trusted.confirmTrustedReceipt(candidateId, freshToken, firstRun, 1, job,
+      { artifactId: reserved, sha256: receiptDigest })).toBe(false);
   });
 
   it("holds an ambiguous click for reconciliation and blocks old queued runs after deletion", async () => {

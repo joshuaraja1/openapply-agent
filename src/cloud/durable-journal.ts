@@ -325,6 +325,48 @@ export class DurableApplicationJournal {
     }
   }
 
+  /** Only a separate trusted verifier may call this after checking the stored
+   * receipt and independent employer evidence. The transaction rechecks consent,
+   * deletion, exact run, lease, and the one reserved receipt slot. */
+  async confirmTrustedReceipt(candidateId: string, token: string, runId: string,
+    consentVersion: number, job: OfficialJobIdentity,
+    receipt: { artifactId: string; sha256: string }): Promise<boolean> {
+    const pk = this.candidateKey(candidateId);
+    const canonicalRunId = uuid.parse(runId).toLowerCase();
+    const epoch = consentEpoch(consentVersion);
+    uuid.parse(token);
+    uuid.parse(receipt.artifactId);
+    if (!/^[a-f0-9]{64}$/.test(receipt.sha256)) throw new Error("Receipt digest must be SHA-256");
+    const now = Math.floor(this.now() / 1000);
+    try {
+      await this.client.send(new TransactWriteCommand({ TransactItems: [
+        { ConditionCheck: { TableName: this.tableName, Key: { pk, sk: "DELETED" },
+          ConditionExpression: "attribute_not_exists(pk)" } },
+        { ConditionCheck: { TableName: this.tableName, Key: { pk, sk: runConsentKey(canonicalRunId) },
+          ConditionExpression: "runId = :runId AND version = :version AND #state = :granted",
+          ExpressionAttributeNames: { "#state": "state" },
+          ExpressionAttributeValues: { ":runId": canonicalRunId, ":version": epoch,
+            ":granted": "granted" } } },
+        { ConditionCheck: { TableName: this.tableName, Key: { pk, sk: "LEASE" },
+          ConditionExpression: "ownerToken = :token AND runId = :runId AND expiresAt > :now",
+          ExpressionAttributeValues: { ":token": token, ":runId": canonicalRunId,
+            ":now": now } } },
+        { Update: { TableName: this.tableName, Key: { pk, sk: officialJobKey(job) },
+          UpdateExpression: "SET #state = :confirmed, receiptArtifactId = :artifact, receiptSha256 = :digest, confirmedAt = :time",
+          ConditionExpression: "(#state = :intent OR #state = :uncertain) AND runId = :runId AND consentVersion = :version AND receiptArtifactId = :artifact AND attribute_not_exists(receiptSha256)",
+          ExpressionAttributeNames: { "#state": "state" },
+          ExpressionAttributeValues: { ":confirmed": "confirmed", ":intent": "submit_intent",
+            ":uncertain": "uncertain", ":runId": canonicalRunId, ":version": epoch,
+            ":artifact": receipt.artifactId, ":digest": receipt.sha256,
+            ":time": new Date(this.now()).toISOString() } } },
+      ] }));
+      return true;
+    } catch (error) {
+      if (conditionalFailure(error)) return false;
+      throw error;
+    }
+  }
+
   async readSubmission(candidateId: string, job: OfficialJobIdentity): Promise<SubmissionRecord> {
     const result = await this.client.send(new GetCommand({
       TableName: this.tableName, Key: { pk: this.candidateKey(candidateId), sk: officialJobKey(job) },
@@ -340,7 +382,8 @@ export class DurableApplicationJournal {
       return { status: "confirmed", receiptArtifactId: artifactId,
         receiptSha256: digest, runId: uuid.parse(result.Item.runId) };
     }
-    return { status: "needs_reconciliation", receiptArtifactId: artifactId };
+    return { status: "needs_reconciliation", receiptArtifactId: artifactId,
+      runId: uuid.parse(result.Item.runId) };
   }
 
   async submissionStatus(candidateId: string, job: OfficialJobIdentity): Promise<SubmissionStatus> {

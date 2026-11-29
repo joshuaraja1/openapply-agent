@@ -72,6 +72,22 @@ describe("cloud candidate vault", () => {
     await expect(vault.readReceiptVerified(alice, bob, profile, "0".repeat(64)))
       .rejects.toThrow("digest mismatch");
   });
+  it("reads only the exact encrypted receipt slot for trusted reconciliation", async () => {
+    const keys = new FakeKeys();
+    const objects = new FakeObjects();
+    const vault = new CandidateVault(keys, objects);
+    await vault.putReceipt(alice, bob, profile, Buffer.from("exact employer receipt"));
+    const actual = await vault.readReceipt(alice, bob, profile);
+    expect(actual.toString()).toBe("exact employer receipt");
+    actual.fill(0);
+    await expect(vault.readReceipt(alice, resume, profile)).rejects.toThrow("No such");
+    await expect(vault.readReceipt(alice, bob, resume)).rejects.toThrow("No such");
+    const key = receiptObjectKey(alice, bob, profile);
+    const envelope = JSON.parse(Buffer.from(await objects.get(key)).toString());
+    envelope.tag = Buffer.alloc(16, 1).toString("base64");
+    objects.injectVersion(key, Buffer.from(JSON.stringify(envelope)));
+    await expect(vault.readReceipt(alice, bob, profile)).rejects.toThrow();
+  });
   it("verifies an encrypted browser checkpoint and purges all versions with the job seeker", async () => {
     const objects = new FakeObjects();
     const vault = new CandidateVault(new FakeKeys(), objects);

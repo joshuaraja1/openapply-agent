@@ -126,6 +126,13 @@ export class CandidateVault {
     return this.readAtKey(candidateIdInput, artifactIdInput, artifactObjectKey);
   }
 
+  /** Trusted verifier only: read the exact reserved receipt before its digest
+   * has been committed. The caller must zero the returned plaintext. */
+  async readReceipt(candidateId: string, runId: string, artifactId: string): Promise<Buffer> {
+    return this.readAtKey(candidateId, artifactId,
+      (id, receiptId) => receiptObjectKey(id, runId, receiptId));
+  }
+
   /** For trusted receipt display/export readers: compare plaintext with the
    * confirmed durable journal digest before exposing it to a candidate. */
   async readReceiptVerified(candidateId: string, runId: string, artifactId: string,
