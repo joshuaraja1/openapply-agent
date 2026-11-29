@@ -3,6 +3,9 @@ import { GetCommand, QueryCommand, type DynamoDBDocumentClient } from "@aws-sdk/
 import { officialJobKey } from "../src/cloud/durable-journal.js";
 import { officialLeadReviewFingerprint } from "../src/cloud/real-submission-permit.js";
 import { DynamoTrustedEmployerBinding } from "../src/cloud/trusted-employer-binding.js";
+import { handlePrivateGreenhousePost, type PrivatePostEvent }
+  from "../src/cloud/trusted-greenhouse-post-http.js";
+import type { TrustedEmployerPostPorts } from "../src/cloud/trusted-employer-post.js";
 
 const candidateId = "00000000-0000-4000-8000-000000000001";
 const runId = "00000000-0000-4000-8000-000000000002";
@@ -91,13 +94,53 @@ function fixture() {
     if (!current) throw new Error("Fixture row missing");
     put({ ...current, ...values });
   };
-  return { rows, put, patch, load, send, revokeEntitlement: () => { eligible = false; },
+  return { rows, put, patch, load, reader, send, revokeEntitlement: () => { eligible = false; },
     setEntitlementKey: (value: string) => { entitlementSk = value; },
     changeRevisionDuringQuery: () => { changeDuringQuery = true; },
     addFreeGrant: () => { includeFreeGrant = true; } };
 }
 
 describe("trusted employer POST binding", () => {
+  it("passes the IAM-derived task instance through the private adapter to the concrete reader", async () => {
+    const f = fixture();
+    const db = { send: f.send } as unknown as DynamoDBDocumentClient;
+    const taskId = "a".repeat(32);
+    const event: PrivatePostEvent = { httpMethod: "POST",
+      pathParameters: { candidateId, runId }, headers: { "content-type": "application/json" },
+      isBase64Encoded: false,
+      requestContext: { identity: { vpceId: "vpce-1234abcd",
+        userArn: `arn:aws:sts::123456789012:assumed-role/openapply-reviewed-task/${taskId}` } },
+      body: JSON.stringify({ leaseToken, url: postUrl,
+        contentType: "application/x-www-form-urlencoded",
+        bodyBase64: Buffer.from("first_name=Taylor").toString("base64") }) };
+    const load = vi.spyOn(f.reader, "loadAuthorizedBinding");
+    const sendOnce = vi.fn(async () => ({ status: 200, url: postUrl,
+      body: Buffer.from("Application received for requisition 123456") }));
+    const ports: TrustedEmployerPostPorts = {
+      loadAuthorizedBinding: load.bind(f.reader),
+      loadApprovedFormManifest: vi.fn(async () => ({ candidateId, runId, leaseToken,
+        jobKey, leadId, consentVersion: 1, postUrl,
+        answers: [{ name: "first_name", value: "Taylor" }], providerTokens: [], files: [] })),
+      claimOneSend: vi.fn(async () => true), sendOnce,
+      parseExactConfirmation: vi.fn(async () => ({ job,
+        confirmation: "Application received for requisition 123456" })),
+      writeReceiptCreateOnly: vi.fn(async () => {}),
+      attestCreateOnly: vi.fn(async () => {}), triggerVerifier: vi.fn(async () => {}),
+    };
+    const config = { ledgerTable: "openapply-staging-run-ledger",
+      reviewedTaskRoleArn: "arn:aws:iam::123456789012:role/openapply-reviewed-task",
+      reviewedTaskDefinitionArn: taskArn,
+      reviewedClusterArn: "arn:aws:ecs:us-east-1:123456789012:cluster/browser-cluster",
+      privateVpceId: "vpce-1234abcd" };
+    expect((await handlePrivateGreenhousePost(event, db, config, ports)).statusCode).toBe(204);
+    expect(load).toHaveBeenCalledWith(candidateId, runId, leaseToken, taskInstanceArn);
+    expect(sendOnce).toHaveBeenCalledTimes(1);
+    const wrong = { ...event, requestContext: { identity: { ...event.requestContext?.identity,
+      userArn: `arn:aws:sts::123456789012:assumed-role/openapply-reviewed-task/${"b".repeat(32)}` } } };
+    expect((await handlePrivateGreenhousePost(wrong, db, config, ports)).statusCode).toBe(403);
+    expect(sendOnce).toHaveBeenCalledTimes(1);
+  });
+
   it("returns only the current exact run, form action, and reserved receipt", async () => {
     const f = fixture();
     await expect(f.load()).resolves.toMatchObject({ candidateId, runId,

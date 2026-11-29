@@ -62,8 +62,10 @@ export async function handlePrivateGreenhousePost(event: PrivatePostEvent,
   if (!body) return response(400);
   try {
     const boundPorts: TrustedEmployerPostPorts = { ...ports,
-      async loadAuthorizedBinding(candidate, run, lease): Promise<TrustedPostBinding | null> {
-        const binding = await ports.loadAuthorizedBinding(candidate, run, lease);
+      async loadAuthorizedBinding(candidate, run, lease, authenticatedTaskArn): Promise<TrustedPostBinding | null> {
+        if (authenticatedTaskArn !== caller.taskArn) return null;
+        const binding = await ports.loadAuthorizedBinding(candidate, run, lease,
+          authenticatedTaskArn);
         // The caller's task instance, not request JSON, must own the run. The
         // durable claim also fences this task row at the instant of the send.
         return binding?.taskDefinitionArn === caller.taskDefinitionArn
@@ -73,7 +75,7 @@ export async function handlePrivateGreenhousePost(event: PrivatePostEvent,
     const outcome = await captureTrustedGreenhousePost({ candidateId, runId,
       leaseToken: parsed.leaseToken, url: parsed.url,
       contentType: parsed.contentType, ...(parsed.cookie === undefined ? {} : { cookie: parsed.cookie }),
-      body }, boundPorts);
+      body }, boundPorts, caller.taskArn);
     return response(outcome === "captured" ? 204 : 202);
   } catch { return response(403); }
   finally { body.fill(0); }

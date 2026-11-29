@@ -64,7 +64,7 @@ export interface EmployerPostResponse {
 export interface TrustedEmployerPostPorts {
   /** Must check current consent, entitlement, lease, permit, intent, and exact job. */
   loadAuthorizedBinding(candidateId: string, runId: string,
-    leaseToken: string): Promise<TrustedPostBinding | null>;
+    leaseToken: string, callerTaskArn: string): Promise<TrustedPostBinding | null>;
   /** Load exact reviewed fields and approved answers from trusted storage. */
   loadApprovedFormManifest(binding: TrustedPostBinding): Promise<ApprovedEmployerFormManifest | null>;
   /** Atomic, durable, create-only claim. Never clear it after an ambiguous send. */
@@ -98,10 +98,12 @@ function trustedGreenhouseUrl(raw: string): string {
 /** This slice is not wired to a browser task or AWS role. The capture service,
  * not the browser, owns the one upstream POST and encrypted receipt bytes. */
 export async function captureTrustedGreenhousePost(request: InterceptedEmployerPost,
-  ports: TrustedEmployerPostPorts): Promise<EmployerPostOutcome> {
+  ports: TrustedEmployerPostPorts, callerTaskArn: string): Promise<EmployerPostOutcome> {
   const candidateId = uuid.parse(request.candidateId).toLowerCase();
   const runId = uuid.parse(request.runId).toLowerCase();
   const leaseToken = uuid.parse(request.leaseToken).toLowerCase();
+  if (!/^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task\/[A-Za-z0-9_-]+\/[A-Za-z0-9-]+$/.test(
+    callerTaskArn)) throw new Error("Authenticated employer task is unavailable");
   if (request.body.byteLength < 1 || request.body.byteLength > MAX_FORM_BYTES
     || request.contentType.length > 160
     || !/^(?:multipart\/form-data; boundary=[a-zA-Z0-9'()+_,.\/:=?-]{1,70}|application\/x-www-form-urlencoded)$/i
@@ -118,9 +120,11 @@ export async function captureTrustedGreenhousePost(request: InterceptedEmployerP
     ...(request.cookie === undefined ? {} : { cookie: request.cookie }),
     body: formBytes };
   try {
-    const binding = await ports.loadAuthorizedBinding(candidateId, runId, leaseToken);
+    const binding = await ports.loadAuthorizedBinding(candidateId, runId, leaseToken,
+      callerTaskArn);
     if (!binding || binding.candidateId !== candidateId || binding.runId !== runId
       || binding.leaseToken !== leaseToken
+      || binding.taskArn !== callerTaskArn
       || binding.job.provider.toLowerCase() !== "greenhouse"
       || !uuid.safeParse(binding.receiptArtifactId).success
       || trustedGreenhouseUrl(binding.postUrl) !== trustedGreenhouseUrl(intercepted.url)) {
