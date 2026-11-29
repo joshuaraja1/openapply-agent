@@ -13,6 +13,23 @@ export interface BrowserControl {
   value: string | null;
   required: boolean;
   options: string[];
+  /** Browser-resolved form destination and HTML field identity. Older snapshots
+   * lack this and cannot be reused for live manual resume. */
+  reviewContext?: {
+    htmlName: string | null;
+    formAction: string | null;
+    formMethod: string | null;
+    formTarget: string | null;
+    submitAction: string | null;
+    submitMethod: string | null;
+    submitTarget: string | null;
+    formEncoding: string | null;
+    formNoValidate: boolean | null;
+    submitEncoding: string | null;
+    submitNoValidate: boolean | null;
+    optionValues: Array<{ label: string; value: string; disabled: boolean }>;
+    constraints: Record<string, string | null>;
+  };
 }
 
 export interface BrowserSnapshot {
@@ -20,6 +37,8 @@ export interface BrowserSnapshot {
   title: string;
   controls: BrowserControl[];
   visibleText?: string;
+  /** Hash of all form structure and payload-bearing controls, including hidden fields. */
+  formManifestHash?: string;
 }
 
 async function usableApplicationFrame(handle: ElementHandle<HTMLIFrameElement>): Promise<boolean> {
@@ -59,6 +78,13 @@ export class AgentBrowser {
 
   currentUrl(): string {
     return this.requirePage().url();
+  }
+
+  /** A manual edit session must be fenced before its first employer navigation. */
+  assertReadOnlyManualReview(): void {
+    if (!this.frameReadOnlyArmed || this.blockedFrameWrites || this.context.serviceWorkers().length) {
+      throw new Error("Manual review requires an active read-only network fence");
+    }
   }
 
   /** Arm a one-way network write fence before loading an employer page. A
@@ -162,6 +188,64 @@ export class AgentBrowser {
     });
     if (pageText.overflow) throw new Error("Application page text exceeds the safe snapshot limit");
     const visibleText = pageText.text;
+    const formManifest = await surface.evaluate(() => {
+      function visible(element: Element): boolean {
+        if (!element.getClientRects().length) return false;
+        for (let node: Element | null = element; node; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          if (node.hasAttribute("hidden") || node.hasAttribute("inert")
+            || style.display === "none" || style.visibility !== "visible") return false;
+        }
+        return true;
+      }
+      const roots: Array<Document | ShadowRoot> = [document];
+      const elements: Element[] = [];
+      while (roots.length) {
+        const root = roots.shift()!;
+        for (const element of root.querySelectorAll("*")) {
+          elements.push(element);
+          if (element.shadowRoot) roots.push(element.shadowRoot);
+        }
+      }
+      return elements.filter(element => element.matches("form, input, textarea, select, button"))
+        .map(element => {
+          if (element instanceof HTMLFormElement) return {
+            tag: "form", id: element.id, action: element.action, method: element.method,
+            target: element.target, encoding: element.enctype, noValidate: element.noValidate,
+          };
+          const field = element as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement;
+          const isReviewable = visible(element) && (element instanceof HTMLTextAreaElement
+            || element instanceof HTMLSelectElement || element instanceof HTMLInputElement
+            && ["text", "email", "tel", "url", "number", "search"].includes(element.type));
+          return {
+            tag: element.tagName.toLowerCase(), name: field.getAttribute("name"),
+            type: "type" in field ? field.type : null, formAction: field.form?.action ?? null,
+            formMethod: field.form?.method ?? null, formTarget: field.form?.target ?? null,
+            // Hidden and stateful fields may alter the request payload without
+            // appearing among visible controls. Bind their live state exactly.
+            value: isReviewable ? null : "value" in field ? field.value : null,
+            checked: element instanceof HTMLInputElement ? element.checked : null,
+            files: element instanceof HTMLInputElement && element.type === "file"
+              ? Array.from(element.files ?? [], file => [file.name, file.size, file.lastModified]) : null,
+            disabled: "disabled" in field ? field.disabled : null,
+            readOnly: "readOnly" in field ? field.readOnly : null,
+            required: "required" in field ? field.required : null,
+            options: element instanceof HTMLSelectElement
+              ? Array.from(element.options, option => [option.label, option.value, option.disabled]) : null,
+            pattern: field.getAttribute("pattern"), min: field.getAttribute("min"),
+            max: field.getAttribute("max"), step: field.getAttribute("step"),
+            accept: field.getAttribute("accept"), multiple: field.getAttribute("multiple"),
+            minLength: field.getAttribute("minlength"), maxLength: field.getAttribute("maxlength"),
+            submitAction: element instanceof HTMLButtonElement || element instanceof HTMLInputElement
+              ? (field as HTMLButtonElement | HTMLInputElement).formAction : null,
+            submitMethod: element instanceof HTMLButtonElement || element instanceof HTMLInputElement
+              ? (field as HTMLButtonElement | HTMLInputElement).formMethod : null,
+            submitTarget: element instanceof HTMLButtonElement || element instanceof HTMLInputElement
+              ? (field as HTMLButtonElement | HTMLInputElement).formTarget : null,
+          };
+        });
+    });
+    const formManifestHash = createHash("sha256").update(JSON.stringify(formManifest)).digest("hex");
     const handles = await surface.locator("a, button, input, textarea, select, [role=button]").elementHandles();
     const controls: BrowserControl[] = [];
     for (const handle of handles) {
@@ -170,7 +254,12 @@ export class AgentBrowser {
       const tag = await handle.evaluate((element) => (element as Element).tagName.toLowerCase());
       const role = await handle.getAttribute("role");
       const metadata = await handle.evaluate((element) => {
+        const domElement = element as Element;
         const field = element as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+        const formControl = element as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | HTMLButtonElement;
+        const form = "form" in formControl ? formControl.form : null;
+        const isSubmit = ["BUTTON", "INPUT"].includes(domElement.tagName)
+          && formControl.type === "submit";
         const labelNode = field.labels?.[0]?.cloneNode(true) as HTMLElement | undefined;
         labelNode?.querySelectorAll("input, select, textarea, button").forEach((control) => control.remove());
         const label = labelNode?.textContent?.trim();
@@ -182,6 +271,26 @@ export class AgentBrowser {
             ? Array.from((field as HTMLSelectElement).options, (option) => option.label.trim()) : [],
           value: field.tagName === "INPUT" && ["password", "hidden"].includes((field as HTMLInputElement).type)
             ? null : "value" in field ? field.value : null,
+          reviewContext: {
+            htmlName: domElement.getAttribute("name"),
+            formAction: form?.action ?? null,
+            formMethod: form?.method.toLowerCase() ?? null,
+            formTarget: form?.target ?? null,
+            submitAction: isSubmit ? (formControl as HTMLInputElement | HTMLButtonElement).formAction : null,
+            submitMethod: isSubmit ? (formControl as HTMLInputElement | HTMLButtonElement).formMethod.toLowerCase() : null,
+            submitTarget: isSubmit ? (formControl as HTMLInputElement | HTMLButtonElement).formTarget : null,
+            formEncoding: form?.enctype ?? null,
+            formNoValidate: form?.noValidate ?? null,
+            submitEncoding: isSubmit ? (formControl as HTMLInputElement | HTMLButtonElement).formEnctype : null,
+            submitNoValidate: isSubmit ? (formControl as HTMLInputElement | HTMLButtonElement).formNoValidate : null,
+            optionValues: field.tagName === "SELECT"
+              ? Array.from((field as HTMLSelectElement).options, option => ({
+                label: option.label.trim(), value: option.value, disabled: option.disabled,
+              })) : [],
+            constraints: Object.fromEntries(["pattern", "min", "max", "step", "accept", "multiple",
+              "minlength", "maxlength", "readonly", "disabled", "autocomplete"].map(attribute =>
+              [attribute, domElement.getAttribute(attribute)])),
+          },
         };
       });
       const name = metadata.label;
@@ -189,9 +298,11 @@ export class AgentBrowser {
       const value = metadata.value;
       this.controls.set(ref, handle as ElementHandle<HTMLElement>);
       controls.push({ ref, tag, role, name: name.trim(), type, value,
-        required: metadata.required, options: metadata.options });
+        required: metadata.required, options: metadata.options,
+        reviewContext: metadata.reviewContext });
     }
-    return { url: this.selectedFrame?.url ?? page.url(), title: await page.title(), controls, visibleText };
+    return { url: this.selectedFrame?.url ?? page.url(), title: await page.title(), controls,
+      visibleText, formManifestHash };
   }
 
   async act(ref: string, action: "click" | "fill" | "select" | "upload", value?: string): Promise<BrowserSnapshot> {

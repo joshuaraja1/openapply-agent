@@ -10,9 +10,21 @@ repeat the final form action, consent, entitlement, and lease checks before
 any submission.
 
 The function stops if the exact page URL, title, visible text, question list,
-or control order changes. It also stops on duplicate controls or controls
+or control order changes. It binds the HTML field name, resolved form action,
+method, target, encoding, submit overrides, constraints, select option values,
+and a hash of all form controls including hidden fields. A changed hidden
+value or newly added field also stops the review. Older checkpoints without
+this manifest are rejected. It also stops on duplicate controls or controls
 whose checked/file state cannot be represented by the current browser
 snapshot. These cases need a fresh human review, not an inferred resume.
+
+The caller must arm `AgentBrowser.armReadOnlyFrameActions()` before the first
+navigation and keep its network write fence active throughout manual editing.
+The helper asserts that fence before and after re-snapshot and rejects if a
+page script attempted a blocked write. This guard is needed because editing
+an input can itself run JavaScript that sends a request. The form manifest is
+still not proof of what arbitrary page JavaScript would submit; the final
+submission path must revalidate the live form and exact employer receipt.
 
 This is **not** a hosted edit session yet. The current cloud handoff closes
 Chromium and saves browser storage state; storage state excludes unsent DOM

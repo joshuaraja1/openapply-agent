@@ -17,7 +17,7 @@ export interface LiveManualResume {
 
 function identity(control: BrowserControl): string {
   return JSON.stringify([control.tag, control.role, control.name, control.type,
-    control.required, control.options]);
+    control.required, control.options, control.reviewContext]);
 }
 
 function isReviewable(control: BrowserControl): boolean {
@@ -35,12 +35,16 @@ function isReviewable(control: BrowserControl): boolean {
  * paused, the caller must start a new review rather than reuse stale consent.
  */
 export async function resnapshotLiveManualEdits(
-  browser: Pick<AgentBrowser, "snapshot">,
+  browser: Pick<AgentBrowser, "snapshot" | "assertReadOnlyManualReview">,
   checkpoint: BrowserSnapshot,
 ): Promise<LiveManualResume> {
+  browser.assertReadOnlyManualReview();
   const fresh = await browser.snapshot();
+  browser.assertReadOnlyManualReview();
   if (fresh.url !== checkpoint.url || fresh.title !== checkpoint.title
     || fresh.visibleText !== checkpoint.visibleText
+    || !checkpoint.formManifestHash || !fresh.formManifestHash
+    || fresh.formManifestHash !== checkpoint.formManifestHash
     || fresh.controls.length !== checkpoint.controls.length) {
     throw new Error("Employer form changed during manual review");
   }
@@ -49,6 +53,12 @@ export async function resnapshotLiveManualEdits(
   for (let i = 0; i < fresh.controls.length; i++) {
     const before = checkpoint.controls[i]!;
     const after = fresh.controls[i]!;
+    // Older checkpoints do not bind the actual HTML field name or the form's
+    // resolved submit destination. Require a new review instead of trusting
+    // their visible labels alone.
+    if (!before.reviewContext || !after.reviewContext) {
+      throw new Error("Manual review checkpoint lacks form identity; start a new review");
+    }
     const key = identity(before);
     if (key !== identity(after) || names.has(key)) {
       throw new Error("Employer form controls changed or are ambiguous");
