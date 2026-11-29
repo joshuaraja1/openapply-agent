@@ -88,6 +88,17 @@ describe("provider material orphan recovery", () => {
     expect(f.objects.purgeVersions).not.toHaveBeenCalled();
   });
 
+  it("never purges an object ID reused by another committed attestation", async () => {
+    const f = fixture();
+    const otherId = "00000000-0000-4000-8000-000000000006";
+    f.rows.set(`PROVIDER_INPUTS_CURRENT#${runId}`, { attestationId: otherId });
+    f.rows.set(`PROVIDER_INPUTS#${runId}#${otherId}`,
+      { captureArtifactId, fileArtifactId });
+    const result = await recoverProviderOrphans(f.queue, f.reconciler, now);
+    expect(result).toMatchObject({ pending: 1, purged: 0 });
+    expect(f.objects.purgeVersions).not.toHaveBeenCalled();
+  });
+
   it("cannot claim after the writer atomically commits, or before expiry", async () => {
     const committed = fixture();
     committed.attempt.state = "committed";

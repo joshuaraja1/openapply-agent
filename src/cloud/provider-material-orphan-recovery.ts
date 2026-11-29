@@ -154,6 +154,19 @@ export class DynamoProviderOrphanReconciler {
       return "preserved";
     }
     if (pointerReferences) return "pending"; // Never delete a referenced object.
+    // A second attempt cannot reuse an object ID belonging to the current
+    // attestation, even if its own attestation ID differs.
+    const otherId = uuid.safeParse(pointer.Item?.attestationId);
+    if (otherId.success) {
+      const other = await this.db.send(new GetCommand({ TableName: this.table,
+        Key: { pk: row.pk, sk: `PROVIDER_INPUTS#${row.runId}#${otherId.data}` },
+        ConsistentRead: true }));
+      if (!other.Item) return "pending"; // Partial pointer needs repair.
+      if (other.Item.captureArtifactId === row.captureArtifactId
+        || (row.fileArtifactId && other.Item.fileArtifactId === row.fileArtifactId)) {
+        return "pending";
+      }
+    }
     await this.objects.purgeVersions(providerInputsObjectKey(row.candidateId,
       row.runId, row.captureArtifactId), true);
     if (row.fileArtifactId) await this.objects.purgeVersions(
