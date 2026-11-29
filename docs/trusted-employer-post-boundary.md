@@ -21,11 +21,14 @@ The intended sequence is:
    journal's reserved, create-only object key; its attestation hashes those same
    plaintext bytes. It then invokes the trusted verifier from PR #313.
 
-The browser can supply form data and session cookies, so the sender must compare
-the request to the reviewed form and approved job seeker facts before sending.
-It must cap form bytes, cookies, response bytes, and time, and avoid logging
-these values. The current contract caps bytes and header shape but **does not
-yet validate applicant fields or implement a provider response parser**.
+The browser can supply form data and session cookies. The capture contract now
+requires an exact approved-form manifest comparison before the permanent send
+claim. It rejects changed or extra answers, changed uploaded bytes and
+unreviewed cookies, but no trusted manifest loader/writer or transactional
+manifest fence exists. A production sender must reserialize validated fields
+to avoid multipart parser differences. See
+`docs/approved-employer-form-boundary.md`. The provider response parser also
+remains unimplemented.
 
 `DynamoTrustedEmployerBinding` now defines a fail-closed staging read of the
 capture authorization. It requires a current run, started reviewed task,
