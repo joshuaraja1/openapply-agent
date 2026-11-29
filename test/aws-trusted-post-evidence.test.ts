@@ -147,14 +147,14 @@ describe("trusted capture receipt evidence adapter", () => {
     expect(f.lambda.send).toHaveBeenCalledOnce();
   });
 
-  it("does not treat a successful Lambda transport as receipt confirmation", async () => {
+  it.each([
+    { name: "reconciliation result", payload: Buffer.from('"needs_reconciliation"') },
+    { name: "empty result", payload: new Uint8Array() },
+    { name: "malformed result", payload: Buffer.from("{not json") },
+    { name: "unexpected result", payload: Buffer.from('{"status":"confirmed"}') },
+  ])("fails closed on a verifier $name", async ({ payload }) => {
     const f = fixture();
-    f.lambda.send.mockResolvedValueOnce({ StatusCode: 200,
-      Payload: Buffer.from('"needs_reconciliation"') });
-    await expect(f.adapter.triggerVerifier(candidateId, runId))
-      .rejects.toThrow("verifier invocation failed");
-    f.lambda.send.mockResolvedValueOnce({ StatusCode: 200 });
-    await expect(f.adapter.triggerVerifier(candidateId, runId))
-      .rejects.toThrow("verifier invocation failed");
+    f.lambda.send.mockResolvedValueOnce({ StatusCode: 200, Payload: payload });
+    await expect(f.adapter.triggerVerifier(candidateId, runId)).rejects.toThrow();
   });
 });

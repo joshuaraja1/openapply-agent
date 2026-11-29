@@ -191,6 +191,17 @@ describe("trusted employer POST capture contract", () => {
     expect(f.ports.attestCreateOnly).not.toHaveBeenCalled();
   });
 
+  it("keeps a sent application in reconciliation when the verifier does not confirm", async () => {
+    const f = fixture();
+    f.ports.triggerVerifier = vi.fn(async () => {
+      throw new Error("Trusted receipt verifier did not confirm the exact job");
+    });
+    expect(await captureTrustedGreenhousePost(request(), f.ports)).toBe("needs_reconciliation");
+    expect(await captureTrustedGreenhousePost(request(), f.ports)).toBe("needs_reconciliation");
+    expect(f.ports.sendOnce).toHaveBeenCalledOnce();
+    expect(f.ports.triggerVerifier).toHaveBeenCalledOnce();
+  });
+
   it("does not attest a redirect, wrong-job confirmation, or missing confirmation", async () => {
     const redirect = fixture();
     redirect.ports.sendOnce = vi.fn(async () => ({ status: 302, url,
