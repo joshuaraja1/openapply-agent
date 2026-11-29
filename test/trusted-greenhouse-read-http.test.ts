@@ -22,7 +22,7 @@ const event: PrivateReadEvent = { httpMethod: "GET",
   requestContext: { identity: { vpceId: config.privateVpceId,
     userArn: `arn:aws:sts::123456789012:assumed-role/openapply-reviewed-task/${taskId}` } } };
 const task = { candidateId, runId, taskArn, taskDefinitionArn, state: "started",
-  purpose: "provider-read" };
+  purpose: "provider-read", taskRoleArn: roleArn, expiresAt: 1_900_000_000 };
 const db = { send: vi.fn(async (_command: unknown) => ({ Item: task })) };
 const binding: TrustedGreenhouseReadBinding = { candidateId, runId, leaseToken,
   taskArn, taskDefinitionArn, subjectId: "subject", jobKey: `JOB#${"f".repeat(64)}`,
@@ -66,6 +66,7 @@ describe("private Greenhouse read adapter", () => {
     ["different cluster", event, { ...task,
       taskArn: `arn:aws:ecs:us-east-1:123456789012:task/other-cluster/${taskId}` }],
     ["wrong definition", event, { ...task, taskDefinitionArn: taskDefinitionArn.replace(":7", ":8") }],
+    ["wrong stored role", event, { ...task, taskRoleArn: "arn:aws:iam::123456789012:role/other" }],
     ["not started", event, { ...task, state: "stopped" }],
     ["wrong purpose", event, { ...task, purpose: "browser" }],
   ])("rejects %s", async (_name, attempted, stored) => {
