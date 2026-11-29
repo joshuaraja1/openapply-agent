@@ -50,12 +50,10 @@ function exactClassicGreenhousePost(raw: string, employerId: string,
   requisitionId: string): boolean {
   try {
     const url = new URL(raw);
-    const parts = url.pathname.split("/").filter(Boolean);
     return url.protocol === "https:"
       && ["boards.greenhouse.io", "job-boards.greenhouse.io"].includes(url.hostname)
       && !url.port && !url.username && !url.password && !url.search && !url.hash
-      && parts.length === 4 && parts[0]!.toLowerCase() === employerId.toLowerCase()
-      && parts[1] === "jobs" && parts[2] === requisitionId && parts[3] === "apply";
+      && url.pathname === `/${employerId}/jobs/${requisitionId}/apply`;
   } catch { return false; }
 }
 

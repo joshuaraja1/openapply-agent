@@ -101,6 +101,10 @@ describe("trusted employer POST binding", () => {
       change: { postUrl: "https://boards.greenhouse.io/acme/jobs/654321/apply" } },
     { name: "cross-host action", key: `REVIEWED_FORM_ACTION#${runId}`,
       change: { postUrl: "https://boards.greenhouse.io.evil.test/acme/jobs/123456/apply" } },
+    { name: "ambiguous slash in action", key: `REVIEWED_FORM_ACTION#${runId}`,
+      change: { postUrl: "https://boards.greenhouse.io/acme//jobs/123456/apply" } },
+    { name: "encoded action path", key: `REVIEWED_FORM_ACTION#${runId}`,
+      change: { postUrl: "https://boards.greenhouse.io/%61cme/jobs/123456/apply" } },
     { name: "old form action", key: `REVIEWED_FORM_ACTION#${runId}`,
       change: { expiresAtEpoch: nowEpoch } },
     { name: "changed lead", key: "VERIFIED", change: { provenance: {
