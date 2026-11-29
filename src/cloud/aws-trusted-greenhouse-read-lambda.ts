@@ -1,0 +1,27 @@
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import { DynamoTrustedGreenhouseReadBinding } from "./trusted-greenhouse-read.js";
+import { handlePrivateGreenhouseRead, type PrivateReadEvent } from
+  "./trusted-greenhouse-read-http.js";
+
+/** This Lambda has one private AWS_IAM API route. Its network and function
+ * resource policies must exclude direct browser-task Lambda invocation. */
+export async function handler(event: PrivateReadEvent) {
+  const ledger = process.env.RUN_LEDGER_TABLE_NAME;
+  const entitlements = process.env.ENTITLEMENT_TABLE_NAME;
+  const taskDefinitionArn = process.env.REVIEWED_TASK_DEFINITION_ARN;
+  const taskRoleArn = process.env.REVIEWED_TASK_ROLE_ARN;
+  const clusterArn = process.env.REVIEWED_CLUSTER_ARN;
+  const vpceId = process.env.PRIVATE_EXECUTE_API_VPCE_ID;
+  const reviewers = process.env.REVIEWED_OPERATOR_IDS?.split(",").map(value => value.trim())
+    .filter(Boolean);
+  if (!ledger || !entitlements || !taskDefinitionArn || !taskRoleArn || !clusterArn || !vpceId
+    || !reviewers?.length) throw new Error("Private Greenhouse reader unavailable");
+  const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+  const binding = new DynamoTrustedGreenhouseReadBinding(db, ledger, entitlements,
+    taskDefinitionArn, reviewers);
+  return handlePrivateGreenhouseRead(event, db, { ledgerTable: ledger,
+    reviewedTaskRoleArn: taskRoleArn, reviewedTaskDefinitionArn: taskDefinitionArn,
+    reviewedClusterArn: clusterArn,
+    privateVpceId: vpceId }, binding.load.bind(binding), fetch);
+}

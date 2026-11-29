@@ -44,23 +44,26 @@ export async function handleHttpApiEvent(event: HttpApiEvent, runtime: Runtime,
     || event.rawPath === "/api/applications/runs"
     || event.rawPath === "/api/applications/reviewed-retry"
     || event.rawPath === "/api/applications/handoffs"
+    || event.rawPath === "/api/applications/question-approvals"
     || event.rawPath === "/api/candidates/onboarding"
     || event.rawPath === "/api/candidates/plan"
     || event.rawPath === "/api/candidates/delete"
     || event.rawPath === "/api/candidates/deletion-status"
     || event.rawPath === "/api/jobs/matches";
   if (browserRoute && method === "OPTIONS") {
+    const questionApproval = event.rawPath === "/api/applications/question-approvals";
+    const readOnly = event.rawPath === "/api/jobs/matches"
+      || event.rawPath === "/api/applications/handoffs";
+    const allowedMethods = questionApproval ? "GET, POST" : readOnly ? "GET" : "POST";
     const requestedHeaders = (header("access-control-request-headers") ?? "")
       .split(",").map(value => value.trim().toLowerCase()).filter(Boolean);
     const allowed = header("origin") === origin.origin
-      && header("access-control-request-method") === ((event.rawPath === "/api/jobs/matches"
-        || event.rawPath === "/api/applications/handoffs") ? "GET" : "POST")
+      && allowedMethods.split(", ").includes(header("access-control-request-method") ?? "")
       && requestedHeaders.every(value => value === "authorization" || value === "content-type");
     return { statusCode: allowed ? 204 : 403,
       headers: allowed ? {
         "access-control-allow-origin": origin.origin,
-        "access-control-allow-methods": (event.rawPath === "/api/jobs/matches"
-          || event.rawPath === "/api/applications/handoffs") ? "GET" : "POST",
+        "access-control-allow-methods": allowedMethods,
         "access-control-allow-headers": "authorization, content-type",
         "access-control-max-age": "300",
         vary: "Origin",

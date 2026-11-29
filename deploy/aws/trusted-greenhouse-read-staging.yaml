@@ -1,0 +1,268 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disabled private IAM-authenticated Greenhouse GET/HEAD read route. No employer POST.
+
+Parameters:
+  EnableTrustedRead:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  VpcId: { Type: String, Default: '' }
+  ReviewedTaskSubnetId: { Type: String, Default: '' }
+  ReviewedTaskSecurityGroupId: { Type: String, Default: '' }
+  GatewayNatSubnetId: { Type: String, Default: '' }
+  ReviewedTaskRoleArn: { Type: String, Default: '' }
+  ReviewedTaskDefinitionArn: { Type: String, Default: '' }
+  ReviewedClusterArn: { Type: String, Default: '' }
+  ReviewedOperatorIds: { Type: String, Default: '' }
+  RunLedgerTableName:
+    Type: String
+    Default: openapply-staging-run-ledger
+    AllowedValues: [openapply-staging-run-ledger]
+  EntitlementTableName: { Type: String, Default: '' }
+  LambdaCodeBucket: { Type: String, Default: '' }
+  LambdaCodeKey: { Type: String, Default: '' }
+
+Conditions:
+  Enabled: !Equals [!Ref EnableTrustedRead, 'true']
+
+Rules:
+  EnabledConfiguration:
+    RuleCondition: !Equals [!Ref EnableTrustedRead, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref VpcId, '']]
+        AssertDescription: VPC is required.
+      - Assert: !Not [!Equals [!Ref ReviewedTaskSubnetId, '']]
+        AssertDescription: Reviewed isolated subnet is required.
+      - Assert: !Not [!Equals [!Ref ReviewedTaskSecurityGroupId, '']]
+        AssertDescription: Reviewed task security group is required.
+      - Assert: !Not [!Equals [!Ref GatewayNatSubnetId, '']]
+        AssertDescription: Dedicated NAT subnet for allowlisted employer GET is required.
+      - Assert: !Not [!Equals [!Ref ReviewedTaskRoleArn, '']]
+        AssertDescription: Exact reviewed task role is required.
+      - Assert: !Not [!Equals [!Ref ReviewedTaskDefinitionArn, '']]
+        AssertDescription: Exact reviewed task definition is required.
+      - Assert: !Not [!Equals [!Ref ReviewedClusterArn, '']]
+        AssertDescription: Exact reviewed ECS cluster is required.
+      - Assert: !Not [!Equals [!Ref ReviewedOperatorIds, '']]
+        AssertDescription: Reviewed permit issuer identities are required.
+      - Assert: !Not [!Equals [!Ref EntitlementTableName, '']]
+        AssertDescription: Trusted entitlement table is required.
+      - Assert: !Not [!Equals [!Ref LambdaCodeBucket, '']]
+        AssertDescription: Reviewed Lambda artifact bucket is required.
+      - Assert: !Not [!Equals [!Ref LambdaCodeKey, '']]
+        AssertDescription: Reviewed Lambda artifact key is required.
+
+Resources:
+  ApiEndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: Enabled
+    Properties:
+      GroupDescription: Private Greenhouse read API endpoint, reviewed tasks only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId: !Ref ReviewedTaskSecurityGroupId
+      SecurityGroupEgress:
+        - { IpProtocol: '-1', CidrIp: 127.0.0.1/32 }
+
+  ReviewedTaskToApiEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: Enabled
+    Properties:
+      GroupId: !Ref ReviewedTaskSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      DestinationSecurityGroupId: !GetAtt ApiEndpointSecurityGroup.GroupId
+
+  PrivateApiEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.execute-api'
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref ReviewedTaskSubnetId]
+      SecurityGroupIds: [!GetAtt ApiEndpointSecurityGroup.GroupId]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !Ref ReviewedTaskRoleArn }
+            Action: execute-api:Invoke
+            Resource: '*'
+
+  ReadLambdaSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: Enabled
+    Properties:
+      GroupDescription: Trusted read Lambda outbound HTTPS through the NAT subnet
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+
+  ReadLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: Enabled
+    Properties:
+      LogGroupName: /openapply/staging/trusted-greenhouse-read
+      RetentionInDays: 14
+
+  ReadRole:
+    Type: AWS::IAM::Role
+    Condition: Enabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ExactReadOnlyLedgerAndEntitlement
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerTableName}'
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EntitlementTableName}'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt ReadLogGroup.Arn
+              - Effect: Allow
+                Action: [ec2:CreateNetworkInterface, ec2:DescribeNetworkInterfaces, ec2:DeleteNetworkInterface]
+                Resource: '*'
+
+  ReadLambda:
+    Type: AWS::Lambda::Function
+    Condition: Enabled
+    Properties:
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Code: { S3Bucket: !Ref LambdaCodeBucket, S3Key: !Ref LambdaCodeKey }
+      Role: !GetAtt ReadRole.Arn
+      MemorySize: 256
+      Timeout: 25
+      VpcConfig:
+        SecurityGroupIds: [!GetAtt ReadLambdaSecurityGroup.GroupId]
+        SubnetIds: [!Ref GatewayNatSubnetId]
+      Environment:
+        Variables:
+          RUN_LEDGER_TABLE_NAME: !Ref RunLedgerTableName
+          ENTITLEMENT_TABLE_NAME: !Ref EntitlementTableName
+          REVIEWED_TASK_ROLE_ARN: !Ref ReviewedTaskRoleArn
+          REVIEWED_TASK_DEFINITION_ARN: !Ref ReviewedTaskDefinitionArn
+          REVIEWED_CLUSTER_ARN: !Ref ReviewedClusterArn
+          PRIVATE_EXECUTE_API_VPCE_ID: !Ref PrivateApiEndpoint
+          REVIEWED_OPERATOR_IDS: !Ref ReviewedOperatorIds
+
+  PrivateApi:
+    Type: AWS::ApiGateway::RestApi
+    Condition: Enabled
+    Properties:
+      Name: openapply-staging-trusted-greenhouse-read
+      EndpointConfiguration:
+        Types: [PRIVATE]
+        VpcEndpointIds: [!Ref PrivateApiEndpoint]
+      Policy:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !Ref ReviewedTaskRoleArn }
+            Action: execute-api:Invoke
+            Resource: execute-api:/*
+            Condition:
+              StringEquals:
+                aws:SourceVpce: !Ref PrivateApiEndpoint
+
+  GreenhouseResource:
+    Type: AWS::ApiGateway::Resource
+    Condition: Enabled
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ParentId: !GetAtt PrivateApi.RootResourceId
+      PathPart: greenhouse
+  CandidateResource:
+    Type: AWS::ApiGateway::Resource
+    Condition: Enabled
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ParentId: !Ref GreenhouseResource
+      PathPart: '{candidateId}'
+  RunResource:
+    Type: AWS::ApiGateway::Resource
+    Condition: Enabled
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ParentId: !Ref CandidateResource
+      PathPart: '{runId}'
+
+  ReadGet:
+    Type: AWS::ApiGateway::Method
+    Condition: Enabled
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ResourceId: !Ref RunResource
+      HttpMethod: GET
+      AuthorizationType: AWS_IAM
+      RequestParameters: { method.request.querystring.leaseToken: true }
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ReadLambda.Arn}/invocations'
+  ReadHead:
+    Type: AWS::ApiGateway::Method
+    Condition: Enabled
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ResourceId: !Ref RunResource
+      HttpMethod: HEAD
+      AuthorizationType: AWS_IAM
+      RequestParameters: { method.request.querystring.leaseToken: true }
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ReadLambda.Arn}/invocations'
+
+  ReadApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Condition: Enabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ReadLambda
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateApi}/*/*/greenhouse/*'
+
+  ReadDeployment:
+    Type: AWS::ApiGateway::Deployment
+    Condition: Enabled
+    DependsOn: [ReadGet, ReadHead]
+    Properties:
+      RestApiId: !Ref PrivateApi
+  ReadStage:
+    Type: AWS::ApiGateway::Stage
+    Condition: Enabled
+    Properties:
+      StageName: staging
+      RestApiId: !Ref PrivateApi
+      DeploymentId: !Ref ReadDeployment
+      MethodSettings:
+        - { ResourcePath: '/*', HttpMethod: '*', ThrottlingBurstLimit: 2, ThrottlingRateLimit: 1,
+            MetricsEnabled: true }
+
+Outputs:
+  ApiExecutionArn:
+    Condition: Enabled
+    Value: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateApi}'
+  PrivateBaseUrl:
+    Condition: Enabled
+    Value: !Sub 'https://${PrivateApi}-${PrivateApiEndpoint}.execute-api.${AWS::Region}.amazonaws.com/staging'
+  EndpointId:
+    Condition: Enabled
+    Value: !Ref PrivateApiEndpoint

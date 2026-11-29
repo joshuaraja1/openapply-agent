@@ -23,6 +23,13 @@ export interface TrustedQuestionPrompt {
   formFingerprint: string;
   questionFingerprint: string;
   questionText: string;
+  control: {
+    name: string; id: string | null;
+    kind: "text" | "textarea" | "select" | "radio" | "checkbox" | "file";
+    inputType: string | null; multiple: boolean; accept: string | null;
+    group: string | null; label: string; required: boolean;
+    choices: readonly { id: string | null; label: string; value: string }[];
+  };
   capturedAtEpoch: number;
   expiresAtEpoch: number;
   consentVersion: number;

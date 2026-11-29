@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { officialJobKey, type OfficialJobIdentity } from "./durable-journal.js";
 import type { HostedEntitlement } from "../hosted/entitlement.js";
-import { matchesApprovedEmployerForm,
-  type ApprovedEmployerFormManifest } from "./approved-employer-form.js";
+import type { ApprovedEmployerFormManifest } from "./approved-employer-form.js";
+import { canonicalApprovedEmployerPayload } from "./approved-employer-form-payload.js";
 
 const MAX_FORM_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 32 * 1024;
@@ -121,16 +121,18 @@ export async function captureTrustedGreenhousePost(request: InterceptedEmployerP
       throw new Error("Employer POST is not bound to an authorized run");
     }
     const manifest = await ports.loadApprovedFormManifest(binding);
-    if (!manifest || !await matchesApprovedEmployerForm(intercepted, binding, manifest)) {
+    const approved = manifest
+      ? await canonicalApprovedEmployerPayload(intercepted, binding, manifest) : null;
+    if (!approved) {
       throw new Error("Employer POST does not match approved form data");
     }
-    if (!await ports.claimOneSend(binding)) return "needs_reconciliation";
-
-    // A claim is never released. Every error or timeout after this point is
-    // ambiguous and requires reconciliation rather than a second employer POST.
     try {
-      const response = await ports.sendOnce(binding.postUrl, formBytes,
-        intercepted.contentType, intercepted.cookie);
+      if (!await ports.claimOneSend(binding)) return "needs_reconciliation";
+
+      // A claim is never released. Every error or timeout after this point is
+      // ambiguous and requires reconciliation rather than a second employer POST.
+      const response = await ports.sendOnce(binding.postUrl, approved.body,
+        approved.contentType, intercepted.cookie);
       if (!Number.isInteger(response.status) || response.status < 200 || response.status >= 300
         || response.url !== binding.postUrl || response.body.byteLength > MAX_RESPONSE_BYTES) {
         return "needs_reconciliation";
@@ -153,6 +155,8 @@ export async function captureTrustedGreenhousePost(request: InterceptedEmployerP
       }
     } catch {
       return "needs_reconciliation";
+    } finally {
+      approved.body.fill(0);
     }
   } finally {
     formBytes.fill(0);

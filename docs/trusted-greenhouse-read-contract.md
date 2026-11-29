@@ -1,18 +1,22 @@
 # Trusted Greenhouse posting read contract
 
-Status: **unwired**. `src/cloud/trusted-greenhouse-read.ts` defines the next
-read-only boundary for the separate private gateway. It does not turn the
-synthetic gateway into an employer proxy, deploy any task, or allow employer
-POST. The staging launcher remains on the preview task.
+Status: **deployment disabled**. `src/cloud/trusted-greenhouse-read.ts` defines
+the read-only binding, and `src/cloud/trusted-greenhouse-read-http.ts` adds an
+AWS_IAM caller adapter. `deploy/aws/trusted-greenhouse-read-staging.yaml`
+defines a private REST API and Lambda read route, disabled by default. Nothing
+is deployed by this change, and the staging launcher remains on the preview
+task. There is no employer POST route.
 
 The reviewed browser may request `GET` or `HEAD` for the official job posting
 by exact run and current lease. It may not provide a destination URL, headers,
-cookies, body, or response parser. A gateway adapter must authenticate the
-calling ECS **task instance** independently of request JSON and pass its
-candidate, run, task definition, and task ARN to this contract. The adapter
-must also have a private listener that only the reviewed browser security
-group can reach. The current synthetic drill token is not a production task
-identity and must not be reused for this route.
+cookies, body, or response parser. The new adapter reads the caller's
+AWS_IAM-authenticated assumed-role ARN and VPC endpoint ID from API Gateway's
+request context, extracts the ECS task session ID, and matches it to the
+strongly read `TASK#<run>` record. It rejects another role, task instance,
+definition, endpoint, or run. Browser-supplied headers and ARN claims have no
+identity authority. The private API permits only the reviewed task role,
+source endpoint, and IAM-signed GET/HEAD methods. The current synthetic drill
+token is not reused.
 
 Before fetching, the trusted reader checks a live, exact run, launched
 dispatch, started reviewed task instance, granted consent, unexpired lease,
@@ -27,12 +31,30 @@ It rechecks the binding before releasing bytes so an observed revocation or
 replacement during the fetch suppresses the response. It does not forward a
 browser cookie or persist a response as a submission receipt.
 
-Before deployment, implement and review the authenticated task adapter,
-gateway IAM/secret distribution, request budget and rate limits, TLS to the
-private listener, and an explicit resource policy for any additional site
-assets. Browser scripts, XHR, WebSockets, arbitrary hosts, and any POST must
-remain denied. Run the isolated-subnet synthetic drill and direct-socket
-denial first, then a consented read-only Greenhouse posting validation. A
-separate claimed one-send transport, fact-backed manifest, exact employer
-response fixture, and independent receipt verifier are required before any
-real application submission.
+The Lambda returns strict UTF-8 HTML text through the REST proxy integration;
+invalid UTF-8 is denied instead of exposing a base64 payload. The private API
+template provisions HTTPS through an `execute-api` VPC endpoint and one Lambda
+in a NAT subnet. It applies a small stage request budget and exposes only the
+official posting HTML. Its outbound security group allows HTTPS; the code
+pins the exact Greenhouse host and path, rejects redirects, and never sends
+employer POST. **Enabling this stack grants the reviewed task role read-route
+access** through the API resource and endpoint policies. A separate task-role
+identity-policy update is not an activation gate for a same-account API.
+
+Before deployment, run the isolated-subnet synthetic drill and direct-socket
+denial, verify the chosen NAT subnet's route and the private endpoint policy,
+build the reviewed Lambda artifact, and inspect a change set. Keep
+`EnableTrustedRead=false` until the role, endpoint, network, task definition,
+and source artifact are ready together. Test
+wrong task, role, endpoint, method, expired lease, consent revocation, paid
+revocation, and a consented read-only Greenhouse posting. The browser's signed
+client invocation still needs wiring. Browser scripts, XHR, WebSockets,
+arbitrary hosts, and employer POST remain denied. A separate claimed one-send
+transport, fact-backed manifest, exact employer response fixture, and
+independent receipt verifier are required before any real application
+submission.
+
+AWS documents [ECS task-role sessions](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/security-iam-roles.html),
+[API Gateway private REST APIs](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-private-apis.html),
+and the private `$context.identity.vpceId` and IAM
+`$context.identity.userArn` [context fields](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-variables-for-access-logging.html).
