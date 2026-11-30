@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { isIPv4 } from "node:net";
+import type { SiteBrowserRelayScope } from "../hosted/site-browser-relay-http.js";
 import { DescribeTasksCommand, ListTasksCommand, RunTaskCommand, StopTaskCommand,
   type ECSClient, type Task } from "@aws-sdk/client-ecs";
 import type { SiteConnectIntent } from "./aws-site-connect-intent.js";
@@ -10,7 +12,7 @@ type SiteBrowserTaskConfig = {
   privateSubnet: string;
   securityGroup: string;
 };
-type HandoffScope = Pick<SiteConnectIntent, "candidateId" | "handoffId" | "siteHost" | "expiresAtEpoch">;
+type HandoffScope = Pick<SiteConnectIntent, "candidateId" | "handoffId" | "siteHost">;
 
 export class AwsSiteBrowserTasks {
   private readonly taskPrefix: string;
@@ -35,6 +37,37 @@ export class AwsSiteBrowserTasks {
   private ownsTask(task: Task, scope: HandoffScope): boolean {
     return !!task.taskArn?.startsWith(this.taskPrefix) && task.clusterArn === this.config.clusterArn
       && task.taskDefinitionArn === this.config.taskDefinitionArn && task.startedBy === this.startedBy(scope);
+  }
+
+  /** Resolve the one running task recorded in the intent. The IP comes
+   * from ECS attachments and is never accepted from a relay request. */
+  async relayAddress(scope: SiteBrowserRelayScope): Promise<string> {
+    if (!scope.ownerTaskArn.startsWith(this.taskPrefix)) throw new Error("Browser task is outside the private cluster");
+    const result = await this.ecs.send(new DescribeTasksCommand({
+      cluster: this.config.clusterArn, tasks: [scope.ownerTaskArn],
+    }));
+    const task = result.tasks?.[0];
+    if (result.failures?.length || result.tasks?.length !== 1 || !task
+      || task.taskArn !== scope.ownerTaskArn || !this.ownsTask(task, scope)
+      || task.lastStatus !== "RUNNING" || task.desiredStatus !== "RUNNING") {
+      throw new Error("Private browser task is unavailable");
+    }
+    const network = task.attachments?.filter(item => item.type === "ElasticNetworkInterface");
+    const attachment = network?.[0];
+    if (network?.length !== 1 || !attachment || attachment.status !== "ATTACHED") {
+      throw new Error("Private browser task attachment is unavailable");
+    }
+    const values = (name: string) => attachment.details?.filter(detail => detail.name === name)
+      .map(detail => detail.value) ?? [];
+    const subnets = values("subnetId");
+    const addresses = values("privateIPv4Address");
+    const address = addresses[0];
+    if (subnets.length !== 1 || subnets[0] !== this.config.privateSubnet
+      || addresses.length !== 1 || !address || !isIPv4(address)
+      || !/^(?:10\.|192\.168\.|172\.(?:1[6-9]|2[0-9]|3[01])\.)/.test(address)) {
+      throw new Error("Private browser task address is unavailable");
+    }
+    return address;
   }
 
   /** The caller must check the account and reserve the exact intent first.

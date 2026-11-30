@@ -11,11 +11,13 @@ const taskArn = z.string().regex(
 // AWS Lambda can run for 15 minutes. A save started just before consent
 // expiry must finish or be terminated before cleanup can purge its S3 key.
 const SAVE_DRAIN_SECONDS = 15 * 60 + 60;
+const certificateFingerprint = z.string().regex(/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/);
 const rowSchema = z.strictObject({ pk: z.string(), sk: z.string(),
   candidateId: uuid, handoffId: uuid, siteHost: z.string(),
   state: z.enum(["pending", "consented", "saving", "aborting", "aborted", "saved"]), createdAtEpoch: z.number().int().positive(),
   expiresAtEpoch: z.number().int().positive(), ttlEpoch: z.number().int().positive(),
-  ownerTaskArn: taskArn.optional(), capturePublicKey: z.string().optional(),
+  ownerTaskArn: taskArn.optional(), ownerRelayFingerprint: certificateFingerprint.optional(),
+  capturePublicKey: z.string().optional(),
   captureNonce: z.string().optional(), consentedAtEpoch: z.number().int().positive().optional(),
   artifactId: uuid.optional(), savedAtEpoch: z.number().int().positive().optional(),
   lifecycleState: z.literal("SAVING").optional(),
@@ -73,6 +75,7 @@ export class DynamoSiteConnectIntents {
       || (row.state === "pending" && (row.consentedAtEpoch !== undefined || row.artifactId !== undefined))
       || (!!row.ownerTaskArn !== !!row.capturePublicKey
         || !!row.ownerTaskArn !== !!row.captureNonce)
+      || (row.ownerRelayFingerprint !== undefined && !row.ownerTaskArn)
       || (row.capturePublicKey !== undefined
         && parseSiteCapturePublicKey(row.capturePublicKey) !== row.capturePublicKey)
       || (row.captureNonce !== undefined
@@ -117,6 +120,23 @@ export class DynamoSiteConnectIntents {
       ExpressionAttributeValues: { ":candidate": candidateId, ":handoff": handoffId,
         ":pending": "pending", ":task": ownerTaskArn, ":key": capturePublicKey,
         ":nonce": captureNonce, ":now": nowEpoch } }));
+  }
+
+  /** The private bootstrap service must verify ECS task identity before
+   * invoking this method. The fingerprint fences private ENI reassignment. */
+  async bindOwnerRelayCertificate(candidateId: string, handoffId: string,
+    ownerTaskArn: string, fingerprint: string, nowEpoch = Math.floor(Date.now() / 1000)): Promise<void> {
+    const lookup = key(candidateId, handoffId);
+    await this.db.send(new UpdateCommand({ TableName: this.table, Key: lookup,
+      UpdateExpression: "SET ownerRelayFingerprint=:fingerprint",
+      ConditionExpression: "candidateId=:candidate AND handoffId=:handoff AND ownerTaskArn=:task "
+        + "AND #state=:pending AND expiresAtEpoch>:now "
+        + "AND (attribute_not_exists(ownerRelayFingerprint) OR ownerRelayFingerprint=:fingerprint)",
+      ExpressionAttributeNames: { "#state": "state" },
+      ExpressionAttributeValues: { ":candidate": candidateId, ":handoff": handoffId,
+        ":task": taskArn.parse(ownerTaskArn), ":fingerprint": certificateFingerprint.parse(fingerprint),
+        ":pending": "pending", ":now": nowEpoch },
+    }));
   }
 
   /** Called only after the signed-in job seeker explicitly clicks Save on the
