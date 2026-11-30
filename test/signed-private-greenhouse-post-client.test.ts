@@ -32,14 +32,27 @@ describe("signed private Greenhouse sender client", () => {
     expect(fetcher).toHaveBeenCalledOnce();
   });
 
-  it("treats 202 as reconciliation and refuses redirects or other responses", async () => {
+  it("treats every ambiguous post-dispatch response as reconciliation", async () => {
     const target = `${config.privateBaseUrl}/greenhouse/${post.candidateId}/${post.runId}`;
     const fetcher = vi.fn(async () => ({ status: 202, url: target, body: null } as Response));
     expect(await sendInterceptedGreenhousePost(config, post,
       { credentials, fetcher: fetcher as typeof fetch })).toBe("needs_reconciliation");
     fetcher.mockResolvedValue({ status: 302, url: target, body: null } as Response);
-    await expect(sendInterceptedGreenhousePost(config, post,
-      { credentials, fetcher: fetcher as typeof fetch })).rejects.toThrow("response was rejected");
+    expect(await sendInterceptedGreenhousePost(config, post,
+      { credentials, fetcher: fetcher as typeof fetch })).toBe("needs_reconciliation");
+    fetcher.mockResolvedValue({ status: 500, url: target, body: null } as Response);
+    expect(await sendInterceptedGreenhousePost(config, post,
+      { credentials, fetcher: fetcher as typeof fetch })).toBe("needs_reconciliation");
+    fetcher.mockResolvedValue({ status: 204, url: "https://wrong.example/staging", body: null } as Response);
+    expect(await sendInterceptedGreenhousePost(config, post,
+      { credentials, fetcher: fetcher as typeof fetch })).toBe("needs_reconciliation");
+  });
+
+  it("treats a lost private sender response as reconciliation, never a retry signal", async () => {
+    const fetcher = vi.fn(async () => { throw new Error("connection reset after dispatch"); });
+    expect(await sendInterceptedGreenhousePost(config, post,
+      { credentials, fetcher: fetcher as typeof fetch })).toBe("needs_reconciliation");
+    expect(fetcher).toHaveBeenCalledOnce();
   });
 
   it("rejects a changed private endpoint without network access", async () => {

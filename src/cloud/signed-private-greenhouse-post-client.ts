@@ -54,13 +54,18 @@ export async function sendInterceptedGreenhousePost(config: PrivateGreenhousePos
       hostname: base.hostname, path,
       headers: { host: base.hostname, "content-type": "application/json",
         "x-amz-content-sha256": createHash("sha256").update(bytes).digest("hex") }, body: bytes });
-    const response = await (ports.fetcher ?? fetch)(target, { method: "POST",
-      headers: signed.headers, body: bytes, redirect: "manual", credentials: "omit",
-      cache: "no-store", signal: AbortSignal.timeout(20_000) });
-    await response.body?.cancel().catch(() => {});
-    if (response.url !== target.href || (response.status !== 204 && response.status !== 202)) {
-      throw new Error("Private Greenhouse sender response was rejected");
-    }
-    return response.status === 204 ? "captured" : "needs_reconciliation";
+    // Once fetch starts, a timeout or rejected response cannot prove that the
+    // private sender did not claim and send the employer POST. Never surface
+    // such an outcome as an ordinary retryable browser failure.
+    try {
+      const response = await (ports.fetcher ?? fetch)(target, { method: "POST",
+        headers: signed.headers, body: bytes, redirect: "manual", credentials: "omit",
+        cache: "no-store", signal: AbortSignal.timeout(20_000) });
+      await response.body?.cancel().catch(() => {});
+      if (response.url !== target.href || (response.status !== 204 && response.status !== 202)) {
+        return "needs_reconciliation";
+      }
+      return response.status === 204 ? "captured" : "needs_reconciliation";
+    } catch { return "needs_reconciliation"; }
   } finally { bytes.fill(0); }
 }
