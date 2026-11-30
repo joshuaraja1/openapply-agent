@@ -3,6 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#2458b1">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/openapply-icon.svg" type="image/svg+xml">
   <title>OpenApply staging sign-in</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/login.js"></script>
@@ -104,6 +107,16 @@
       <div class="actions">
         <button id="jobs-refresh" type="button" class="secondary">Refresh matches</button>
         <button id="jobs-more" type="button" class="secondary" hidden>More jobs</button>
+      </div>
+    </section>
+    <section id="application-board" hidden aria-labelledby="application-board-heading">
+      <h2 id="application-board-heading">Your applications</h2>
+      <p class="note">Online application history. A run is submitted only when an exact employer receipt has been verified.</p>
+      <p id="application-board-status" role="status" aria-live="polite"></p>
+      <div id="application-board-list"></div>
+      <div class="actions">
+        <button id="application-board-refresh" type="button" class="secondary">Refresh status</button>
+        <button id="application-board-more" type="button" class="secondary" hidden>More applications</button>
       </div>
     </section>
     <section id="application-handoffs" hidden aria-labelledby="handoffs-heading">

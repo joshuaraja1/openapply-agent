@@ -1,5 +1,5 @@
 const securityHeaders = {
-  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://*.amazoncognito.com; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' https://*.amazoncognito.com; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
   'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',
   'Cache-Control': 'no-store',
@@ -16,6 +16,7 @@ export default {
       const runCreation = url.pathname === '/api/applications/runs';
       const reviewedRetry = url.pathname === '/api/applications/reviewed-retry';
       const handoffs = url.pathname === '/api/applications/handoffs';
+      const board = url.pathname === '/api/applications/board';
       const questionApprovals = url.pathname === '/api/applications/question-approvals';
       const enqueue = url.pathname === '/api/applications/enqueue';
       const jobs = url.pathname === '/api/jobs/matches';
@@ -35,13 +36,14 @@ export default {
       if ((runCreation && env.APPLICATION_RUN_CREATION_ENABLED !== 'true')
         || (reviewedRetry && env.APPLICATION_REVIEWED_RETRY_ENABLED !== 'true')
         || (handoffs && env.APPLICATION_HANDOFF_REVIEW_ENABLED !== 'true')
+        || (board && env.APPLICATION_BOARD_ENABLED !== 'true')
         || (questionApprovals && env.QUESTION_APPROVAL_ENABLED !== 'true')
         || (enqueue && env.APPLICATION_ENQUEUE_ENABLED !== 'true')) {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }
-      const readOnly = jobs || handoffs || siteConnections
+      const readOnly = jobs || handoffs || board || siteConnections
         || (questionApprovals && request.method === 'GET');
-      if ((!onboarding && !plan && !deletion && !runCreation && !reviewedRetry && !handoffs
+      if ((!onboarding && !plan && !deletion && !runCreation && !reviewedRetry && !handoffs && !board
         && !questionApprovals && !enqueue && !jobs && !siteConnections && !siteConnectionAction
         && url.pathname !== '/api/billing/checkout')
         || (questionApprovals ? !['GET', 'POST'].includes(request.method)
@@ -67,6 +69,12 @@ export default {
         return new Response('Invalid page', { status: 400, headers: securityHeaders });
       }
       if (handoffs && url.search) return new Response('Invalid request', { status: 400, headers: securityHeaders });
+      if (board && ([...url.searchParams.keys()].some(key => key !== 'cursor')
+        || url.searchParams.getAll('cursor').length > 1
+        || (url.searchParams.has('cursor')
+          && !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(url.searchParams.get('cursor') ?? '')))) {
+        return new Response('Invalid cursor', { status: 400, headers: securityHeaders });
+      }
       if ((siteConnections || siteConnectionAction) && url.search) {
         return new Response('Invalid request', { status: 400, headers: securityHeaders });
       }
@@ -111,7 +119,7 @@ export default {
       let offset = 0;
       for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
       upstream.pathname = url.pathname;
-      if (jobs || (questionApprovals && readOnly)) upstream.search = url.search;
+      if (jobs || board || (questionApprovals && readOnly)) upstream.search = url.search;
       try {
         const response = await fetch(upstream, {
           method: readOnly ? 'GET' : 'POST', ...(readOnly ? {} : { body }), redirect: 'manual',
