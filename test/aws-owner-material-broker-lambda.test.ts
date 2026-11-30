@@ -8,6 +8,8 @@ import { officialJobKey } from "../src/cloud/durable-journal.js";
 import { greenhouseFormFingerprint } from "../src/browser/greenhouse-question-snapshot.js";
 import { canonicalProviderCapture, type ProviderCapturePayload }
   from "../src/cloud/provider-material-attestation.js";
+import { providerMaterialRecordSha256 }
+  from "../src/cloud/provider-material-operation-id.js";
 
 const candidateId = "11111111-1111-4111-8111-111111111111";
 const runId = "22222222-2222-4222-8222-222222222222";
@@ -226,13 +228,22 @@ describe("disabled owner material Lambda route dispatch", () => {
     expect((await send({ ...status, operationId: artifactId })).statusCode).toBe(403);
     expect((await send({ ...status, objectKey: "wrong" })).statusCode).toBe(403);
     expect(ports.vault.readProviderInputs).toHaveBeenCalledTimes(2);
-    const reserveStatus = { ...status, operationKind: "reserve-attempt" };
+    const recordSha256 = providerMaterialRecordSha256({ candidateId, runId,
+      leaseToken, attestationId });
+    const reserveStatus = { ...status, operationKind: "reserve-attempt",
+      recordSha256 };
     delete (reserveStatus as Partial<typeof status>).artifactId;
     delete (reserveStatus as Partial<typeof status>).objectKey;
     delete (reserveStatus as Partial<typeof status>).contentSha256;
-    expect(JSON.parse((await send(reserveStatus)).body)).toEqual({ result: { applied: true } });
+    const reserved = fake({ [attemptKey]: { ...attempt, recordSha256 } });
+    expect(JSON.parse((await handleAwsOwnerMaterialBrokerLambda({ ...readEvent,
+      body: JSON.stringify(reserveStatus) }, config, reserved as never, 1_999)).body))
+      .toEqual({ result: { applied: true } });
+    expect(JSON.parse((await handleAwsOwnerMaterialBrokerLambda({ ...readEvent,
+      body: JSON.stringify({ ...reserveStatus, recordSha256: "0".repeat(64) }) },
+    config, reserved as never, 1_999)).body)).toEqual({ result: { applied: false } });
     const committed = fake({
-      [attemptKey]: { ...attempt, state: "committed" },
+      [attemptKey]: { ...attempt, state: "committed", recordSha256 },
       [`PROVIDER_INPUTS_CURRENT#${runId}`]: { attestationId },
       [`PROVIDER_INPUTS#${runId}#${attestationId}`]: { state: "attested",
         candidateId, runId, leaseToken, attestationId, captureArtifactId: artifactId,

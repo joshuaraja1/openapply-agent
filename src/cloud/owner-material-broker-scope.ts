@@ -32,6 +32,7 @@ const operationSchema = z.discriminatedUnion("kind", [
     operationKind: z.enum(["reserve-attempt", "create-provider-inputs",
       "create-verified-pdf", "commit-materials"]),
     operationId: uuid, attestationId: uuid, captureArtifactId: uuid,
+    recordSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     artifactId: uuid.optional(), objectKey: z.string().optional(),
     contentSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     materialsSha256: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
@@ -66,6 +67,7 @@ export type OwnerMaterialBrokerOperation =
       leaseToken: string; taskArn: string; operationKind: "reserve-attempt"
         | "create-provider-inputs" | "create-verified-pdf" | "commit-materials";
       operationId: string; attestationId: string; captureArtifactId: string;
+      recordSha256?: string | undefined;
       artifactId?: string | undefined; objectKey?: string | undefined;
       contentSha256?: string | undefined;
       materialsSha256?: string | undefined };
@@ -102,12 +104,14 @@ export function authorizeOwnerMaterialOperation(binding: OwnerMaterialBrokerBind
       || operation.operationKind === "create-verified-pdf";
     if (create) {
       if (!operation.artifactId || !operation.objectKey || !operation.contentSha256
-        || operation.materialsSha256 !== undefined) throw new Error(secret);
+        || operation.materialsSha256 !== undefined
+        || operation.recordSha256 !== undefined) throw new Error(secret);
       const expected = operation.operationKind === "create-provider-inputs"
         ? providerInputsObjectKey(candidateId, runId, operation.artifactId)
         : verifiedJobPdfObjectKey(candidateId, runId, operation.artifactId);
       if (operation.objectKey !== expected) throw new Error(secret);
-    } else if (operation.artifactId !== undefined || operation.objectKey !== undefined
+    } else if (!operation.recordSha256 || operation.artifactId !== undefined
+      || operation.objectKey !== undefined
       || operation.contentSha256 !== undefined
       || (operation.operationKind === "commit-materials")
         !== (operation.materialsSha256 !== undefined)) throw new Error(secret);

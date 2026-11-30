@@ -87,6 +87,10 @@ export async function handleAwsOwnerMaterialBrokerData(event: OwnerMaterialBroke
             && Number.isSafeInteger(attempt.expiresAtEpoch)
             && (attempt.state === "committed" || attempt.expiresAtEpoch > nowEpoch);
           if (!matching) return { applied: false };
+          if ((operation.operationKind === "reserve-attempt"
+            || operation.operationKind === "commit-materials")
+            && attempt.recordSha256 !== operation.recordSha256)
+            return { applied: false };
           if (operation.operationKind === "reserve-attempt") return { applied: true };
           if (operation.operationKind === "commit-materials") {
             if (attempt.state !== "committed") return { applied: false };

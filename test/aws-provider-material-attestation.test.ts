@@ -1,6 +1,8 @@
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
+import { providerMaterialRecordSha256 }
+  from "../src/cloud/provider-material-operation-id.js";
 import { greenhouseFormFingerprint } from "../src/browser/greenhouse-question-snapshot.js";
 import { DynamoFactBackedManifestLedger } from "../src/cloud/aws-fact-backed-manifest-ledger.js";
 import { officialJobKey } from "../src/cloud/durable-journal.js";
@@ -119,6 +121,7 @@ describe("provider material ledger reader", () => {
       pk: `CANDIDATE#${candidateId}`,
       sk: `PROVIDER_INPUTS_ATTEMPT#${runId}#${attestationId}`,
       captureArtifactId, fileArtifactId, leaseToken, state: "pending",
+      recordSha256: providerMaterialRecordSha256(record),
       approvalRecoveryPk: "PROVIDER_DUE", approvalRecoveryDue: now + 960,
     });
   });

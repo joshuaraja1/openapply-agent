@@ -18,6 +18,7 @@ import { assertProviderCaptureBinding,
   verifySignedProviderCapture } from "./provider-material-attestation.js";
 import { providerAttemptKey, PROVIDER_ATTEMPT_HOLD_SECONDS,
   PROVIDER_RECOVERY_PARTITION } from "./provider-material-attempt.js";
+import { providerMaterialRecordSha256 } from "./provider-material-operation-id.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const hex = z.string().regex(/^[a-f0-9]{64}$/);
@@ -258,6 +259,7 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
         Item: { ...key, candidateId: record.candidateId, runId: record.runId,
           leaseToken: record.leaseToken,
           attestationId: record.attestationId, captureArtifactId,
+          recordSha256: providerMaterialRecordSha256(record),
           ...(record.files[0] ? { fileArtifactId: record.files[0].artifactId } : {}),
           state: "pending", expiresAtEpoch: now + PROVIDER_ATTEMPT_HOLD_SECONDS,
           approvalRecoveryPk: PROVIDER_RECOVERY_PARTITION,

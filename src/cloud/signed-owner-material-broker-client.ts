@@ -13,6 +13,7 @@ import { validatePrivateGreenhouseReadConfig,
 import type { FactBackedRun, VerifiedProviderMaterials }
   from "./fact-backed-form-manifest.js";
 import type { OfficialLeadRow } from "./official-lead-sync.js";
+import { providerMaterialRecordSha256 } from "./provider-material-operation-id.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const taskArn = z.string().regex(/^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task\/[A-Za-z0-9_-]+\/[a-f0-9]{32}$/);
@@ -157,7 +158,8 @@ export function createBrokeredOwnerMaterialDataPorts(config: PrivateGreenhouseRe
       exact(record.candidateId, record.runId);
       await mutate({ kind: "reserve-attempt", record, captureArtifactId },
         { operationKind: "reserve-attempt", operationId: record.attestationId,
-          attestationId: record.attestationId, captureArtifactId }, "reserved");
+          attestationId: record.attestationId, captureArtifactId,
+          recordSha256: providerMaterialRecordSha256(record) }, "reserved");
       reservedCaptureArtifactId = captureArtifactId;
     },
     async commitProviderMaterials(record: VerifiedProviderMaterials,
@@ -166,7 +168,8 @@ export function createBrokeredOwnerMaterialDataPorts(config: PrivateGreenhouseRe
       await mutate({ kind: "commit-materials", record,
         captureArtifactId, materialsSha256 },
         { operationKind: "commit-materials", operationId: record.attestationId,
-          attestationId: record.attestationId, captureArtifactId, materialsSha256 },
+          attestationId: record.attestationId, captureArtifactId, materialsSha256,
+          recordSha256: providerMaterialRecordSha256(record) },
         "committed");
     },
   };
