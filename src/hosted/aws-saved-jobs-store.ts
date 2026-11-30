@@ -1,5 +1,6 @@
 import { BatchGetCommand, GetCommand, QueryCommand, TransactWriteCommand,
   type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { officialJobKey } from "../cloud/durable-journal.js";
 import { officialSourceForLead } from "../browser/verify-official.js";
@@ -11,10 +12,21 @@ const rowSchema = z.object({ pk: z.string(), sk: z.string(), candidateId: uuid,
   subjectId: z.string().min(1).max(160), leadId: uuid,
   jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/),
   sourceKey: z.string().startsWith("SOURCE#"),
+  leadSnapshotHash: z.string().regex(/^[a-f0-9]{64}$/),
   state: z.enum(["saved", "dismissed"]),
   title: z.string().min(1).max(300), company: z.string().min(1).max(300),
   location: z.string().nullable(), provider: z.string().min(1).max(30),
   canonicalUrl: z.url(), updatedAt: z.string().datetime() });
+
+export function officialLeadSnapshotHash(lead: OfficialLeadRow): string {
+  return createHash("sha256").update(JSON.stringify([
+    lead.job.provider, lead.job.employerId, lead.job.requisitionId,
+    lead.provenance.kind, lead.provenance.provider, lead.provenance.sourceUrl,
+    lead.provenance.title, lead.provenance.company, lead.provenance.location,
+    lead.provenance.descriptionText, lead.provenance.sourcePublishedAt,
+    lead.verifiedAt, lead.verifiedAtEpoch, lead.expiresAt,
+  ])).digest("hex");
+}
 
 function currentOfficialLead(lead: OfficialLeadRow | undefined, row: z.infer<typeof rowSchema>,
   now: Date): boolean {
@@ -24,6 +36,7 @@ function currentOfficialLead(lead: OfficialLeadRow | undefined, row: z.infer<typ
     || lead.verifiedAtEpoch > now.getTime()
     || lead.jobKey !== row.jobKey || lead.jobKey !== officialJobKey(lead.job)
     || lead.sourceKey !== row.sourceKey
+    || officialLeadSnapshotHash(lead) !== row.leadSnapshotHash
     || lead.embeddedApplicationUrl !== undefined
     || lead.provenance.kind !== "official-ats-api"
     || lead.provenance.provider !== lead.job.provider
@@ -87,7 +100,8 @@ export class AwsSavedJobsStore implements SavedJobsStore {
     const pk = `CANDIDATE#${id}`;
     const row = rowSchema.parse({ pk, sk: `JOB_CHOICE#${leadId}`,
       candidateId: id, subjectId, leadId, jobKey: lead.jobKey,
-      sourceKey: lead.sourceKey, state: action === "save" ? "saved" : "dismissed",
+      sourceKey: lead.sourceKey, leadSnapshotHash: officialLeadSnapshotHash(lead),
+      state: action === "save" ? "saved" : "dismissed",
       title: lead.provenance.title, company: lead.provenance.company,
       location: lead.provenance.location, provider: lead.job.provider,
       canonicalUrl: lead.canonicalUrl, updatedAt: now.toISOString() });
@@ -98,17 +112,18 @@ export class AwsSavedJobsStore implements SavedJobsStore {
       { ConditionCheck: { TableName: this.table,
         Key: { pk: `LEAD#${leadId}`, sk: "VERIFIED" },
         ConditionExpression: "#status = :open AND leadId = :leadId AND expiresAt > :now"
-          + " AND verifiedAtEpoch <= :nowMs AND sourceKey = :source"
-          + " AND jobKey = :job AND canonicalUrl = :url"
+          + " AND expiresAt = :expiry AND verifiedAtEpoch = :verifiedEpoch"
+          + " AND verifiedAt = :verifiedAt AND sourceKey = :source"
+          + " AND jobKey = :job AND canonicalUrl = :url AND #job = :jobIdentity"
           + " AND attribute_not_exists(embeddedApplicationUrl)"
-          + " AND provenance.#kind = :kind AND provenance.#provider = :provider",
-        ExpressionAttributeNames: { "#status": "status", "#kind": "kind",
-          "#provider": "provider" },
+          + " AND provenance = :provenance",
+        ExpressionAttributeNames: { "#status": "status", "#job": "job" },
         ExpressionAttributeValues: { ":open": "open",
           ":leadId": leadId, ":now": Math.floor(now.getTime() / 1000),
-          ":nowMs": now.getTime(), ":source": row.sourceKey,
+          ":expiry": lead.expiresAt, ":verifiedEpoch": lead.verifiedAtEpoch,
+          ":verifiedAt": lead.verifiedAt, ":source": row.sourceKey,
           ":job": row.jobKey, ":url": row.canonicalUrl,
-          ":kind": "official-ats-api", ":provider": row.provider } } },
+          ":jobIdentity": lead.job, ":provenance": lead.provenance } } },
       { Put: { TableName: this.table, Item: row } },
     ] }));
   }
