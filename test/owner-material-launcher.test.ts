@@ -71,6 +71,12 @@ describe("disabled owner material launcher boundary", () => {
         return { Item: rows.get(`${key.pk}/${key.sk}`) };
       }
       if (command instanceof TransactWriteCommand) {
+        const intentCheck = command.input.TransactItems?.find(item =>
+          item.ConditionCheck?.Key?.sk === scope.jobKey)?.ConditionCheck;
+        expect(intentCheck?.ConditionExpression).toContain("#state=:intent");
+        expect(intentCheck?.ConditionExpression).toContain("ownerToken=:lease");
+        expect(intentCheck?.ConditionExpression).toContain("attribute_not_exists(receiptSha256)");
+        expect(intentCheck?.ExpressionAttributeValues?.[":intent"]).toBe("submit_intent");
         for (const item of command.input.TransactItems ?? []) {
           if (item.Put?.Item) {
             const row = item.Put.Item as { pk: string; sk: string };
