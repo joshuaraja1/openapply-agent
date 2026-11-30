@@ -195,6 +195,36 @@ describe('staging login Worker', () => {
     }
   });
 
+  it('keeps saved-job routes closed by default and forwards only signed-in choices when enabled', async () => {
+    const env = { ...assets(), ONBOARDING_API_ORIGIN: 'https://candidate.example.com' };
+    const upstream = vi.fn(async (_url: URL, _options: RequestInit) =>
+      new Response('{"jobs":[]}', { status: 200 }));
+    vi.stubGlobal('fetch', upstream);
+    const headers = { origin: 'https://test.workers.dev', authorization: 'Bearer a.b.c' };
+    try {
+      const savedUrl = 'https://test.workers.dev/api/jobs/saved?cursor=00000000-0000-5000-8000-000000000001';
+      expect((await worker.fetch(new Request(savedUrl, { headers }), env)).status).toBe(404);
+      expect(upstream).not.toHaveBeenCalled();
+      const enabled = { ...env, SAVED_JOBS_ENABLED: 'true' };
+      expect((await worker.fetch(new Request(savedUrl, { headers }), enabled)).status).toBe(200);
+      expect(String(upstream.mock.calls[0]?.[0])).toBe(
+        'https://candidate.example.com/api/jobs/saved?cursor=00000000-0000-5000-8000-000000000001');
+      expect((upstream.mock.calls[0]?.[1].headers as Record<string, string>).cookie).toBeUndefined();
+      const choice = 'https://test.workers.dev/api/jobs/choice';
+      expect((await worker.fetch(new Request(choice, { method: 'POST', headers: {
+        ...headers, 'content-type': 'application/json' },
+        body: '{"action":"save","leadId":"00000000-0000-5000-8000-000000000001"}' }), enabled)).status).toBe(200);
+      expect((upstream.mock.calls[1]?.[1].headers as Record<string, string>).origin)
+        .toBe('https://test.workers.dev');
+      expect((await worker.fetch(new Request(choice, { method: 'POST', headers: {
+        ...headers, origin: 'https://evil.example', 'content-type': 'application/json' },
+        body: '{}' }), enabled)).status).toBe(403);
+      expect((await worker.fetch(new Request('https://test.workers.dev/api/jobs/saved?cursor=bad',
+        { headers }), enabled)).status).toBe(400);
+      expect(upstream).toHaveBeenCalledTimes(2);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('keeps application run creation and enqueue closed until each staging flag is enabled', async () => {
     const env = { ...assets(), AWS_API_ORIGIN: 'https://aws-api.example.com' };
     const upstream = vi.fn(async () => new Response('{}', { status: 200 }));

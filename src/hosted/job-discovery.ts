@@ -22,6 +22,7 @@ export interface JobDiscoveryDeps {
   verifySubject: VerifySubject;
   ports: JobDiscoveryPorts;
   candidateIdForSubject(issuer: string, subjectId: string): string;
+  dismissedLeadIds?(candidateId: string, subjectId: string, leadIds: string[]): Promise<Set<string>>;
   now?: () => Date;
 }
 
@@ -63,12 +64,13 @@ function sourceEmployerId(source: NonNullable<ReturnType<typeof officialSourceFo
 }
 
 export function matchedOfficialJobs(leads: OfficialLeadRow[], profileBytes: Uint8Array,
-  candidateId: string, now = new Date(), page = 0) {
+  candidateId: string, now = new Date(), page = 0, dismissed = new Set<string>()) {
   const profile = profileSchema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(profileBytes)));
   if (profile.candidateId !== candidateId) throw new Error("Profile identity mismatch");
   const nowEpoch = Math.floor(now.getTime() / 1000);
   const matches = leads.filter(lead => {
-    if (lead.pk !== `LEAD#${lead.leadId}` || lead.sk !== "VERIFIED" || lead.status !== "open"
+    if (dismissed.has(lead.leadId)
+      || lead.pk !== `LEAD#${lead.leadId}` || lead.sk !== "VERIFIED" || lead.status !== "open"
       || !Number.isSafeInteger(lead.expiresAt) || lead.expiresAt <= nowEpoch
       || !Number.isSafeInteger(lead.verifiedAtEpoch) || lead.verifiedAtEpoch > now.getTime()
       || lead.jobKey !== officialJobKey(lead.job)
@@ -126,8 +128,11 @@ export async function handleJobDiscoveryHttp(request: Request, deps: JobDiscover
     const profile = await deps.ports.loadReviewedProfile(candidateId, subjectId);
     if (!profile) return json(403, { error: "Reviewed profile required" });
     try {
-      return json(200, matchedOfficialJobs(await deps.ports.loadOfficialLeads(), profile,
-        candidateId, deps.now?.() ?? new Date(), Number(url.searchParams.get("page") ?? 0)));
+      const leads = await deps.ports.loadOfficialLeads();
+      const dismissed = await deps.dismissedLeadIds?.(candidateId, subjectId,
+        leads.map(lead => lead.leadId)) ?? new Set<string>();
+      return json(200, matchedOfficialJobs(leads, profile,
+        candidateId, deps.now?.() ?? new Date(), Number(url.searchParams.get("page") ?? 0), dismissed));
     } finally { profile.fill(0); }
   } catch { return json(503, { error: "Job matches temporarily unavailable" }); }
 }
