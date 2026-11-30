@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
-import { ECSClient } from "@aws-sdk/client-ecs";
+import { DescribeTasksCommand, ECSClient } from "@aws-sdk/client-ecs";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DeleteCommand, DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { AwsSiteBrowserTasks } from "../dist/src/cloud/aws-site-browser-tasks.js";
@@ -32,6 +32,10 @@ try {
     if (current?.ownerTaskArn === taskArn && current.ownerRelayFingerprint && current.ownerRelayCertificate) {
       console.log("Private API bound the browser certificate to this exact task");
       break;
+    }
+    const observed = await ecs.send(new DescribeTasksCommand({ cluster: outputs.ClusterArn, tasks: [taskArn] }));
+    if (observed.tasks?.[0]?.lastStatus === "STOPPED") {
+      throw new Error("Fargate stopped before registering the certificate");
     }
     if (i === 47) throw new Error("Fargate did not register its certificate");
     await wait(5000);
