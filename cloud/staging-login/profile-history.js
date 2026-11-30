@@ -26,7 +26,7 @@ export function attachProfileHistory(auth) {
       if (!response.ok) throw new Error('Unavailable');
       const page = await response.json();
       if (!Array.isArray(page.profiles) || page.profiles.length > 20
-        || (page.nextCursor !== null && typeof page.nextCursor !== 'string')) {
+        || (page.nextCursor !== null && !/^[A-Za-z0-9_-]{24,2048}$/.test(page.nextCursor))) {
         throw new Error('Invalid response');
       }
       for (const profile of page.profiles) {

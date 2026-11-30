@@ -18,7 +18,7 @@ describe('staging login Worker', () => {
     vi.stubGlobal('fetch', upstream);
     const base = 'https://test.workers.dev/api/candidates/profiles';
     const headers = { authorization: 'Bearer a.b.c', 'sec-fetch-site': 'same-origin' };
-    const cursor = '22222222-2222-4222-8222-222222222222';
+    const cursor = 'X'.repeat(32);
     try {
       expect((await worker.fetch(new Request(base, { headers }),
         { ...env, PROFILE_HISTORY_ENABLED: 'false' })).status).toBe(404);

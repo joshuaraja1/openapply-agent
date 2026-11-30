@@ -208,7 +208,7 @@ Resources:
                 Action: [s3:PutObject, s3:GetObject]
                 Resource: !Sub 'arn:${AWS::Partition}:s3:::${PrivateArtifactBucketName}/candidates/*/artifacts/*'
               - Effect: Allow
-                Action: [kms:GenerateDataKey, kms:Decrypt]
+                Action: [kms:GenerateDataKey, kms:Encrypt, kms:Decrypt]
                 Resource: !GetAtt CandidateDataKey.Arn
               - Effect: Allow
                 Action: dynamodb:Query

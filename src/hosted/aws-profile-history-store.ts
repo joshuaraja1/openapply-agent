@@ -2,12 +2,14 @@ import { createHash } from "node:crypto";
 import { GetCommand, QueryCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import type { ProfileHistoryPage } from "./profile-history-http.js";
+import type { ProfileCursorCodec } from "./profile-history-cursor.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 
 /** Key based pagination deliberately makes no claim of newest first. */
 export class DynamoProfileHistoryStore {
-  constructor(private readonly db: DynamoDBDocumentClient, private readonly table: string) {
+  constructor(private readonly db: DynamoDBDocumentClient, private readonly table: string,
+    private readonly cursors: ProfileCursorCodec) {
     if (!table.trim()) throw new Error("Run ledger table is required");
   }
 
@@ -17,11 +19,12 @@ export class DynamoProfileHistoryStore {
     const deleted = async () => (await this.db.send(new GetCommand({ TableName: this.table,
       Key: { pk, sk: "DELETED" }, ConsistentRead: true }))).Item;
     if (await deleted()) return { profiles: [], nextCursor: null };
+    const startId = cursor ? await this.cursors.decode(id, subjectId, cursor) : undefined;
     const query = await this.db.send(new QueryCommand({ TableName: this.table,
       KeyConditionExpression: "pk=:pk AND begins_with(sk,:prefix)",
       ExpressionAttributeValues: { ":pk": pk, ":prefix": "PROFILE#" },
       ConsistentRead: true, Limit: 20,
-      ...(cursor ? { ExclusiveStartKey: { pk, sk: `PROFILE#${uuid.parse(cursor)}` } } : {}),
+      ...(startId ? { ExclusiveStartKey: { pk, sk: `PROFILE#${startId}` } } : {}),
     }));
     const profiles: ProfileHistoryPage["profiles"] = [];
     for (const raw of query.Items ?? []) {
@@ -50,6 +53,7 @@ export class DynamoProfileHistoryStore {
       throw new Error("Invalid profile cursor");
     }
     if (await deleted()) return { profiles: [], nextCursor: null };
-    return { profiles, nextCursor: last ? last.sk.slice(8) : null };
+    return { profiles, nextCursor: last
+      ? await this.cursors.encode(id, subjectId, last.sk.slice(8)) : null };
   }
 }

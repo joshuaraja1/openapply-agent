@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { VerifySubject } from "./checkout-http.js";
+import { InvalidProfileCursorError, profileCursor } from "./profile-history-cursor.js";
 
-const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const profile = z.strictObject({ versionId: z.string().regex(/^[a-f0-9]{16}$/),
   applicationProfileReady: z.boolean(), verifiedAtEpoch: z.number().int().nonnegative().nullable() });
 export type ProfileHistoryPage = { profiles: z.infer<typeof profile>[]; nextCursor: string | null };
@@ -26,7 +26,7 @@ export async function handleProfileHistoryHttp(request: Request, deps: {
   if (url.hash || [...url.searchParams.keys()].some(key => key !== "cursor")
     || url.searchParams.getAll("cursor").length > 1) return respond(400, { error: "Invalid request" });
   const cursor = url.searchParams.get("cursor") ?? undefined;
-  if (cursor !== undefined && !uuid.safeParse(cursor).success) return respond(400, { error: "Invalid cursor" });
+  if (cursor !== undefined && !profileCursor.safeParse(cursor).success) return respond(400, { error: "Invalid cursor" });
   const origin = request.headers.get("origin");
   if (origin !== deps.appOrigin && !(origin === null
     && request.headers.get("sec-fetch-site") === "same-origin")) {
@@ -41,7 +41,9 @@ export async function handleProfileHistoryHttp(request: Request, deps: {
   try {
     const page = await deps.list(deps.candidateIdForSubject(subjectId), subjectId, cursor);
     const output = z.strictObject({ profiles: z.array(profile).max(20),
-      nextCursor: uuid.nullable() }).parse(page);
+      nextCursor: profileCursor.nullable() }).parse(page);
     return respond(200, output);
-  } catch { return respond(503, { error: "Profiles temporarily unavailable" }); }
+  } catch (error) { return error instanceof InvalidProfileCursorError
+    ? respond(400, { error: "Invalid cursor" })
+    : respond(503, { error: "Profiles temporarily unavailable" }); }
 }

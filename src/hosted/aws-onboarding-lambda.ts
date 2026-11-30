@@ -23,6 +23,7 @@ import { AwsJobDiscoveryPorts } from "./aws-job-discovery-ports.js";
 import { handleJobDiscoveryHttp } from "./job-discovery.js";
 import { DynamoProfileHistoryStore } from "./aws-profile-history-store.js";
 import { handleProfileHistoryHttp } from "./profile-history-http.js";
+import { KmsProfileCursorCodec } from "./profile-history-cursor.js";
 
 function required(name: string): string {
   const value = process.env[name]?.trim();
@@ -77,7 +78,8 @@ function runtime() {
         required("RUN_LEDGER_TABLE_NAME"), required("OFFICIAL_SOURCES_JSON")) }
     : undefined;
   const profileHistory = process.env.PROFILE_HISTORY_ENABLED === "true"
-    ? new DynamoProfileHistoryStore(db, required("RUN_LEDGER_TABLE_NAME")) : undefined;
+    ? new DynamoProfileHistoryStore(db, required("RUN_LEDGER_TABLE_NAME"),
+      new KmsProfileCursorCodec(new KMSClient({}), required("CANDIDATE_KMS_KEY_ARN"))) : undefined;
   return { handleRequest: async (request: Request) => ["/api/candidates/delete",
     "/api/candidates/deletion-status"].includes(new URL(request.url).pathname)
     ? process.env.CANDIDATE_DELETION_ENABLED === "true"
