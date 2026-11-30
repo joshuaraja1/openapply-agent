@@ -27,6 +27,8 @@ export interface PrivateReadEvent {
   httpMethod?: unknown;
   pathParameters?: Record<string, unknown> | null;
   queryStringParameters?: Record<string, unknown> | null;
+  headers?: Record<string, string | undefined> | null;
+  multiValueHeaders?: Record<string, string[] | undefined> | null;
   body?: unknown;
   requestContext?: { identity?: { userArn?: unknown; vpceId?: unknown } };
 }
@@ -111,6 +113,18 @@ function denied(statusCode: number): PrivateReadResponse {
     "x-content-type-options": "nosniff" }, body: "", isBase64Encoded: false };
 }
 
+function signedLeaseHeader(event: PrivateReadEvent): string | null {
+  const name = "x-openapply-lease-token";
+  const single = Object.entries(event.headers ?? {}).filter(([key]) => key.toLowerCase() === name);
+  const multiple = Object.entries(event.multiValueHeaders ?? {})
+    .filter(([key]) => key.toLowerCase() === name);
+  if (single.length !== 1 || multiple.length > 1
+    || (multiple.length === 1 && (multiple[0]![1]?.length !== 1
+      || multiple[0]![1]![0] !== single[0]![1]))) return null;
+  const token = single[0]![1];
+  return typeof token === "string" && uuid.safeParse(token).success ? token : null;
+}
+
 /** No URL, arbitrary headers, body, cookies or redirect controls are accepted
  * from the caller. The trusted lead row supplies the only destination. */
 export async function handlePrivateGreenhouseRead(event: PrivateReadEvent,
@@ -121,13 +135,14 @@ export async function handlePrivateGreenhouseRead(event: PrivateReadEvent,
   if (event.body !== undefined && event.body !== null && event.body !== "") return denied(400);
   const candidateId = event.pathParameters?.candidateId;
   const runId = event.pathParameters?.runId;
-  const leaseToken = event.queryStringParameters?.leaseToken;
+  // The exact task's IAM-signed lease header is not placed in an access-log URL.
+  const leaseToken = signedLeaseHeader(event);
   const resource = event.queryStringParameters?.resource;
   if (typeof candidateId !== "string" || typeof runId !== "string"
-    || typeof leaseToken !== "string" || !uuid.safeParse(leaseToken).success
+    || leaseToken === null
     || resource !== undefined && resource !== "posting" && resource !== "embed"
     || Object.keys(event.queryStringParameters ?? {}).some(key =>
-      key !== "leaseToken" && key !== "resource")) return denied(400);
+      key !== "resource")) return denied(400);
   const caller = await authenticatePrivateReadCaller(event, candidateId, runId, db, config);
   if (!caller) return denied(403);
   try {
