@@ -36,6 +36,8 @@ The entitlement table has read and condition-check access only. AWS authorizes
 transactions by these item actions; there is no blanket `TransactWriteItems`
 grant. The broker IAM role and per-run service checks must remain narrower
 than the endpoint policy.
+AWS also requires `dynamodb:DescribeEndpoints` permission in both IAM and the
+gateway endpoint policy when that API is requested through a VPC endpoint.
 
 Two interface endpoints incur recurring hourly and data charges while
 provisioned. Gateway endpoints have a separate service cost model; review

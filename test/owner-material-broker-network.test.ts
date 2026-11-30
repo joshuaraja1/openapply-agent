@@ -35,6 +35,7 @@ describe("disabled owner-material broker network", () => {
     expect(resource("LedgerDynamoDbEndpoint")).toContain("dynamodb:PutItem");
     expect(resource("LedgerDynamoDbEndpoint")).toContain("dynamodb:UpdateItem");
     expect(resource("LedgerDynamoDbEndpoint")).toContain("dynamodb:ConditionCheckItem");
+    expect(resource("LedgerDynamoDbEndpoint")).toContain("dynamodb:DescribeEndpoints");
     expect(resource("ArtifactKmsEndpoint")).toContain("Resource: !Ref ArtifactKmsKeyArn");
     expect(resource("SigningSecretsEndpoint")).toContain("Resource: !Ref SigningSecretArn");
     expect(resource("ArtifactKmsEndpoint")).toContain("PrivateDnsEnabled: false");

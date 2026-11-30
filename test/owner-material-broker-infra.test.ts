@@ -41,6 +41,7 @@ describe("disabled owner-material broker infrastructure skeleton", () => {
     expect(taskPolicy).toContain("${ReviewedReadApiId}/staging/HEAD/greenhouse/*/*");
     expect(brokerRole).toContain("Resource: !Ref SigningSecretArn");
     expect(brokerRole).toContain("Resource: !Ref ArtifactKmsKeyArn");
+    expect(brokerRole).toContain("Action: dynamodb:DescribeEndpoints");
     expect(brokerRole).toContain("/${RunLedgerTableName}");
     expect(brokerRole).toContain("dynamodb:ConditionCheckItem");
     expect(brokerRole).not.toContain("dynamodb:TransactWriteItems");

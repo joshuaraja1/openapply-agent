@@ -337,6 +337,9 @@ Resources:
                 Action: [dynamodb:GetItem, dynamodb:Query]
                 Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EntitlementTableName}'
               - Effect: Allow
+                Action: dynamodb:DescribeEndpoints
+                Resource: '*'
+              - Effect: Allow
                 Action: dynamodb:ConditionCheckItem
                 Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EntitlementTableName}'
                 Condition:
