@@ -174,7 +174,11 @@ export async function prepareHostedGreenhouseApplication(input: GreenhouseApplic
     const surfaces = context.pages().filter(page => page.url() === initial.url);
     if (surfaces.length === 1) {
       const modern = await inspectModernGreenhouseForm(surfaces[0]!, job.applicationUrl);
-      if (modern) throw await blocked(modern.blockerCodes, initial.url);
+      if (modern) throw await blocked([...modern.blockerCodes,
+        ...(blockedWrites ? ["early-network-write"] : []),
+        ...(blockedHosts ? ["cross-host-or-redirect"] : []),
+        ...(blockedSockets ? ["websocket"] : []),
+        ...(blockedLateGets ? ["post-navigation-get"] : [])], initial.url);
     }
     let filled: Awaited<ReturnType<typeof fillApplicationForm>>;
     try {

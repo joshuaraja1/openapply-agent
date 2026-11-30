@@ -22,9 +22,12 @@ export async function inspectModernGreenhouseForm(page: Page,
     const form = element as HTMLFormElement;
     const combos = [...form.querySelectorAll('[role="combobox"]')].slice(0, 50);
     const visible = (node: Element) => {
-      const style = getComputedStyle(node);
-      return style.display !== "none" && style.visibility === "visible"
-        && !node.closest("[hidden], [inert]");
+      for (let current: Element | null = node; current; current = current.parentElement) {
+        const style = getComputedStyle(current);
+        if (current.hasAttribute("hidden") || current.hasAttribute("inert")
+          || style.display === "none" || style.visibility !== "visible") return false;
+      }
+      return true;
     };
     return {
       method: form.method.toLowerCase(), action: form.action,
@@ -43,6 +46,7 @@ export async function inspectModernGreenhouseForm(page: Page,
         const list = controlled ? document.getElementById(controlled) : null;
         const options = list?.getAttribute("role") === "listbox"
           ? [...list.querySelectorAll('[role="option"]')].slice(0, 100)
+            .filter(visible)
             .map(option => option.textContent?.trim().slice(0, 200) ?? "").filter(Boolean) : [];
         return { name: (combo.getAttribute("aria-label")?.trim() || labelledBy || ownLabel
           || "").slice(0, 200),

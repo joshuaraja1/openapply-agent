@@ -64,8 +64,8 @@ ${extra}<button type="submit">Submit Application</button></form></body></html>`;
 async function fixture(options: { unknown?: boolean; wrongReceipt?: boolean; errorReceipt?: boolean;
   xhr?: boolean; crossHost?: boolean; duplicatePost?: boolean; redirect?: boolean;
   preexistingReceipt?: boolean; delayedButton?: boolean; mismatchedControl?: boolean;
-  validationError?: boolean; modern?: boolean } = {}) {
-  const applicationUrl = options.modern
+  validationError?: boolean; modern?: boolean; modernAttemptedPost?: boolean } = {}) {
+  const applicationUrl = options.modern || options.modernAttemptedPost
     ? "https://job-boards.greenhouse.io/acme/jobs/123456" : url;
   const root = await mkdtemp(join(tmpdir(), "openapply-greenhouse-fixture-"));
   const work = join(root, "work");
@@ -111,7 +111,8 @@ async function fixture(options: { unknown?: boolean; wrongReceipt?: boolean; err
             : "";
       const extra = `${options.unknown ? '<label>Security clearance level<input required name="clearance"></label>' : ""}
         ${options.preexistingReceipt ? '<p>Application received for requisition 123456</p>' : ""}${script}`;
-      const html = (options.modern ? modernFormHtml(applicationUrl) : formHtml(extra))
+      const html = (options.modern || options.modernAttemptedPost
+        ? modernFormHtml(applicationUrl, options.modernAttemptedPost) : formHtml(extra))
         .replace(options.delayedButton ? '<button type="submit">' : '__never__',
           '<button disabled type="submit">')
         .replace(options.mismatchedControl ? '<button type="submit">' : '__never__',
@@ -124,7 +125,7 @@ async function fixture(options: { unknown?: boolean; wrongReceipt?: boolean; err
   return { prepare, getPosts: () => posts, cleanup: () => rm(root, { recursive: true, force: true }) };
 }
 
-function modernFormHtml(applicationUrl: string): string {
+function modernFormHtml(applicationUrl: string, attemptedPost = false): string {
   return `<!doctype html><html><title>Acme application</title><body>
     <h1>Backend Engineer at Acme</h1>
     <form id="application-form" method="get" action="${applicationUrl}">
@@ -138,7 +139,9 @@ function modernFormHtml(applicationUrl: string): string {
       <div role="listbox" id="country-options" hidden><div role="option">United States</div></div>
       <label>Why this role?<textarea required name="essay"></textarea></label>
       <button type="submit">Submit application</button>
-    </form></body></html>`;
+    </form>${attemptedPost
+      ? `<script>fetch('${applicationUrl}', { method: 'POST', body: 'attempted' }).catch(() => {})</script>`
+      : ""}</body></html>`;
 }
 
 describe.runIf(process.env.OPENAPPLY_RUN_BROWSER_E2E === "1")("hosted Greenhouse application", () => {
@@ -155,6 +158,17 @@ describe.runIf(process.env.OPENAPPLY_RUN_BROWSER_E2E === "1")("hosted Greenhouse
     } finally { await f.cleanup(); }
   });
 
+  it("blocks a scripted POST attempted before the modern-form handoff", async () => {
+    const f = await fixture({ modernAttemptedPost: true });
+    try {
+      let failure: unknown;
+      try { await f.prepare(); } catch (error) { failure = error; }
+      expect(failure).toBeInstanceOf(HostedSubmissionBlocked);
+      expect((failure as HostedSubmissionBlocked).blockerCodes).toContain("early-network-write");
+      expect(f.getPosts()).toBe(0);
+    } finally { await f.cleanup(); }
+  });
+
   it("reads modern combobox labels and choices without opening or selecting them", async () => {
     const context = await chromium.launchPersistentContext("", { headless: true });
     const applicationUrl = "https://job-boards.greenhouse.io/acme/jobs/123456";
@@ -165,9 +179,12 @@ describe.runIf(process.env.OPENAPPLY_RUN_BROWSER_E2E === "1")("hosted Greenhouse
       await page.goto(applicationUrl);
       const review = await inspectModernGreenhouseForm(page, applicationUrl);
       expect(review?.comboboxes).toEqual([{ name: "Country", required: true,
-        options: ["United States"] }]);
+        options: [] }]);
       expect(review?.requiredTextareas).toBe(1);
       expect(review?.blockerCodes).toContain("modern-greenhouse-scripted-form");
+      await page.locator("#country-options").evaluate(element => element.removeAttribute("hidden"));
+      const expanded = await inspectModernGreenhouseForm(page, applicationUrl);
+      expect(expanded?.comboboxes[0]?.options).toEqual(["United States"]);
     } finally { await context.close(); }
   });
 
