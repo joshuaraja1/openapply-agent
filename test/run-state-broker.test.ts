@@ -115,6 +115,15 @@ describe("trusted run state broker", () => {
     expect(store.seen.some(command => command instanceof TransactWriteCommand)).toBe(false);
   });
 
+  it("rejects the legacy unbound real-provider submit intent RPC", async () => {
+    const store = db(false, true);
+    await expect(executeRunStateRequest({ operation: "beginSubmission",
+      leaseToken: "00000000-0000-4000-8000-000000000004", consentVersion: 1, job },
+    capability, secret, now, store.client, config))
+      .rejects.toThrow("committed provider materials");
+    expect(store.seen.some(command => command instanceof TransactWriteCommand)).toBe(false);
+  });
+
   it("does not expose an old browser checkpoint pointer to a preview task", async () => {
     const store = db();
     await expect(executeRunStateRequest({ operation: "loadReviewedRetryPointer",

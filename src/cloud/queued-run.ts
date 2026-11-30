@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { decodeCloudRunEnvelope } from "./run-envelope.js";
-import { officialJobKey, type OfficialJobIdentity, type SubmissionStatus } from "./durable-journal.js";
+import { officialJobKey, type CommittedProviderMaterialBinding,
+  type OfficialJobIdentity, type SubmissionStatus } from "./durable-journal.js";
 import { HostedAccessDeniedError, requireHostedAccess } from "../hosted/entitlement.js";
 import { HostedSubmissionBlocked } from "./hosted-submission-blocked.js";
 import type { HostedHandoffState } from "./hosted-handoff-state.js";
@@ -54,6 +55,9 @@ export interface CloudRunPorts {
     /** Atomically checks the consent version and reserves the receipt ID. */
     beginSubmission(candidateId: string, token: string, runId: string, consentVersion: number,
       job: OfficialJobIdentity): Promise<string | null>;
+    beginSubmissionWithMaterials?(candidateId: string, token: string, runId: string,
+      consentVersion: number, job: OfficialJobIdentity,
+      binding: CommittedProviderMaterialBinding): Promise<string | null>;
     markUncertain(candidateId: string, token: string, job: OfficialJobIdentity): Promise<void>;
     confirmAfterVerification(candidateId: string, token: string, job: OfficialJobIdentity,
       receipt: { artifactId: string; sha256: string }): Promise<boolean>;
@@ -76,6 +80,13 @@ export interface CloudRunPorts {
     /** No real browser implementation is registered by this staging module. */
     prepare(profilePath: string, job: OfficialJobIdentity, candidateId: string,
       context?: { runId: string; leaseToken: string }): Promise<PreparedApplication>;
+  };
+  /** Present only in the reviewed provider sender. The trusted service launches
+   * the isolated material task and reads a committed, exact-run pointer. A
+   * pending task returns null and the queue retries without a Submit intent. */
+  providerMaterials?: {
+    ensureReady(candidateId: string, runId: string, leaseToken: string,
+      job: OfficialJobIdentity): Promise<CommittedProviderMaterialBinding | null>;
   };
   /** A blocked pre-submit form is encrypted and made terminal in the durable
    * dispatch ledger before the queue message can be acknowledged. */
@@ -217,8 +228,18 @@ export async function handleQueuedApplication(
         if (!await ports.authorization.hasCurrentConsent(run.candidateId, run.runId)) return "unauthorized";
         try { if (!await hasHostedAccess(record.subjectId, ports.billing)) return "payment_required"; }
         catch { return "retry"; }
-        const artifactId = await ports.journal.beginSubmission(
-          run.candidateId, token, run.runId, record.consentVersion, record.job);
+        const materialBinding = ports.providerMaterials
+          ? await ports.providerMaterials.ensureReady(run.candidateId, run.runId,
+            token, record.job) : null;
+        await renewLease();
+        if (leaseLost) return "retry";
+        if (ports.providerMaterials && !materialBinding) return "retry";
+        if (materialBinding && !ports.journal.beginSubmissionWithMaterials) return "retry";
+        const artifactId = materialBinding
+          ? await ports.journal.beginSubmissionWithMaterials!(run.candidateId,
+            token, run.runId, record.consentVersion, record.job, materialBinding)
+          : await ports.journal.beginSubmission(run.candidateId, token, run.runId,
+            record.consentVersion, record.job);
         if (!artifactId) {
           const { status: afterConflict } = await ports.journal.readSubmission(run.candidateId, record.job);
           if (afterConflict === "not_started") return "retry";

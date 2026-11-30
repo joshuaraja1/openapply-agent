@@ -52,12 +52,74 @@ class LedgerMemory {
         const item = this.items.get(this.key(Key?.pk, Key?.sk));
         if (ConditionExpression === "attribute_not_exists(pk)") {
           if (item) conflict();
+        } else if (String(Key?.sk).startsWith("PROVIDER_INPUTS_CURRENT#")) {
+          if (!item || item.attestationId !== values?.[":attestation"]
+            || item.formFingerprint !== values?.[":form"]) conflict();
+        } else if (String(Key?.sk).startsWith("PROVIDER_INPUTS#")) {
+          if (!item || item.state !== values?.[":attested"]
+            || item.candidateId !== values?.[":candidate"]
+            || item.runId !== values?.[":run"]
+            || item.jobKey !== values?.[":job"]
+            || item.leadId !== values?.[":lead"]
+            || item.leaseToken !== values?.[":token"]
+            || item.consentVersion !== values?.[":version"]
+            || item.formFingerprint !== values?.[":form"]
+            || item.materialsSha256 !== values?.[":digest"]
+            || item.postUrl !== values?.[":post"]
+            || item.expiresAtEpoch !== values?.[":expiry"]
+            || Number(item.expiresAtEpoch) <= Number(values?.[":now"])) conflict();
+        } else if (String(Key?.sk).startsWith("REAL_SUBMISSION_PERMIT#")
+          && ConditionExpression?.includes("approvedAtEpoch")) {
+          if (!item || item.state !== values?.[":approved"]
+            || item.candidateId !== values?.[":candidate"]
+            || item.runId !== values?.[":run"]
+            || item.jobKey !== values?.[":job"] || item.leadId !== values?.[":lead"]
+            || item.consentVersion !== values?.[":version"]
+            || item.reviewedPostingUrl !== values?.[":url"]
+            || item.reviewedLeadFingerprint !== values?.[":fingerprint"]
+            || item.taskDefinitionArn !== values?.[":task"]
+            || item.approvedBy !== values?.[":reviewer"]
+            || item.approvedAtEpoch !== values?.[":approvedAt"]
+            || item.expiresAtEpoch !== values?.[":permitExpiry"]
+            || Number(item.approvedAtEpoch) > Number(values?.[":now"])
+            || Number(item.expiresAtEpoch) <= Number(values?.[":now"])) conflict();
+        } else if (String(Key?.sk).startsWith("REVIEWED_FORM_ACTION#")) {
+          if (!item || item.state !== values?.[":reviewed"]
+            || item.candidateId !== values?.[":candidate"]
+            || item.runId !== values?.[":run"]
+            || item.jobKey !== values?.[":job"] || item.leadId !== values?.[":lead"]
+            || item.ownerToken !== values?.[":token"]
+            || item.consentVersion !== values?.[":version"]
+            || item.postUrl !== values?.[":post"]
+            || item.reviewedLeadFingerprint !== values?.[":fingerprint"]
+            || item.taskDefinitionArn !== values?.[":task"]
+            || Number(item.reviewedAtEpoch) > Number(values?.[":now"])
+            || Number(item.expiresAtEpoch) <= Number(values?.[":now"])) conflict();
+        } else if (Key?.sk === "VERIFIED") {
+          if (!item || item.status !== values?.[":open"]
+            || item.leadId !== values?.[":lead"]
+            || item.jobKey !== values?.[":job"]
+            || item.canonicalUrl !== values?.[":url"]
+            || item.sourceKey !== values?.[":source"]
+            || JSON.stringify(item.provenance) !== JSON.stringify(values?.[":provenance"])
+            || item.verifiedAtEpoch !== values?.[":verified"]
+            || item.embeddedApplicationUrl !== undefined
+            || Number(item.expiresAt) <= Number(values?.[":now"])) conflict();
+        } else if (String(Key?.sk).startsWith("TASK#")) {
+          if (!item || item.candidateId !== values?.[":candidate"]
+            || item.runId !== values?.[":run"] || item.state !== values?.[":started"]
+            || item.realSubmission !== values?.[":real"]
+            || item.taskDefinitionArn !== values?.[":task"]) conflict();
+        } else if (String(Key?.sk).startsWith("DISPATCH#")) {
+          if (!item || item.candidateId !== values?.[":candidate"]
+            || item.runId !== values?.[":run"] || item.state !== values?.[":launched"]) conflict();
         } else if (String(Key?.sk).startsWith("RUN#")
           || String(Key?.sk).startsWith("REAL_SUBMISSION_PERMIT#")) {
           if (!item || item.candidateId !== values?.[":candidate"]
-            || item.runId !== values?.[":runId"]
+            || item.runId !== (values?.[":runId"] ?? values?.[":run"])
             || item.consentVersion !== values?.[":version"]
             || item.jobKey !== values?.[":job"]
+            || (values?.[":lead"] !== undefined && item.leadId !== values?.[":lead"])
             || (String(Key?.sk).startsWith("REAL_SUBMISSION_PERMIT#")
               && item.state !== values?.[":approved"])) conflict();
         } else if (String(Key?.sk).startsWith("CONSENT#")) {
@@ -134,6 +196,112 @@ class LedgerMemory {
 }
 
 describe("durable cloud application journal", () => {
+  it("binds a Greenhouse submit intent to committed current owner materials atomically", async () => {
+    const db = new LedgerMemory();
+    const journal = db.journal();
+    const leadId = "42e00652-c455-4b15-927d-a7875df1e75b";
+    const attestationId = "86c64c54-9b3a-42c2-b949-a4b12ea645dc";
+    const binding = { attestationId, leadId, formFingerprint: "a".repeat(64),
+      materialsSha256: "b".repeat(64), postUrl: "https://boards.greenhouse.io/acme/jobs/12345",
+      expiresAtEpoch: db.now + 300 };
+    const review = { reviewedPostingUrl: binding.postUrl,
+      reviewedLeadFingerprint: "c".repeat(64),
+      taskDefinitionArn: "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-staging-greenhouse:7",
+      approvedBy: "arn:aws:sts::123456789012:assumed-role/OpenApplyReviewer/josh",
+      approvedAtEpoch: db.now - 10, permitExpiresAtEpoch: db.now + 300,
+      sourceKey: `SOURCE#${"d".repeat(64)}`,
+      provenance: { kind: "official-ats-api", provider: "greenhouse", title: "Engineer" },
+      verifiedAtEpoch: db.now - 30 };
+    const pk = `CANDIDATE#${candidateId}`;
+    expect(await journal.grantConsent(candidateId, firstRun, 1)).toBe(true);
+    const token = await journal.acquireLease(candidateId, firstRun);
+    expect(token).toBeTruthy();
+    db.items.set(db.key(pk, `RUN#${firstRun}`), { pk, sk: `RUN#${firstRun}`,
+      candidateId, runId: firstRun, jobKey: officialJobKey(job), leadId, consentVersion: 1 });
+    const taskKey = db.key(pk, `TASK#${firstRun}`);
+    const task = { pk, sk: `TASK#${firstRun}`, candidateId, runId: firstRun,
+      state: "started", realSubmission: true, taskDefinitionArn: review.taskDefinitionArn };
+    db.items.set(taskKey, task);
+    const dispatchKey = db.key(pk, `DISPATCH#${firstRun}`);
+    const dispatch = { pk, sk: `DISPATCH#${firstRun}`, candidateId, runId: firstRun,
+      state: "launched" };
+    db.items.set(dispatchKey, dispatch);
+    const permitKey = db.key(pk, `REAL_SUBMISSION_PERMIT#${firstRun}`);
+    const permit = { pk, sk: `REAL_SUBMISSION_PERMIT#${firstRun}`,
+      state: "approved", candidateId, runId: firstRun, jobKey: officialJobKey(job),
+      leadId, consentVersion: 1, approvedAtEpoch: review.approvedAtEpoch,
+      expiresAtEpoch: review.permitExpiresAtEpoch,
+      reviewedPostingUrl: review.reviewedPostingUrl,
+      reviewedLeadFingerprint: review.reviewedLeadFingerprint,
+      taskDefinitionArn: review.taskDefinitionArn, approvedBy: review.approvedBy };
+    db.items.set(permitKey, permit);
+    const actionKey = db.key(pk, `REVIEWED_FORM_ACTION#${firstRun}`);
+    const action = { pk, sk: `REVIEWED_FORM_ACTION#${firstRun}`,
+      state: "reviewed", candidateId, runId: firstRun, jobKey: officialJobKey(job),
+      leadId, ownerToken: token, consentVersion: 1, postUrl: binding.postUrl,
+      reviewedLeadFingerprint: review.reviewedLeadFingerprint,
+      taskDefinitionArn: review.taskDefinitionArn,
+      reviewedAtEpoch: db.now - 5, expiresAtEpoch: db.now + 300 };
+    db.items.set(actionKey, action);
+    const leadKey = db.key(`LEAD#${leadId}`, "VERIFIED");
+    const lead = { pk: `LEAD#${leadId}`, sk: "VERIFIED", status: "open",
+      leadId, jobKey: officialJobKey(job), expiresAt: db.now + 300,
+      canonicalUrl: review.reviewedPostingUrl, sourceKey: review.sourceKey,
+      provenance: review.provenance, verifiedAtEpoch: review.verifiedAtEpoch };
+    db.items.set(leadKey, lead);
+    const pointerKey = db.key(pk, `PROVIDER_INPUTS_CURRENT#${firstRun}`);
+    db.items.set(pointerKey, { pk, sk: `PROVIDER_INPUTS_CURRENT#${firstRun}`,
+      attestationId, formFingerprint: binding.formFingerprint });
+    db.items.set(db.key(pk, `PROVIDER_INPUTS#${firstRun}#${attestationId}`), {
+      pk, sk: `PROVIDER_INPUTS#${firstRun}#${attestationId}`, state: "attested",
+      candidateId, runId: firstRun, jobKey: officialJobKey(job), leadId,
+      leaseToken: token, consentVersion: 1,
+      formFingerprint: binding.formFingerprint, materialsSha256: binding.materialsSha256,
+      postUrl: binding.postUrl, expiresAtEpoch: binding.expiresAtEpoch,
+    });
+    db.items.set(pointerKey, { pk, sk: `PROVIDER_INPUTS_CURRENT#${firstRun}`,
+      attestationId, formFingerprint: "c".repeat(64) });
+    expect(await journal.beginSubmissionWithMaterials(candidateId, token!, firstRun, 1,
+      job, binding, review)).toBeNull();
+    expect(db.items.has(db.key(pk, officialJobKey(job)))).toBe(false);
+    db.items.set(permitKey, { ...permit, expiresAtEpoch: db.now });
+    expect(await journal.beginSubmissionWithMaterials(candidateId, token!, firstRun, 1,
+      job, binding, review)).toBeNull();
+    db.items.set(permitKey, permit);
+    db.items.set(actionKey, { ...action, postUrl: "https://wrong.example/job" });
+    expect(await journal.beginSubmissionWithMaterials(candidateId, token!, firstRun, 1,
+      job, binding, review)).toBeNull();
+    db.items.set(actionKey, action);
+    db.items.set(leadKey, { ...lead, status: "closed" });
+    expect(await journal.beginSubmissionWithMaterials(candidateId, token!, firstRun, 1,
+      job, binding, review)).toBeNull();
+    db.items.set(leadKey, lead);
+    // A refresh or operator edit after the broker's strong read must fail the
+    // final atomic intent even when the job key and expiry remain unchanged.
+    for (const [key, changed, original] of [
+      [leadKey, { ...lead, provenance: { ...lead.provenance, title: "Changed" } }, lead],
+      [leadKey, { ...lead, canonicalUrl: "https://boards.greenhouse.io/acme/jobs/other" }, lead],
+      [permitKey, { ...permit, reviewedLeadFingerprint: "e".repeat(64) }, permit],
+      [permitKey, { ...permit, approvedBy: "arn:aws:iam::123456789012:user/other" }, permit],
+      [actionKey, { ...action, taskDefinitionArn: review.taskDefinitionArn.replace(":7", ":8") }, action],
+      [taskKey, { ...task, state: "stopped" }, task],
+      [dispatchKey, { ...dispatch, state: "blocked" }, dispatch],
+    ] as const) {
+      db.items.set(key, changed);
+      expect(await journal.beginSubmissionWithMaterials(candidateId, token!,
+        firstRun, 1, job, binding, review)).toBeNull();
+      db.items.set(key, original);
+    }
+    db.items.set(pointerKey, { pk, sk: `PROVIDER_INPUTS_CURRENT#${firstRun}`,
+      attestationId, formFingerprint: binding.formFingerprint });
+    const receipt = await journal.beginSubmissionWithMaterials(candidateId, token!,
+      firstRun, 1, job, binding, review);
+    expect(receipt).toBeTruthy();
+    expect(db.items.get(db.key(pk, officialJobKey(job)))?.providerAttestationId)
+      .toBe(attestationId);
+    expect(await journal.beginSubmissionWithMaterials(candidateId, token!, firstRun, 1,
+      job, binding, review)).toBeNull();
+  });
   it("derives one exact-job key across run IDs and separates distinct requisitions", () => {
     expect(officialJobKey(job)).toBe(officialJobKey({ ...job, provider: "greenhouse" }));
     expect(officialJobKey(job)).not.toBe(officialJobKey({ ...job, requisitionId: "12346" }));

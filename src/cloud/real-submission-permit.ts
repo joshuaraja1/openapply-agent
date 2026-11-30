@@ -2,7 +2,8 @@ import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient } from "@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { officialSourceForLead } from "../browser/verify-official.js";
-import { officialJobKey, type OfficialJobIdentity } from "./durable-journal.js";
+import { officialJobKey, type OfficialJobIdentity,
+  type TrustedRealSubmissionReview } from "./durable-journal.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const taskDefinitionArn = z.string().regex(
@@ -128,12 +129,21 @@ export class DynamoRealSubmissionPermit {
   async allows(candidateId: string, runId: string, job: OfficialJobIdentity,
     consentVersion: number, reviewedTaskArn: string,
     nowEpoch = Math.floor(Date.now() / 1000)): Promise<boolean> {
+    return (await this.readApproved(candidateId, runId, job, consentVersion,
+      reviewedTaskArn, nowEpoch)) !== null;
+  }
+
+  /** A trusted broker uses this snapshot as the transaction's expected values.
+   * A separate browser-supplied binding can never choose the review values. */
+  async readApproved(candidateId: string, runId: string, job: OfficialJobIdentity,
+    consentVersion: number, reviewedTaskArn: string,
+    nowEpoch = Math.floor(Date.now() / 1000)): Promise<TrustedRealSubmissionReview | null> {
     const candidate = uuid.parse(candidateId);
     const run = uuid.parse(runId);
     taskDefinitionArn.parse(reviewedTaskArn);
     if (job.provider.toLowerCase() !== "greenhouse"
       || !Number.isSafeInteger(consentVersion) || consentVersion < 1
-      || !Number.isSafeInteger(nowEpoch) || nowEpoch < 0) return false;
+      || !Number.isSafeInteger(nowEpoch) || nowEpoch < 0) return null;
     const pk = `CANDIDATE#${candidate}`;
     const sk = `REAL_SUBMISSION_PERMIT#${run}`;
     const [result, deleted] = await Promise.all([
@@ -142,11 +152,11 @@ export class DynamoRealSubmissionPermit {
       this.db.send(new GetCommand({ TableName: this.table,
         Key: { pk, sk: "DELETED" }, ConsistentRead: true })),
     ]);
-    if (deleted.Item || !result.Item) return false;
+    if (deleted.Item || !result.Item) return null;
     const parsed = permit.safeParse(result.Item);
-    if (!parsed.success) return false;
+    if (!parsed.success) return null;
     const row = parsed.data;
-    return row.pk === pk && row.sk === sk
+    if (!(row.pk === pk && row.sk === sk
       && row.candidateId === candidate && row.runId === run
       && row.jobKey === officialJobKey(job)
       && row.consentVersion === consentVersion
@@ -154,23 +164,35 @@ export class DynamoRealSubmissionPermit {
       && this.operatorIds.includes(row.approvedBy)
       && row.approvedAtEpoch <= nowEpoch
       && row.expiresAtEpoch > nowEpoch
-      && row.expiresAtEpoch - row.approvedAtEpoch <= 900
-      && await this.reviewedLeadStillMatches(row.leadId, row.reviewedPostingUrl,
-        row.reviewedLeadFingerprint, row.jobKey, nowEpoch);
+      && row.expiresAtEpoch - row.approvedAtEpoch <= 900)) return null;
+    const lead = await this.reviewedLeadStillMatches(row.leadId, row.reviewedPostingUrl,
+      row.reviewedLeadFingerprint, row.jobKey, nowEpoch);
+    return lead ? { reviewedPostingUrl: row.reviewedPostingUrl,
+      reviewedLeadFingerprint: row.reviewedLeadFingerprint,
+      taskDefinitionArn: row.taskDefinitionArn, approvedBy: row.approvedBy,
+      approvedAtEpoch: row.approvedAtEpoch, permitExpiresAtEpoch: row.expiresAtEpoch,
+      sourceKey: lead.sourceKey, provenance: lead.provenance,
+      verifiedAtEpoch: lead.verifiedAtEpoch } : null;
   }
 
   private async reviewedLeadStillMatches(leadId: string, reviewedPostingUrl: string,
-    reviewedLeadFingerprint: string, jobKey: string, nowEpoch: number): Promise<boolean> {
+    reviewedLeadFingerprint: string, jobKey: string, nowEpoch: number): Promise<{
+      sourceKey: string; provenance: Record<string, unknown>;
+      verifiedAtEpoch: number } | null> {
     const result = await this.db.send(new GetCommand({ TableName: this.table,
       Key: { pk: `LEAD#${leadId}`, sk: "VERIFIED" }, ConsistentRead: true }));
     const lead = result.Item;
     let currentFingerprint: string;
     try { currentFingerprint = officialLeadReviewFingerprint(lead); }
-    catch { return false; }
-    return lead?.status === "open" && lead.jobKey === jobKey
+    catch { return null; }
+    if (!(lead?.status === "open" && lead.jobKey === jobKey
       && lead.embeddedApplicationUrl === undefined
       && lead.canonicalUrl === reviewedPostingUrl
       && currentFingerprint === reviewedLeadFingerprint
-      && Number.isSafeInteger(lead.expiresAt) && lead.expiresAt > nowEpoch;
+      && Number.isSafeInteger(lead.expiresAt) && lead.expiresAt > nowEpoch
+      && Number.isSafeInteger(lead.verifiedAtEpoch))) return null;
+    const parsed = reviewedLead.parse(lead);
+    return { sourceKey: parsed.sourceKey, provenance: parsed.provenance,
+      verifiedAtEpoch: lead.verifiedAtEpoch as number };
   }
 }
