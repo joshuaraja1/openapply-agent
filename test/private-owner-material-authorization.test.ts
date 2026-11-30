@@ -64,6 +64,25 @@ describe("private owner material authorization", () => {
     expect(readSigningSecret).not.toHaveBeenCalled();
   });
 
+  it("rejects duplicate or conflicting API Gateway headers before secret access", async () => {
+    const readSigningSecret = vi.fn(async () => "PRIVATE KEY");
+    const send = vi.fn(async () => ({ Item: active }));
+    const check = async (multiValueHeaders: Record<string, unknown>) =>
+      handleOwnerMaterialAuthorization({ ...event, multiValueHeaders },
+        { send } as never, config, readSigningSecret, 1_999);
+    expect((await check({ "X-OpenApply-Lease-Token": [leaseToken, leaseToken] })).statusCode)
+      .toBe(403);
+    expect((await check({ "x-openapply-lease-token": [
+      "44444444-4444-4444-8444-444444444444"] })).statusCode).toBe(403);
+    expect((await check({ "x-openapply-task-arn": [taskArn, taskArn] })).statusCode)
+      .toBe(403);
+    expect((await check({ "x-openapply-signing-secret-arn": [signingSecretArn,
+      signingSecretArn] })).statusCode).toBe(403);
+    expect(readSigningSecret).not.toHaveBeenCalled();
+    expect((await check({ "X-OpenApply-Lease-Token": [leaseToken] })).statusCode)
+      .toBe(200);
+  });
+
   it("signs the exact private path and sends no identifiers in URL query", async () => {
     const target = "https://abcdefghij-vpce-a1b2c3.execute-api.us-east-1.amazonaws.com"
       + `/staging/owner-material/authorize/${candidateId}/${runId}`;

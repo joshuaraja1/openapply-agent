@@ -79,6 +79,7 @@ export interface MaterialAuthorizationEvent {
   httpMethod?: unknown;
   pathParameters?: Record<string, unknown> | null;
   headers?: Record<string, unknown> | null;
+  multiValueHeaders?: Record<string, unknown> | null;
   body?: unknown;
   requestContext?: { identity?: { userArn?: unknown; vpceId?: unknown } };
 }
@@ -92,10 +93,16 @@ export interface MaterialAuthorizationConfig {
   signingSecretArn: string;
 }
 
-function singleHeader(headers: Record<string, unknown> | null | undefined,
-  name: string): unknown {
-  const values = Object.entries(headers ?? {}).filter(([key]) => key.toLowerCase() === name);
-  return values.length === 1 ? values[0]?.[1] : undefined;
+function singleHeader(event: MaterialAuthorizationEvent, name: string): unknown {
+  const values = Object.entries(event.headers ?? {})
+    .filter(([key]) => key.toLowerCase() === name);
+  const multi = Object.entries(event.multiValueHeaders ?? {})
+    .filter(([key]) => key.toLowerCase() === name);
+  if (values.length !== 1 || multi.length > 1) return undefined;
+  const value = values[0]?.[1];
+  if (multi.length && (!Array.isArray(multi[0]?.[1])
+    || multi[0][1].length !== 1 || multi[0][1][0] !== value)) return undefined;
+  return value;
 }
 
 /** Only the exact started OWNER_TASK row authorizes a pre-secret read. The
@@ -113,9 +120,9 @@ export async function handleOwnerMaterialAuthorization(event: MaterialAuthorizat
     || !config.ledgerTable.trim()) return denied;
   const candidateId = uuid.safeParse(event.pathParameters?.candidateId);
   const runId = uuid.safeParse(event.pathParameters?.runId);
-  const leaseToken = uuid.safeParse(singleHeader(event.headers, "x-openapply-lease-token"));
-  const claimedTaskArn = taskArn.safeParse(singleHeader(event.headers, "x-openapply-task-arn"));
-  const claimedSecretArn = singleHeader(event.headers, "x-openapply-signing-secret-arn");
+  const leaseToken = uuid.safeParse(singleHeader(event, "x-openapply-lease-token"));
+  const claimedTaskArn = taskArn.safeParse(singleHeader(event, "x-openapply-task-arn"));
+  const claimedSecretArn = singleHeader(event, "x-openapply-signing-secret-arn");
   const role = roleArn.safeParse(config.reviewedTaskRoleArn);
   const definition = definitionArn.safeParse(config.reviewedTaskDefinitionArn);
   const cluster = clusterArn.safeParse(config.reviewedClusterArn);
