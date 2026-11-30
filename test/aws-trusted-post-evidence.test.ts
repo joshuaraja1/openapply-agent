@@ -45,7 +45,9 @@ describe("trusted capture receipt evidence adapter", () => {
     const f = fixture();
     const bytes = receipt();
     const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const beforeWriteEpoch = Math.floor(Date.now() / 1000);
     await f.adapter.writeReceiptCreateOnly(binding, bytes);
+    const afterWriteEpoch = Math.floor(Date.now() / 1000);
     expect(f.vault.putReceipt).toHaveBeenCalledWith(candidateId, runId, artifactId, bytes);
     expect(f.saved()).toEqual(bytes);
     const reservation = f.db.send.mock.calls[0]?.[0] as TransactWriteCommand;
@@ -57,8 +59,9 @@ describe("trusted capture receipt evidence adapter", () => {
       candidateId, runId, artifactId, leaseToken,
     });
     expect(reservation.input.TransactItems?.[2]?.Put?.TableName).toBe("attestations");
-    expect((reservation.input.TransactItems?.[2]?.Put?.Item?.expiresAt as number)
-      - Math.floor(Date.now() / 1000)).toBe(RECEIPT_WRITE_HOLD_SECONDS);
+    const expiresAt = reservation.input.TransactItems?.[2]?.Put?.Item?.expiresAt as number;
+    expect(expiresAt).toBeGreaterThanOrEqual(beforeWriteEpoch + RECEIPT_WRITE_HOLD_SECONDS);
+    expect(expiresAt).toBeLessThanOrEqual(afterWriteEpoch + RECEIPT_WRITE_HOLD_SECONDS);
     expect(reservation.input.TransactItems?.[2]?.Put?.ConditionExpression)
       .toBe("attribute_not_exists(pk)");
     await f.adapter.attestCreateOnly(binding, sha256, 200);

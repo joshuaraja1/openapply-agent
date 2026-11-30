@@ -1,0 +1,509 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disabled private owner-material task and broker boundary. No employer submission.
+
+Parameters:
+  EnableOwnerMaterialBroker:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  ReviewedImageDigest:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^sha256:[a-f0-9]{64}$'
+  VpcId: { Type: String, Default: '' }
+  TaskSubnetId: { Type: String, Default: '' }
+  BootstrapEndpointSecurityGroupId: { Type: String, Default: '' }
+  S3PrefixListId: { Type: String, Default: '' }
+  BrokerSubnetId: { Type: String, Default: '' }
+  BrokerSecurityGroupId: { Type: String, Default: '' }
+  ReviewedReadApiId: { Type: String, Default: '' }
+  ReviewedReadEndpointId: { Type: String, Default: '' }
+  ReviewedReadEndpointSecurityGroupId: { Type: String, Default: '' }
+  ReviewedClusterArn: { Type: String, Default: '' }
+  RunLedgerTableName:
+    Type: String
+    Default: openapply-staging-run-ledger
+    AllowedValues: [openapply-staging-run-ledger]
+  EntitlementTableName: { Type: String, Default: '' }
+  ArtifactBucketName: { Type: String, Default: '' }
+  ArtifactKmsKeyArn: { Type: String, Default: '' }
+  SigningSecretArn: { Type: String, Default: '' }
+  LambdaCodeBucket: { Type: String, Default: '' }
+  LambdaCodeKey: { Type: String, Default: '' }
+  LambdaCodeObjectVersion: { Type: String, Default: '' }
+
+Conditions:
+  Enabled: !Equals [!Ref EnableOwnerMaterialBroker, 'true']
+
+Rules:
+  EnabledConfiguration:
+    RuleCondition: !Equals [!Ref EnableOwnerMaterialBroker, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ReviewedImageDigest, '']]
+        AssertDescription: An immutable reviewed image is required.
+      - Assert: !Not [!Equals [!Ref VpcId, '']]
+        AssertDescription: Dedicated owner VPC is required.
+      - Assert: !Not [!Equals [!Ref TaskSubnetId, '']]
+        AssertDescription: Private owner task subnet is required.
+      - Assert: !Not [!Equals [!Ref BootstrapEndpointSecurityGroupId, '']]
+        AssertDescription: Private ECR and Logs endpoint security group is required.
+      - Assert: !Not [!Equals [!Ref S3PrefixListId, '']]
+        AssertDescription: Regional S3 managed prefix list is required for ECR layers.
+      - Assert: !Not [!Equals [!Ref BrokerSubnetId, '']]
+        AssertDescription: Private broker subnet is required.
+      - Assert: !Not [!Equals [!Ref BrokerSecurityGroupId, '']]
+        AssertDescription: Private broker security group is required.
+      - Assert: !Not [!Equals [!Ref ReviewedClusterArn, '']]
+        AssertDescription: Exact owner cluster is required.
+      - Assert: !Not [!Equals [!Ref ReviewedReadApiId, '']]
+        AssertDescription: Exact Greenhouse read API is required.
+      - Assert: !Not [!Equals [!Ref ReviewedReadEndpointId, '']]
+        AssertDescription: Exact Greenhouse read VPC endpoint is required.
+      - Assert: !Not [!Equals [!Ref ReviewedReadEndpointSecurityGroupId, '']]
+        AssertDescription: Greenhouse read endpoint security group is required.
+      - Assert: !Not [!Equals [!Ref EntitlementTableName, '']]
+        AssertDescription: Entitlement table is required.
+      - Assert: !Not [!Equals [!Ref ArtifactBucketName, '']]
+        AssertDescription: Artifact bucket is required.
+      - Assert: !Not [!Equals [!Ref ArtifactKmsKeyArn, '']]
+        AssertDescription: Exact artifact KMS key ARN is required.
+      - Assert: !Not [!Equals [!Ref SigningSecretArn, '']]
+        AssertDescription: Exact owner-material signing secret ARN is required.
+      - Assert: !Not [!Equals [!Ref LambdaCodeBucket, '']]
+        AssertDescription: Reviewed Lambda code bucket is required.
+      - Assert: !Not [!Equals [!Ref LambdaCodeKey, '']]
+        AssertDescription: Reviewed Lambda code key is required.
+      - Assert: !Not [!Equals [!Ref LambdaCodeObjectVersion, '']]
+        AssertDescription: Reviewed Lambda code object version is required.
+
+Resources:
+  MaterialLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: Enabled
+    Properties:
+      LogGroupName: /openapply/staging/owner-material
+      RetentionInDays: 14
+
+  MaterialExecutionRole:
+    Type: AWS::IAM::Role
+    Condition: Enabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref 'AWS::AccountId' }
+      Policies:
+        - PolicyName: PullPinnedImageAndWriteOwnLogs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:GetDownloadUrlForLayer, ecr:BatchGetImage]
+                Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/openapply-staging-browser'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/openapply/staging/owner-material:*'
+
+  MaterialTaskRole:
+    Type: AWS::IAM::Role
+    Condition: Enabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref 'AWS::AccountId' }
+      # This task never gets direct DynamoDB, S3, KMS, or Secrets Manager grants.
+
+  MaterialTaskInvokePolicy:
+    Type: AWS::IAM::Policy
+    Condition: Enabled
+    Properties:
+      PolicyName: InvokeOnlyPrivateMaterialBroker
+      Roles: [!Ref MaterialTaskRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: execute-api:Invoke
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateApi}/staging/POST/owner-material/sign/*/*'
+              - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateApi}/staging/POST/owner-material/operation/*/*'
+              - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ReviewedReadApiId}/staging/GET/greenhouse/*/*'
+              - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ReviewedReadApiId}/staging/HEAD/greenhouse/*/*'
+
+  MaterialTask:
+    Type: AWS::ECS::TaskDefinition
+    Condition: Enabled
+    Properties:
+      Family: openapply-staging-owner-material
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform: { OperatingSystemFamily: LINUX, CpuArchitecture: X86_64 }
+      Cpu: '1024'
+      Memory: '2048'
+      ExecutionRoleArn: !GetAtt MaterialExecutionRole.Arn
+      TaskRoleArn: !GetAtt MaterialTaskRole.Arn
+      Volumes:
+        - Name: work
+      ContainerDefinitions:
+        - Name: owner-material
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/openapply-staging-browser@${ReviewedImageDigest}'
+          Essential: true
+          User: '10001:10001'
+          ReadonlyRootFilesystem: true
+          MountPoints:
+            - { SourceVolume: work, ContainerPath: /work, ReadOnly: false }
+          LinuxParameters:
+            Capabilities: { Drop: [ALL] }
+          Command: [node, /app/dist/src/cloud/trusted-owner-material-task-cli.js]
+          Environment:
+            - { Name: OPENAPPLY_OWNER_TASK_MODE, Value: greenhouse-material }
+            - { Name: OPENAPPLY_OWNER_MATERIAL_ENABLED, Value: '1' }
+            - { Name: OPENAPPLY_SUBMISSION_MODE, Value: disabled }
+            - { Name: AWS_REGION, Value: !Ref 'AWS::Region' }
+            - { Name: OPENAPPLY_PRIVATE_WORK_ROOT, Value: /work }
+            - { Name: OPENAPPLY_PRIVATE_BROKER_BASE_URL, Value: !Sub 'https://${PrivateApi}-${PrivateApiEndpoint}.execute-api.${AWS::Region}.amazonaws.com/staging' }
+            - { Name: OPENAPPLY_PRIVATE_BROKER_ENDPOINT_ID, Value: !Ref PrivateApiEndpoint }
+            - { Name: OPENAPPLY_PRIVATE_READ_BASE_URL, Value: !Sub 'https://${ReviewedReadApiId}-${ReviewedReadEndpointId}.execute-api.${AWS::Region}.amazonaws.com/staging' }
+            - { Name: OPENAPPLY_PRIVATE_READ_ENDPOINT_ID, Value: !Ref ReviewedReadEndpointId }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref MaterialLogGroup
+              awslogs-region: !Ref 'AWS::Region'
+              awslogs-stream-prefix: owner-material
+
+  MaterialTaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: Enabled
+    Properties:
+      GroupDescription: Owner material task; outbound only to exact broker/read APIs and ECR/Logs/S3 endpoints
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - { IpProtocol: '-1', CidrIp: 127.0.0.1/32 }
+
+  MaterialTaskToBootstrapEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: Enabled
+    Properties:
+      GroupId: !GetAtt MaterialTaskSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      DestinationSecurityGroupId: !Ref BootstrapEndpointSecurityGroupId
+
+  MaterialTaskToS3LayerEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: Enabled
+    Properties:
+      GroupId: !GetAtt MaterialTaskSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      DestinationPrefixListId: !Ref S3PrefixListId
+
+  BootstrapEndpointsFromMaterialTask:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: Enabled
+    Properties:
+      GroupId: !Ref BootstrapEndpointSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      SourceSecurityGroupId: !GetAtt MaterialTaskSecurityGroup.GroupId
+
+  ApiEndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: Enabled
+    Properties:
+      GroupDescription: Private material broker API endpoint, owner task only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId: !GetAtt MaterialTaskSecurityGroup.GroupId
+      SecurityGroupEgress:
+        - { IpProtocol: '-1', CidrIp: 127.0.0.1/32 }
+
+  MaterialTaskToApiEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: Enabled
+    Properties:
+      GroupId: !GetAtt MaterialTaskSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      DestinationSecurityGroupId: !GetAtt ApiEndpointSecurityGroup.GroupId
+
+  MaterialTaskToReadApiEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: Enabled
+    Properties:
+      GroupId: !GetAtt MaterialTaskSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      DestinationSecurityGroupId: !Ref ReviewedReadEndpointSecurityGroupId
+
+  ReadApiFromMaterialTask:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: Enabled
+    Properties:
+      GroupId: !Ref ReviewedReadEndpointSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      SourceSecurityGroupId: !GetAtt MaterialTaskSecurityGroup.GroupId
+
+  PrivateApiEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.execute-api'
+      # The existing Greenhouse-read execute-api VPCE owns private DNS in this VPC.
+      # The broker uses its endpoint-specific api-id-vpce-id hostname.
+      PrivateDnsEnabled: false
+      SubnetIds: [!Ref TaskSubnetId]
+      SecurityGroupIds: [!GetAtt ApiEndpointSecurityGroup.GroupId]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !GetAtt MaterialTaskRole.Arn }
+            Action: execute-api:Invoke
+            Resource: '*'
+
+  BrokerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: Enabled
+    Properties:
+      LogGroupName: /openapply/staging/owner-material-broker
+      RetentionInDays: 14
+
+  BrokerRole:
+    Type: AWS::IAM::Role
+    Condition: Enabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ExactStagingMaterialStores
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerTableName}'
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EntitlementTableName}'
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref SigningSecretArn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucketName}/candidates/*/artifacts/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucketName}/candidates/*/runs/*/provider-inputs/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucketName}/candidates/*/runs/*/verified-job-pdfs/*'
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Ref ArtifactKmsKeyArn
+                Condition:
+                  StringEquals:
+                    'kms:EncryptionContext:application': openapply
+                    'kms:EncryptionContext:version': '1'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt BrokerLogGroup.Arn
+              - Effect: Allow
+                Action: [ec2:CreateNetworkInterface, ec2:DescribeNetworkInterfaces,
+                         ec2:DeleteNetworkInterface, ec2:DescribeSubnets,
+                         ec2:AssignPrivateIpAddresses, ec2:UnassignPrivateIpAddresses]
+                Resource: '*'
+
+  BrokerLambda:
+    Type: AWS::Lambda::Function
+    Condition: Enabled
+    Properties:
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Code:
+        S3Bucket: !Ref LambdaCodeBucket
+        S3Key: !Ref LambdaCodeKey
+        S3ObjectVersion: !Ref LambdaCodeObjectVersion
+      Role: !GetAtt BrokerRole.Arn
+      MemorySize: 512
+      Timeout: 20
+      VpcConfig:
+        SecurityGroupIds: [!Ref BrokerSecurityGroupId]
+        SubnetIds: [!Ref BrokerSubnetId]
+      Environment:
+        Variables:
+          RUN_LEDGER_TABLE_NAME: !Ref RunLedgerTableName
+          ENTITLEMENT_TABLE_NAME: !Ref EntitlementTableName
+          ARTIFACT_BUCKET_NAME: !Ref ArtifactBucketName
+          ARTIFACT_KMS_KEY_ARN: !Ref ArtifactKmsKeyArn
+          SIGNING_SECRET_ARN: !Ref SigningSecretArn
+          MATERIAL_TASK_ROLE_ARN: !GetAtt MaterialTaskRole.Arn
+          MATERIAL_TASK_DEFINITION_ARN: !Ref MaterialTask
+          MATERIAL_CLUSTER_ARN: !Ref ReviewedClusterArn
+          PRIVATE_EXECUTE_API_VPCE_ID: !Ref PrivateApiEndpoint
+
+  PrivateApi:
+    Type: AWS::ApiGateway::RestApi
+    Condition: Enabled
+    Properties:
+      Name: openapply-staging-owner-material-broker
+      EndpointConfiguration:
+        Types: [PRIVATE]
+        VpcEndpointIds: [!Ref PrivateApiEndpoint]
+      Policy:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !GetAtt MaterialTaskRole.Arn }
+            Action: execute-api:Invoke
+            Resource: execute-api:/*
+            Condition:
+              StringEquals:
+                aws:SourceVpce: !Ref PrivateApiEndpoint
+
+  OwnerMaterialResource:
+    Type: AWS::ApiGateway::Resource
+    Condition: Enabled
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ParentId: !GetAtt PrivateApi.RootResourceId
+      PathPart: owner-material
+  SignResource:
+    Type: AWS::ApiGateway::Resource
+    Condition: Enabled
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ParentId: !Ref OwnerMaterialResource
+      PathPart: sign
+  SignCandidateResource:
+    Type: AWS::ApiGateway::Resource
+    Condition: Enabled
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ParentId: !Ref SignResource
+      PathPart: '{candidateId}'
+  SignRunResource:
+    Type: AWS::ApiGateway::Resource
+    Condition: Enabled
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ParentId: !Ref SignCandidateResource
+      PathPart: '{runId}'
+  OperationResource:
+    Type: AWS::ApiGateway::Resource
+    Condition: Enabled
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ParentId: !Ref OwnerMaterialResource
+      PathPart: operation
+  OperationCandidateResource:
+    Type: AWS::ApiGateway::Resource
+    Condition: Enabled
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ParentId: !Ref OperationResource
+      PathPart: '{candidateId}'
+  OperationRunResource:
+    Type: AWS::ApiGateway::Resource
+    Condition: Enabled
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ParentId: !Ref OperationCandidateResource
+      PathPart: '{runId}'
+
+  SignPost:
+    Type: AWS::ApiGateway::Method
+    Condition: Enabled
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ResourceId: !Ref SignRunResource
+      HttpMethod: POST
+      AuthorizationType: AWS_IAM
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${BrokerLambda.Arn}/invocations'
+  OperationPost:
+    Type: AWS::ApiGateway::Method
+    Condition: Enabled
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ResourceId: !Ref OperationRunResource
+      HttpMethod: POST
+      AuthorizationType: AWS_IAM
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${BrokerLambda.Arn}/invocations'
+
+  BrokerApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Condition: Enabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref BrokerLambda
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateApi}/*/POST/owner-material/*/*/*'
+
+  BrokerDeployment:
+    Type: AWS::ApiGateway::Deployment
+    Condition: Enabled
+    DependsOn: [SignPost, OperationPost]
+    Properties:
+      RestApiId: !Ref PrivateApi
+  BrokerStage:
+    Type: AWS::ApiGateway::Stage
+    Condition: Enabled
+    Properties:
+      StageName: staging
+      RestApiId: !Ref PrivateApi
+      DeploymentId: !Ref BrokerDeployment
+      MethodSettings:
+        - { ResourcePath: '/*', HttpMethod: '*', ThrottlingBurstLimit: 2,
+            ThrottlingRateLimit: 1, MetricsEnabled: true, DataTraceEnabled: false }
+
+Outputs:
+  MaterialTaskDefinitionArn:
+    Condition: Enabled
+    Value: !Ref MaterialTask
+  MaterialTaskRoleArn:
+    Condition: Enabled
+    Value: !GetAtt MaterialTaskRole.Arn
+  MaterialTaskSecurityGroupId:
+    Condition: Enabled
+    Value: !GetAtt MaterialTaskSecurityGroup.GroupId
+  BrokerLambdaArn:
+    Condition: Enabled
+    Value: !GetAtt BrokerLambda.Arn
+  PrivateBaseUrl:
+    Condition: Enabled
+    Value: !Sub 'https://${PrivateApi}-${PrivateApiEndpoint}.execute-api.${AWS::Region}.amazonaws.com/staging'
+  PrivateEndpointId:
+    Condition: Enabled
+    Value: !Ref PrivateApiEndpoint
