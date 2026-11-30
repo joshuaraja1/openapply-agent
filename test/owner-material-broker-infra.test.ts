@@ -21,7 +21,10 @@ describe("disabled owner-material broker infrastructure skeleton", () => {
     expect(template).toContain("LambdaCodeObjectVersion");
     expect(template).not.toContain("ReviewedLambdaZipSha256");
     expect(template).toContain("RuleCondition: !Equals [!Ref EnableOwnerMaterialBroker, 'true']");
+    expect(template).toContain("OWNER_PUBLIC_KEY_PEM_BASE64: !Ref OwnerPublicKeyPemBase64");
+    expect(template).toContain("OPENAPPLY_OWNER_MATERIAL_BROKER_ENABLED: '1'");
     expect(template).not.toContain("OPENAPPLY_SUBMISSION_MODE, Value: enabled");
+    expect(resource("BrokerLambda")).not.toMatch(/^\s+AWS_REGION:/m);
   });
 
   it("keeps task role isolated from data stores and secret; broker owns exact grants", () => {
