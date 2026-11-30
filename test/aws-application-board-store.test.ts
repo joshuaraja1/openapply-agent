@@ -15,12 +15,12 @@ const lead = { pk: `LEAD#${leadId}`, sk: "VERIFIED", jobKey: run.jobKey,
   canonicalUrl: "https://job-boards.greenhouse.io/example/jobs/123",
   provenance: { title: "Engineer", company: "Example" } };
 
-function db(jobRow?: Record<string, unknown>) {
+function db(jobRow?: Record<string, unknown>, queryItems: Record<string, unknown>[] = [run]) {
   const send = vi.fn(async (command: GetCommand | QueryCommand) => {
     if (command instanceof QueryCommand) {
       expect(command.input.KeyConditionExpression).toBe("pk=:pk AND begins_with(sk,:prefix)");
       expect(command.input.ExpressionAttributeValues?.[":pk"]).toBe(pk);
-      return { Items: [run] };
+      return { Items: queryItems };
     }
     const key = command.input.Key;
     if (key?.sk === "DELETED") return {};
@@ -42,6 +42,13 @@ describe("tenant-scoped application board store", () => {
       state: "created", title: "Engineer", company: "Example",
       officialUrl: lead.canonicalUrl }]);
     expect(client.send).toHaveBeenCalled();
+  });
+  it("skips RUN-prefixed receipt rows instead of treating them as applications", async () => {
+    const client = db(undefined, [{ pk, sk: `RUN#${runId}#RECEIPT#${"a".repeat(64)}` }, run]);
+    const page = await new DynamoApplicationBoardStore(client as never,
+      "openapply-staging-run-ledger").list(candidateId, "subject-a");
+    expect(page.applications).toHaveLength(1);
+    expect(page.applications[0]?.runId).toBe(runId);
   });
   it("calls a run confirmed only when its employer receipt row names that run", async () => {
     const client = db({ state: "confirmed", receiptArtifactId: receiptId,

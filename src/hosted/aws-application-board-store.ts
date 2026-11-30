@@ -29,12 +29,33 @@ export class DynamoApplicationBoardStore {
     const deleted = async () => (await this.db.send(new GetCommand({ TableName: this.table,
       Key: { pk, sk: "DELETED" }, ConsistentRead: true }))).Item;
     if (await deleted()) return { applications: [], nextCursor: null };
-    const query = await this.db.send(new QueryCommand({ TableName: this.table,
-      KeyConditionExpression: "pk=:pk AND begins_with(sk,:prefix)",
-      ExpressionAttributeValues: { ":pk": pk, ":prefix": "RUN#" },
-      ConsistentRead: true, Limit: 20,
-      ...(cursor ? { ExclusiveStartKey: { pk, sk: `RUN#${uuid.parse(cursor)}` } } : {}) }));
-    const applications = await Promise.all((query.Items ?? []).map(async raw => {
+    const runRows: Record<string, unknown>[] = [];
+    let position: Record<string, unknown> | undefined = cursor
+      ? { pk, sk: `RUN#${uuid.parse(cursor)}` } : undefined;
+    let exhausted = false;
+    // Receipt and other run-local rows share the RUN# prefix. Read ahead for
+    // one additional actual run so the client never receives a false last page.
+    for (let page = 0; page < 10 && runRows.length < 21; page++) {
+      const query = await this.db.send(new QueryCommand({ TableName: this.table,
+        KeyConditionExpression: "pk=:pk AND begins_with(sk,:prefix)",
+        ExpressionAttributeValues: { ":pk": pk, ":prefix": "RUN#" },
+        ConsistentRead: true, Limit: 25,
+        ...(position ? { ExclusiveStartKey: position } : {}) }));
+      for (const raw of query.Items ?? []) {
+        if (typeof raw.sk === "string" && /^RUN#[a-f0-9-]+$/.test(raw.sk)
+          && uuid.safeParse(raw.sk.slice(4)).success) runRows.push(raw);
+        if (runRows.length === 21) break;
+      }
+      const last = query.LastEvaluatedKey;
+      if (!last) { exhausted = true; break; }
+      if (last.pk !== pk || typeof last.sk !== "string" || !last.sk.startsWith("RUN#")) {
+        throw new Error("Invalid application query cursor");
+      }
+      position = last;
+    }
+    if (!exhausted && runRows.length < 21) throw new Error("Application page scan bound exceeded");
+    const visibleRuns = runRows.slice(0, 20);
+    const applications = await Promise.all(visibleRuns.map(async raw => {
       const run = runSchema.parse(raw);
       if (run.pk !== pk || run.sk !== `RUN#${run.runId}` || run.candidateId !== id
         || run.subjectId !== subjectId || run.jobKey !== officialJobKey(run.job)) {
@@ -71,12 +92,8 @@ export class DynamoApplicationBoardStore {
       return result;
     }));
     if (await deleted()) return { applications: [], nextCursor: null };
-    const last = query.LastEvaluatedKey;
-    if (last && (last.pk !== pk || typeof last.sk !== "string"
-      || !last.sk.startsWith("RUN#") || !uuid.safeParse(last.sk.slice(4)).success)) {
-      throw new Error("Invalid application page cursor");
-    }
-    const nextCursor = last ? uuid.parse((last.sk as string).slice(4)) : null;
+    const nextCursor = runRows.length > 20
+      ? uuid.parse(String(visibleRuns[visibleRuns.length - 1]!.runId)) : null;
     return { applications, nextCursor };
   }
 }
