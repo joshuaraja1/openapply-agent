@@ -26,6 +26,7 @@ export async function runReplacementFixture(directory: string, phase: "park" | "
   const browser = new FixtureBrowserAdapter(server.baseUrl, { context });
   const cookieName = "openapply-fictional-replacement";
   let sessionMarker: string;
+  let unsavedEditRestored = false;
   try {
     if (phase === "park") {
       if (workflow.list().length) throw new Error("Fixture journal must start empty");
@@ -44,6 +45,8 @@ export async function runReplacementFixture(directory: string, phase: "park" | "
       }
       const savedSession = JSON.parse(await readFile(sessionPath, "utf8"));
       if (savedSession.applicationId !== id || savedSession.interventionId !== parked.interventionId
+        || typeof savedSession.unsavedEdit !== "string"
+        || !/^Fictional note [a-f0-9-]{36}$/.test(savedSession.unsavedEdit)
         || typeof savedSession.marker !== "string"
         || !/^[a-f0-9-]{36}$/.test(savedSession.marker)) {
         throw new Error("Fictional browser checkpoint does not match the intervention");
@@ -63,6 +66,11 @@ export async function runReplacementFixture(directory: string, phase: "park" | "
       if (restored !== `${cookieName}=${sessionMarker}`) {
         throw new Error("Replacement Chromium did not restore the fixture session");
       }
+      const note = page.getByRole("textbox", { name: "Fictional draft note" });
+      if ((await note.inputValue()) !== "") throw new Error("Replacement form is not a fresh draft");
+      await note.fill(savedSession.unsavedEdit);
+      unsavedEditRestored = await note.inputValue() === savedSession.unsavedEdit;
+      if (!unsavedEditRestored) throw new Error("Replacement lost the unsaved edit");
       await page.getByRole("button", { name: "I completed the simulated challenge" }).click();
       await page.locator("#challenge").waitFor({ state: "detached" });
       workflow.resumeHuman(id, parked.interventionId, `fixture-help-${parked.interventionId}`);
@@ -79,16 +87,22 @@ export async function runReplacementFixture(directory: string, phase: "park" | "
       if (!captured || captured.value !== sessionMarker || !prepared.interventionId) {
         throw new Error("Fictional browser checkpoint was not captured");
       }
-      await writeFile(sessionPath, JSON.stringify({ applicationId: id,
+      const page = await browser.manualChallengePage(prepared);
+      const note = page.getByRole("textbox", { name: "Fictional draft note" });
+      const expected = `Fictional note ${randomUUID()}`;
+      await note.fill(expected);
+      const unsavedEdit = await note.inputValue();
+      if (unsavedEdit !== expected) throw new Error("The first browser did not capture the edit");
+      await writeFile(sessionPath, JSON.stringify({ applicationId: id, unsavedEdit,
         interventionId: prepared.interventionId, marker: captured.value }), { flag: "wx", mode: 0o600 });
-      return { phase, id, stage: prepared.stage, browserSessionSaved: true };
+      return { phase, id, stage: prepared.stage, browserSessionSaved: true, unsavedEditSaved: true };
     }
     const result = await workflow.submitReady(id, owner, claimed.leaseEpoch, browser);
     if (result.stage !== "SUBMITTED" || result.receipt?.jobId !== jobId
       || server.submissionRequests.get(id) !== 1) {
       throw new Error("Replacement task did not produce exactly one fictional receipt");
     }
-    return { phase, id, stage: result.stage, receipt: result.receipt.receiptId, submissionRequests: 1, browserSessionRestored: true };
+    return { phase, id, stage: result.stage, receipt: result.receipt.receiptId, submissionRequests: 1, browserSessionRestored: true, unsavedEditRestored };
   } finally {
     try { await browser.close(); await chromiumProcess.close(); }
     finally {

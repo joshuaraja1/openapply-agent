@@ -31,7 +31,7 @@ const worker = {
       const savedJobs = url.pathname === '/api/jobs/saved';
       const jobChoice = url.pathname === '/api/jobs/choice';
       const siteBrowser = siteBrowserPath.test(url.pathname);
-      if (siteBrowser && (env.SITE_CONNECTIONS_ENABLED !== 'true' || env.SITE_BROWSER_RELAY_ENABLED !== 'true')) {
+      if (siteBrowser && env.SITE_BROWSER_RELAY_ENABLED !== 'true') {
         return new Response(null, { status: 404, headers: securityHeaders });
       }
       const siteConnections = url.pathname === '/api/candidates/site-connections';

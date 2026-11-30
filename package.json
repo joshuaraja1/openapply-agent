@@ -63,6 +63,7 @@
     "build:trusted-greenhouse-read-lambda": "esbuild src/cloud/aws-trusted-greenhouse-read-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-trusted-greenhouse-read-lambda.cjs",
     "build:owner-material-broker-lambda": "node scripts/build-owner-material-broker-lambda.mjs",
     "staging:owner-material-broker:change-set": "node scripts/aws-owner-material-broker-deploy.mjs",
+    "build:site-browser-fixture-relay-lambda": "esbuild src/hosted/aws-site-browser-fixture-relay-lambda.ts --bundle --platform=node --target=node22 --format=esm --packages=bundle --banner:js=\"import { createRequire } from 'node:module';const require=createRequire(import.meta.url);\" --outfile=dist-hosted/aws-site-browser-fixture-relay-lambda.mjs",
     "build:site-browser-bootstrap-lambda": "esbuild src/cloud/aws-site-browser-bootstrap-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-site-browser-bootstrap-lambda.cjs",
     "build:owner-read-launcher-lambda": "esbuild src/cloud/aws-owner-read-launcher-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-owner-read-launcher-lambda.cjs",
     "build:owner-material-launcher-lambda": "node scripts/build-owner-material-launcher-lambda.mjs",

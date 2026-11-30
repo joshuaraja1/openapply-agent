@@ -2,9 +2,9 @@
 set -euo pipefail
 
 revision=${1:?Pass the full source commit built for the staging drill}
-[[ $revision =~ ^[0-9a-f]{40}$ ]] || exit 2
+[[ $revision =~ ^[0-9a-f]{40}$ || $revision =~ ^site-browser-fixture-[0-9a-f]{20}$ ]] || exit 2
 region=us-east-1
-storage=openapply-staging-fictional-replacement-storage
+storage=${OPENAPPLY_FIXTURE_STORAGE_STACK:-openapply-staging-fictional-replacement-storage}
 browser=openapply-staging-browser-smoke
 egress=openapply-staging-browser-egress
 out() {
@@ -69,11 +69,11 @@ for phase in park resume; do
     --log-stream-name "fictional-acceptance/fictional-acceptance/$id" --query 'events[].message' --output json |
     jq -cer --arg phase "$phase" '[.[] | (fromjson? // empty) | select(.phase==$phase)] | select(length==1) | .[0]')
   if [[ $phase == park ]]; then
-    jq -e '.stage=="WAITING_HUMAN" and .receipt==null and .browserSessionSaved==true' <<< "$evidence" >/dev/null
+    jq -e '.stage=="WAITING_HUMAN" and .receipt==null and .browserSessionSaved==true and .unsavedEditSaved==true' <<< "$evidence" >/dev/null
     first_id=$id
   else
     [[ $id != "$first_id" ]]
-    jq -e '.stage=="SUBMITTED" and .submissionRequests==1 and .browserSessionRestored==true and (.receipt|startswith("FIX-"))' <<< "$evidence" >/dev/null
+    jq -e '.stage=="SUBMITTED" and .submissionRequests==1 and .browserSessionRestored==true and .unsavedEditRestored==true and (.receipt|startswith("FIX-"))' <<< "$evidence" >/dev/null
     jq -r '"Receipt: "+.receipt' <<< "$evidence"
   fi
 done
