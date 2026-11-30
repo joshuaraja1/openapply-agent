@@ -43,6 +43,7 @@ export async function handleHttpApiEvent(event: HttpApiEvent, runtime: Runtime,
     || event.rawPath === "/api/applications/enqueue"
     || event.rawPath === "/api/applications/runs"
     || event.rawPath === "/api/applications/reviewed-retry"
+    || event.rawPath === "/api/applications/preintent-recovery"
     || event.rawPath === "/api/applications/handoffs"
     || event.rawPath === "/api/applications/board"
     || event.rawPath === "/api/applications/question-approvals"

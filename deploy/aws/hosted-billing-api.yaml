@@ -198,6 +198,22 @@ Resources:
       RouteKey: 'OPTIONS /api/applications/reviewed-retry'
       Target: !Sub 'integrations/${RunCreatorIntegration}'
 
+  PreIntentRecoveryRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: HostedRunCreationEnabled
+    Properties:
+      ApiId: !Ref BillingHttpApi
+      RouteKey: 'POST /api/applications/preintent-recovery'
+      Target: !Sub 'integrations/${RunCreatorIntegration}'
+
+  PreIntentRecoveryPreflightRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: HostedRunCreationEnabled
+    Properties:
+      ApiId: !Ref BillingHttpApi
+      RouteKey: 'OPTIONS /api/applications/preintent-recovery'
+      Target: !Sub 'integrations/${RunCreatorIntegration}'
+
   ApplicationHandoffsRoute:
     Type: AWS::ApiGatewayV2::Route
     Condition: HostedRunCreationEnabled
@@ -265,6 +281,24 @@ Resources:
       FunctionName: !Ref RunCreatorFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${BillingHttpApi}/*/OPTIONS/api/applications/reviewed-retry'
+
+  PreIntentRecoveryPermission:
+    Type: AWS::Lambda::Permission
+    Condition: HostedRunCreationEnabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref RunCreatorFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${BillingHttpApi}/*/POST/api/applications/preintent-recovery'
+
+  PreIntentRecoveryPreflightPermission:
+    Type: AWS::Lambda::Permission
+    Condition: HostedRunCreationEnabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref RunCreatorFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${BillingHttpApi}/*/OPTIONS/api/applications/preintent-recovery'
 
   ApplicationHandoffsPermission:
     Type: AWS::Lambda::Permission

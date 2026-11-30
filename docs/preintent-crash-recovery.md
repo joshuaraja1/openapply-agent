@@ -18,6 +18,21 @@ run ID; a competing recovery ID is rejected.
 Old browser state, provider inputs, PDF, reviewed action, and permit are never
 copied. Any old encrypted material remains in the old run for its existing
 deletion process. The new run needs its own permit, reviewed form action,
-material capture, and Submit intent. This code is not connected to a hosted
-recovery endpoint or staging task, and the A/B test is fictional. It does not
-prove an AWS worker restart or real employer submission.
+material capture, and Submit intent.
+
+The signed-in `POST /api/applications/preintent-recovery` endpoint now calls
+this transaction through the existing run-creator Lambda. It requires the
+same-origin Cognito identity, the old and new run IDs, and the literal
+acknowledgement `Retry this exact job with my approved profile`. API Gateway
+and the Cloudflare front door route the call; Cloudflare's
+`APPLICATION_PREINTENT_RECOVERY_ENABLED` switch defaults off. The endpoint
+returns the new run ID, which still needs the ordinary enqueue action.
+
+This endpoint applies to an unexpected **pre-intent crash**, not a deliberate
+`needs_human` pause. A human pause follows the separate reviewed-profile retry
+path, which also creates a new run and never reuses a stale browser task.
+Neither path restores an in-memory Chromium page after its Fargate task exits;
+it rebuilds the exact application from persisted, approved inputs. The A/B
+test and HTTP routing tests are fictional. A hosted list/action for crashed
+runs, an actual Fargate task kill/replacement drill using shared AWS state,
+and a real employer receipt remain unverified. Real submission stays disabled.
