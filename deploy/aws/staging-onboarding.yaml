@@ -217,6 +217,7 @@ Resources:
         Variables:
           ONBOARDING_ENABLED: 'true'
           JOB_DISCOVERY_ENABLED: !If [JobDiscoveryEnabled, 'true', 'false']
+          PROFILE_HISTORY_ENABLED: 'false'
           OFFICIAL_SOURCES_JSON: !Ref OfficialSourcesJson
           CANDIDATE_DELETION_ENABLED: 'false'
           APP_ORIGIN: !Ref AppOrigin
@@ -530,6 +531,14 @@ Resources:
       RouteKey: 'POST /api/candidates/plan'
       Target: !Sub 'integrations/${OnboardingIntegration}'
 
+  ProfileHistoryRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: OnboardingEnabled
+    Properties:
+      ApiId: !Ref OnboardingApi
+      RouteKey: 'GET /api/candidates/profiles'
+      Target: !Sub 'integrations/${OnboardingIntegration}'
+
   JobDiscoveryRoute:
     Type: AWS::ApiGatewayV2::Route
     Condition: JobDiscoveryEnabled
@@ -658,6 +667,15 @@ Resources:
       FunctionName: !Ref OnboardingFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${OnboardingApi}/*/POST/api/candidates/plan'
+
+  ProfileHistoryInvokePermission:
+    Type: AWS::Lambda::Permission
+    Condition: OnboardingEnabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref OnboardingFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${OnboardingApi}/*/GET/api/candidates/profiles'
 
   JobDiscoveryInvokePermission:
     Type: AWS::Lambda::Permission

@@ -100,6 +100,16 @@
       <p id="setup-status" role="status" aria-live="polite"></p>
       <p id="plan-status" class="note">Plan status will appear after billing is connected.</p>
     </section>
+    <section id="profile-history" hidden aria-labelledby="profile-history-heading">
+      <h2 id="profile-history-heading">Your saved profiles</h2>
+      <p class="note">Only fully saved versions appear here. The list shows storage status, not your private answers or PDFs. Versions are paged by ID, not by date.</p>
+      <p id="profile-history-status" role="status" aria-live="polite"></p>
+      <div id="profile-history-list"></div>
+      <div class="actions">
+        <button id="profile-history-refresh" type="button" class="secondary">Refresh profiles</button>
+        <button id="profile-history-more" type="button" class="secondary" hidden>More profiles</button>
+      </div>
+    </section>
     <section id="job-matches" hidden aria-labelledby="jobs-heading">
       <h2 id="jobs-heading">Jobs matching your reviewed targets</h2>
       <p class="note">These are recent postings from configured official employer feeds. Opening a link takes you to the employer; this preview does not submit applications.</p>
