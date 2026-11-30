@@ -11,6 +11,7 @@ export default {
     if (url.pathname.startsWith('/api/')) {
       const onboarding = url.pathname === '/api/candidates/onboarding';
       const plan = url.pathname === '/api/candidates/plan';
+      const profiles = url.pathname === '/api/candidates/profiles';
       const deletion = url.pathname === '/api/candidates/delete'
         || url.pathname === '/api/candidates/deletion-status';
       const runCreation = url.pathname === '/api/applications/runs';
@@ -28,6 +29,9 @@ export default {
       if (jobs && env.JOB_DISCOVERY_ENABLED !== 'true') {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }
+      if (profiles && env.PROFILE_HISTORY_ENABLED !== 'true') {
+        return new Response('Not found', { status: 404, headers: securityHeaders });
+      }
       if (deletion && env.CANDIDATE_DELETION_ENABLED !== 'true') {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }
@@ -43,9 +47,9 @@ export default {
         || (enqueue && env.APPLICATION_ENQUEUE_ENABLED !== 'true')) {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }
-      const readOnly = jobs || handoffs || board || siteConnections
+      const readOnly = jobs || profiles || handoffs || board || siteConnections
         || (questionApprovals && request.method === 'GET');
-      if ((!onboarding && !plan && !deletion && !runCreation && !reviewedRetry
+      if ((!onboarding && !plan && !profiles && !deletion && !runCreation && !reviewedRetry
         && !preintentRecovery && !handoffs && !board
         && !questionApprovals && !enqueue && !jobs && !siteConnections && !siteConnectionAction
         && url.pathname !== '/api/billing/checkout')
@@ -53,7 +57,7 @@ export default {
           : request.method !== (readOnly ? 'GET' : 'POST'))) {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }
-      const apiOrigin = onboarding || plan || deletion || jobs || questionApprovals
+      const apiOrigin = onboarding || plan || profiles || deletion || jobs || questionApprovals
         || siteConnections || siteConnectionAction
         ? env.ONBOARDING_API_ORIGIN : env.AWS_API_ORIGIN;
       if (!apiOrigin) {
@@ -73,6 +77,12 @@ export default {
       }
       if (handoffs && url.search) return new Response('Invalid request', { status: 400, headers: securityHeaders });
       if (board && ([...url.searchParams.keys()].some(key => key !== 'cursor')
+        || url.searchParams.getAll('cursor').length > 1
+        || (url.searchParams.has('cursor')
+          && !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(url.searchParams.get('cursor') ?? '')))) {
+        return new Response('Invalid cursor', { status: 400, headers: securityHeaders });
+      }
+      if (profiles && ([...url.searchParams.keys()].some(key => key !== 'cursor')
         || url.searchParams.getAll('cursor').length > 1
         || (url.searchParams.has('cursor')
           && !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(url.searchParams.get('cursor') ?? '')))) {
@@ -122,7 +132,7 @@ export default {
       let offset = 0;
       for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
       upstream.pathname = url.pathname;
-      if (jobs || board || (questionApprovals && readOnly)) upstream.search = url.search;
+      if (jobs || profiles || board || (questionApprovals && readOnly)) upstream.search = url.search;
       try {
         const response = await fetch(upstream, {
           method: readOnly ? 'GET' : 'POST', ...(readOnly ? {} : { body }), redirect: 'manual',
