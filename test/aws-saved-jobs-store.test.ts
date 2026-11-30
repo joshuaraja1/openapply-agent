@@ -1,0 +1,96 @@
+import { describe, expect, it, vi } from "vitest";
+import { BatchGetCommand, GetCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
+import { verifiedOfficialLead } from "../src/cloud/official-lead-sync.js";
+import { AwsSavedJobsStore } from "../src/hosted/aws-saved-jobs-store.js";
+
+const now = new Date("2026-11-27T12:00:00.000Z");
+const candidateId = "91216845-7f44-5bd6-8357-885548676078";
+const pk = `CANDIDATE#${candidateId}`;
+const lead = verifiedOfficialLead({ provider: "greenhouse", boardToken: "acme", company: "Acme" }, {
+  provider: "greenhouse", id: "greenhouse:acme:123",
+  applicationUrl: "https://job-boards.greenhouse.io/acme/jobs/123",
+  title: "Software Engineer", company: "Acme", descriptionText: "Build software.",
+  location: "Remote", department: null, employmentType: null, workplaceType: null,
+  compensation: null, sourceUrl: "https://boards-api.greenhouse.io",
+  sourcePublishedAt: null, sourceUpdatedAt: null,
+}, now);
+const saved = { pk, sk: `JOB_CHOICE#${lead.leadId}`, candidateId,
+  subjectId: "subject-a", leadId: lead.leadId, jobKey: lead.jobKey,
+  sourceKey: lead.sourceKey, state: "saved", title: lead.provenance.title,
+  company: lead.provenance.company, location: lead.provenance.location,
+  provider: lead.job.provider, canonicalUrl: lead.canonicalUrl,
+  updatedAt: now.toISOString() };
+
+describe("AWS saved-job journal", () => {
+  it("atomically conditions choice on live official lead and absent deletion marker", async () => {
+    const send = vi.fn(async (_command: unknown): Promise<Record<string, unknown>> => ({}));
+    const store = new AwsSavedJobsStore({ send } as never, "ledger");
+    await store.choose(candidateId, "subject-a", lead, "save", now);
+    const transaction = send.mock.calls[0]![0] as TransactWriteCommand;
+    expect(transaction).toBeInstanceOf(TransactWriteCommand);
+    expect(transaction.input.TransactItems).toHaveLength(3);
+    expect(transaction.input.TransactItems?.[0]?.ConditionCheck?.Key).toEqual({ pk, sk: "DELETED" });
+    expect(transaction.input.TransactItems?.[1]?.ConditionCheck?.Key).toEqual({
+      pk: `LEAD#${lead.leadId}`, sk: "VERIFIED" });
+    expect(transaction.input.TransactItems?.[1]?.ConditionCheck?.ConditionExpression)
+      .toContain("expiresAt > :now");
+    expect(transaction.input.TransactItems?.[1]?.ConditionCheck?.ConditionExpression)
+      .toContain("provenance.#provider = :provider");
+    expect(transaction.input.TransactItems?.[2]?.Put?.Item).toMatchObject(saved);
+    await expect(store.choose(candidateId, "subject-a", { ...lead, expiresAt: 0 }, "save", now))
+      .rejects.toThrow("unavailable");
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists only owned rows and removes live links when the verified lead expires", async () => {
+    const send = vi.fn(async (command: GetCommand | QueryCommand): Promise<Record<string, unknown>> => {
+      if (command instanceof QueryCommand) return { Items: [saved] };
+      if (command.input.Key?.sk === "DELETED") return { Item: undefined };
+      return { Item: { ...lead, expiresAt: 0 } };
+    });
+    const store = new AwsSavedJobsStore({ send } as never, "ledger");
+    const result = await store.list(candidateId, "subject-a", undefined, now);
+    expect(result.jobs).toEqual([{ leadId: lead.leadId, title: saved.title,
+      company: saved.company, location: "Remote", provider: "greenhouse",
+      officialUrl: null, available: false }]);
+    expect(result.nextCursor).toBeNull();
+    send.mockImplementationOnce(async () => ({ Item: { pk, sk: "DELETED" } }));
+    expect(await store.list(candidateId, "subject-a", undefined, now))
+      .toEqual({ jobs: [], nextCursor: null });
+  });
+
+  it("rejects another subject's row and fences removal with a transaction", async () => {
+    const send = vi.fn(async (command: unknown): Promise<Record<string, unknown>> => {
+      if (command instanceof GetCommand) {
+        return command.input.Key?.sk === "DELETED" ? { Item: undefined } : { Item: saved };
+      }
+      return {};
+    });
+    const store = new AwsSavedJobsStore({ send } as never, "ledger");
+    await expect(store.dismissExisting(candidateId, "subject-b", lead.leadId, now))
+      .rejects.toThrow("identity mismatch");
+    expect(await store.dismissExisting(candidateId, "subject-a", lead.leadId, now)).toBe(true);
+    const transaction = send.mock.calls.at(-1)![0] as TransactWriteCommand;
+    expect(transaction.input.TransactItems?.[1]?.Update?.ConditionExpression)
+      .toContain("subjectId=:subject");
+  });
+
+  it("reads dismissals only from the signed-in partition and fails closed on incomplete reads", async () => {
+    const dismissed = { ...saved, state: "dismissed" };
+    const send = vi.fn(async (command: unknown): Promise<Record<string, unknown>> => {
+      if (command instanceof GetCommand) return { Item: undefined };
+      if (command instanceof BatchGetCommand) return { Responses: { ledger: [dismissed] } };
+      throw new Error("Unexpected command");
+    });
+    const store = new AwsSavedJobsStore({ send } as never, "ledger");
+    expect(await store.dismissedLeadIds(candidateId, "subject-a", [lead.leadId]))
+      .toEqual(new Set([lead.leadId]));
+    const batch = send.mock.calls.find(call => call[0] instanceof BatchGetCommand)![0] as BatchGetCommand;
+    expect(batch.input.RequestItems?.ledger?.Keys).toEqual([{ pk, sk: `JOB_CHOICE#${lead.leadId}` }]);
+    send.mockImplementationOnce(async () => ({ Item: undefined }));
+    send.mockImplementationOnce(async () => ({ Responses: { ledger: [
+      { ...dismissed, subjectId: "subject-b" }] } }));
+    await expect(store.dismissedLeadIds(candidateId, "subject-a", [lead.leadId]))
+      .rejects.toThrow("identity mismatch");
+  });
+});

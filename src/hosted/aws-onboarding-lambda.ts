@@ -21,6 +21,8 @@ import { createOidcSubjectVerifier } from "./checkout-http.js";
 import { handleHttpApiEvent, type HttpApiEvent } from "./aws-lambda-adapter.js";
 import { AwsJobDiscoveryPorts } from "./aws-job-discovery-ports.js";
 import { handleJobDiscoveryHttp } from "./job-discovery.js";
+import { handleSavedJobsHttp } from "./saved-jobs.js";
+import { AwsSavedJobsStore } from "./aws-saved-jobs-store.js";
 
 function required(name: string): string {
   const value = process.env[name]?.trim();
@@ -64,10 +66,18 @@ function runtime() {
     candidateIdForSubject: candidateId,
     ...(stopCandidateTasks ? { stopCandidateTasks } : {}),
     ...(stopCandidateOwnerTasks ? { stopCandidateOwnerTasks } : {}) };
+  const savedJobsStore = process.env.SAVED_JOBS_ENABLED === "true"
+    ? new AwsSavedJobsStore(db, required("RUN_LEDGER_TABLE_NAME")) : undefined;
   const jobDiscovery = process.env.JOB_DISCOVERY_ENABLED === "true"
     ? { appOrigin, issuer, verifySubject,
       candidateIdForSubject, ports: new AwsJobDiscoveryPorts(db, vault,
-        required("RUN_LEDGER_TABLE_NAME"), required("OFFICIAL_SOURCES_JSON")) }
+        required("RUN_LEDGER_TABLE_NAME"), required("OFFICIAL_SOURCES_JSON")),
+      ...(savedJobsStore ? { dismissedLeadIds: (candidate: string, subject: string,
+        leadIds: string[]) => savedJobsStore.dismissedLeadIds(candidate, subject, leadIds) } : {}) }
+    : undefined;
+  const savedJobs = savedJobsStore && jobDiscovery
+    ? { appOrigin, issuer, verifySubject, discovery: jobDiscovery.ports,
+      store: savedJobsStore }
     : undefined;
   return { handleRequest: async (request: Request) => ["/api/candidates/delete",
     "/api/candidates/deletion-status"].includes(new URL(request.url).pathname)
@@ -76,6 +86,9 @@ function runtime() {
       : new Response("", { status: 404, headers: { "cache-control": "no-store" } })
     : new URL(request.url).pathname === "/api/jobs/matches"
       ? jobDiscovery ? handleJobDiscoveryHttp(request, jobDiscovery)
+        : new Response("", { status: 404, headers: { "cache-control": "no-store" } })
+    : ["/api/jobs/saved", "/api/jobs/choice"].includes(new URL(request.url).pathname)
+      ? savedJobs ? handleSavedJobsHttp(request, savedJobs)
         : new Response("", { status: 404, headers: { "cache-control": "no-store" } })
     : handleCandidateOnboardingHttp(request, {
     appOrigin, verifySubject, vault, markers,

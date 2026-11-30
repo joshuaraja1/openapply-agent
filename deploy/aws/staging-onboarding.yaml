@@ -10,6 +10,10 @@ Parameters:
     Type: String
     AllowedValues: ['true', 'false']
     Default: 'false'
+  EnableSavedJobs:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
   OfficialSourcesJson:
     Type: String
     Default: ''
@@ -79,6 +83,9 @@ Conditions:
   JobDiscoveryEnabled: !And
     - !Condition OnboardingEnabled
     - !Equals [!Ref EnableJobDiscovery, 'true']
+  SavedJobsEnabled: !And
+    - !Condition JobDiscoveryEnabled
+    - !Equals [!Ref EnableSavedJobs, 'true']
   DeletionEnabled: !And
     - !Condition OnboardingEnabled
     - !Equals [!Ref EnableCandidateDeletion, 'true']
@@ -103,6 +110,11 @@ Rules:
         AssertDescription: Job discovery requires onboarding.
       - Assert: !Not [!Equals [!Ref OfficialSourcesJson, '']]
         AssertDescription: Reviewed official sources are required.
+  SavedJobsConfiguration:
+    RuleCondition: !Equals [!Ref EnableSavedJobs, 'true']
+    Assertions:
+      - Assert: !Equals [!Ref EnableJobDiscovery, 'true']
+        AssertDescription: Saved jobs require verified official job discovery.
   StopConfiguration:
     RuleCondition: !Equals [!Ref EnableDeletionEcsStop, 'true']
     Assertions:
@@ -198,6 +210,7 @@ Resources:
         Variables:
           ONBOARDING_ENABLED: 'true'
           JOB_DISCOVERY_ENABLED: !If [JobDiscoveryEnabled, 'true', 'false']
+          SAVED_JOBS_ENABLED: !If [SavedJobsEnabled, 'true', 'false']
           OFFICIAL_SOURCES_JSON: !Ref OfficialSourcesJson
           CANDIDATE_DELETION_ENABLED: 'false'
           APP_ORIGIN: !Ref AppOrigin
@@ -501,6 +514,20 @@ Resources:
       ApiId: !Ref OnboardingApi
       RouteKey: 'GET /api/jobs/matches'
       Target: !Sub 'integrations/${OnboardingIntegration}'
+  SavedJobsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: SavedJobsEnabled
+    Properties:
+      ApiId: !Ref OnboardingApi
+      RouteKey: 'GET /api/jobs/saved'
+      Target: !Sub 'integrations/${OnboardingIntegration}'
+  JobChoiceRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: SavedJobsEnabled
+    Properties:
+      ApiId: !Ref OnboardingApi
+      RouteKey: 'POST /api/jobs/choice'
+      Target: !Sub 'integrations/${OnboardingIntegration}'
 
   QuestionApprovalGetRoute:
     Type: AWS::ApiGatewayV2::Route
@@ -629,6 +656,22 @@ Resources:
       FunctionName: !Ref OnboardingFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${OnboardingApi}/*/GET/api/jobs/matches'
+  SavedJobsInvokePermission:
+    Type: AWS::Lambda::Permission
+    Condition: SavedJobsEnabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref OnboardingFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${OnboardingApi}/*/GET/api/jobs/saved'
+  JobChoiceInvokePermission:
+    Type: AWS::Lambda::Permission
+    Condition: SavedJobsEnabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref OnboardingFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${OnboardingApi}/*/POST/api/jobs/choice'
 
   QuestionApprovalGetInvokePermission:
     Type: AWS::Lambda::Permission

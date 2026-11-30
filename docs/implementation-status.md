@@ -1,6 +1,6 @@
 # Architecture implementation status
 
-Updated: 2026-11-29. Scope: the fictional local demo specified in `autonomous-job-application-architecture.md`, followed by hosted product validation. This file records observed behavior, not an authorization to contact employers or real mailboxes.
+Updated: 2026-11-30. Scope: the fictional local demo specified in `autonomous-job-application-architecture.md`, followed by hosted product validation. This file records observed behavior, not an authorization to contact employers or real mailboxes.
 
 ## Repository audit and decisions
 
@@ -23,6 +23,8 @@ The architecture document's Temporal/PostgreSQL/Next.js/Docker Compose stack is 
 | Public autonomous service | Cloud staging components and synthetic scaling/crash drills exist. | Not ready. Real-site validation, monitored beta, security review, session handoff and capacity evidence remain. |
 
 ## Phase progress
+
+- A Dossier-inspired signed-in app slice now offers saved verified employer jobs and persistent dismissals behind disabled Cloudflare/site/AWS flags. The choice is stored in the existing candidate-partition DynamoDB journal, conditioned on the current official lead and absent deletion marker; expired postings lose their active link. Dismissed leads are excluded from future match pages for the signed-in account. `npm run check` passed with 1,548 standard tests and 39 Node preflight tests, along with the enabled Chromium saved-job test, Lambda bundle, and AWS template validation. The 250-row bounded saved-list scan, live Cognito/DynamoDB/Cloudflare deployment, recency index, and production UX remain unverified. No Docker or local runtime is required for a job seeker; Fargate remains the browser execution layer. See `docs/hosted-saved-jobs-staging.md`.
 
 - A Dossier-inspired **online job seeker application board** is implemented in code against OpenApply's own tenant-scoped AWS run ledger. A signed-in `GET /api/applications/board` returns only a bounded page of safe run metadata; `confirmed` requires the exact run's durable employer receipt, while uncertain, paused, queued, previewed, blocked, and unqueued runs receive distinct labels. Cloudflare serves the browser UI and forwards the authenticated request to the existing AWS run-creator Lambda. The page has an install manifest, 192/512-pixel PNG icons, and an Apple touch icon, but does not cache private data, host a browser, or run the agent on the user's device. The built static site passed a local Chromium DevTools `Page.getAppManifest` check with no manifest errors and `Page.getInstallabilityErrors` returned no errors on loopback; an actual install from the production origin was not verified. The staging route is off by default and has **not** been deployed or verified with a real job seeker's ledger. Its key-based pagination is complete but not recency-ordered; a created-time index and historical migration are needed for a polished high-volume board. Dossier source code was not copied; the app remains OpenApply's MIT codebase. This slice does not make real employer submission work.
 

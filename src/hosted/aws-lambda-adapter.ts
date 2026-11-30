@@ -50,10 +50,13 @@ export async function handleHttpApiEvent(event: HttpApiEvent, runtime: Runtime,
     || event.rawPath === "/api/candidates/plan"
     || event.rawPath === "/api/candidates/delete"
     || event.rawPath === "/api/candidates/deletion-status"
-    || event.rawPath === "/api/jobs/matches";
+    || event.rawPath === "/api/jobs/matches"
+    || event.rawPath === "/api/jobs/saved"
+    || event.rawPath === "/api/jobs/choice";
   if (browserRoute && method === "OPTIONS") {
     const questionApproval = event.rawPath === "/api/applications/question-approvals";
     const readOnly = event.rawPath === "/api/jobs/matches"
+      || event.rawPath === "/api/jobs/saved"
       || event.rawPath === "/api/applications/handoffs"
       || event.rawPath === "/api/applications/board";
     const allowedMethods = questionApproval ? "GET, POST" : readOnly ? "GET" : "POST";
