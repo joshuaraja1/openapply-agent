@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="OpenApply">
+  <rect width="512" height="512" rx="104" fill="#2458b1"/>
+  <path d="M144 316V196a36 36 0 0 1 36-36h152a36 36 0 0 1 36 36v120a36 36 0 0 1-36 36H180a36 36 0 0 1-36-36Z" fill="none" stroke="#fff" stroke-width="28"/>
+  <path d="M208 160v-20a48 48 0 0 1 96 0v20M196 248h120M196 296h76" fill="none" stroke="#fff" stroke-width="28" stroke-linecap="round"/>
+</svg>

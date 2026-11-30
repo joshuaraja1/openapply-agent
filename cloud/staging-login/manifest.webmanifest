@@ -1,0 +1,16 @@
+{
+  "name": "OpenApply",
+  "short_name": "OpenApply",
+  "description": "Your online job search and application history",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f4f7fb",
+  "theme_color": "#2458b1",
+  "icons": [
+    { "src": "/openapply-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/openapply-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/openapply-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

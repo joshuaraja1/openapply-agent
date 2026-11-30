@@ -44,6 +44,7 @@ export async function handleHttpApiEvent(event: HttpApiEvent, runtime: Runtime,
     || event.rawPath === "/api/applications/runs"
     || event.rawPath === "/api/applications/reviewed-retry"
     || event.rawPath === "/api/applications/handoffs"
+    || event.rawPath === "/api/applications/board"
     || event.rawPath === "/api/applications/question-approvals"
     || event.rawPath === "/api/candidates/onboarding"
     || event.rawPath === "/api/candidates/plan"
@@ -53,7 +54,8 @@ export async function handleHttpApiEvent(event: HttpApiEvent, runtime: Runtime,
   if (browserRoute && method === "OPTIONS") {
     const questionApproval = event.rawPath === "/api/applications/question-approvals";
     const readOnly = event.rawPath === "/api/jobs/matches"
-      || event.rawPath === "/api/applications/handoffs";
+      || event.rawPath === "/api/applications/handoffs"
+      || event.rawPath === "/api/applications/board";
     const allowedMethods = questionApproval ? "GET, POST" : readOnly ? "GET" : "POST";
     const requestedHeaders = (header("access-control-request-headers") ?? "")
       .split(",").map(value => value.trim().toLowerCase()).filter(Boolean);

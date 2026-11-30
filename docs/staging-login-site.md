@@ -79,6 +79,16 @@ deletion routes to their configured AWS origins. It also has three separate,
   the reviewed-retry route are also enabled. The page requires a complete newly
   reviewed profile and explicit action before creating a new run. Creating a
   run does not queue it or restore unsent employer form edits.
+- `APPLICATION_BOARD_ENABLED=true` forwards authenticated, same-origin
+  `GET /api/applications/board` to the run-creator origin. Its optional cursor
+  pages through the signed-in seeker's own `RUN#` records; no candidate ID is
+  accepted from the browser. Build the page with
+  `OPENAPPLY_STAGING_APPLICATION_BOARD_ENABLED=true` only after the AWS
+  run-creator Lambda and API Gateway route have been updated. The board shows
+  `confirmed` only for an exact-run employer receipt. It never includes
+  browser cookies, answers, résumé bytes, or private artifact pointers. The
+  manifest makes the online UI available as an installable app shell in
+  supporting browsers; it has no offline submission or local agent runtime.
 - `SITE_CONNECTIONS_ENABLED=true` forwards only authenticated, same-origin
   `GET /api/candidates/site-connections` and bounded `POST` calls to its exact
   `/connect`, `/save`, and `/disconnect` subpaths. The page separately requires

@@ -14,6 +14,8 @@ import { verifyTaskTimeOfficialLead } from "../cloud/task-time-official-lead.js"
 import { officialJobKey } from "../cloud/durable-journal.js";
 import { officialSourceForLead } from "../browser/verify-official.js";
 import { handleApplicationHandoffsHttp } from "./application-handoffs-http.js";
+import { handleApplicationBoardHttp } from "./application-board-http.js";
+import { DynamoApplicationBoardStore } from "./aws-application-board-store.js";
 import type { OfficialLeadRow } from "../cloud/official-lead-sync.js";
 import { handleHttpApiEvent, type HttpApiEvent } from "./aws-lambda-adapter.js";
 
@@ -45,6 +47,7 @@ function runtime() {
   const dispatch = new DynamoApplicationDispatchStore(db, ledgerTable);
   const launcher = new DynamoFargateLaunchStore(db, ledgerTable);
   const journal = new DurableApplicationJournal(db, ledgerTable);
+  const boardStore = new DynamoApplicationBoardStore(db, ledgerTable);
   const createRun = (request: Request) => handleApplicationRunHttp(request, {
     appOrigin, issuer, verifySubject, ports: { billing,
       loadLead: (id: string) => runCreator.loadLead(id),
@@ -103,10 +106,15 @@ function runtime() {
       return result;
     },
   });
+  const board = (request: Request) => handleApplicationBoardHttp(request, {
+    appOrigin, issuer, verifySubject,
+    list: (candidateId, subjectId, cursor) => boardStore.list(candidateId, subjectId, cursor),
+  });
   return { handleRequest: (request: Request) => {
     const path = new URL(request.url).pathname;
     return path === "/api/applications/reviewed-retry" ? retry(request)
-      : path === "/api/applications/handoffs" ? handoffs(request) : createRun(request);
+      : path === "/api/applications/handoffs" ? handoffs(request)
+        : path === "/api/applications/board" ? board(request) : createRun(request);
   },
     processReady: async () => ({ processed: 0, deferred: 0 }) };
 }

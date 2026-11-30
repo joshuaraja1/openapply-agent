@@ -214,6 +214,22 @@ Resources:
       RouteKey: 'OPTIONS /api/applications/handoffs'
       Target: !Sub 'integrations/${RunCreatorIntegration}'
 
+  ApplicationBoardRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: HostedRunCreationEnabled
+    Properties:
+      ApiId: !Ref BillingHttpApi
+      RouteKey: 'GET /api/applications/board'
+      Target: !Sub 'integrations/${RunCreatorIntegration}'
+
+  ApplicationBoardPreflightRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: HostedRunCreationEnabled
+    Properties:
+      ApiId: !Ref BillingHttpApi
+      RouteKey: 'OPTIONS /api/applications/board'
+      Target: !Sub 'integrations/${RunCreatorIntegration}'
+
   RunCreatorPermission:
     Type: AWS::Lambda::Permission
     Condition: HostedRunCreationEnabled
@@ -267,6 +283,24 @@ Resources:
       FunctionName: !Ref RunCreatorFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${BillingHttpApi}/*/OPTIONS/api/applications/handoffs'
+
+  ApplicationBoardPermission:
+    Type: AWS::Lambda::Permission
+    Condition: HostedRunCreationEnabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref RunCreatorFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${BillingHttpApi}/*/GET/api/applications/board'
+
+  ApplicationBoardPreflightPermission:
+    Type: AWS::Lambda::Permission
+    Condition: HostedRunCreationEnabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref RunCreatorFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${BillingHttpApi}/*/OPTIONS/api/applications/board'
 
   BillingApiRole:
     Type: AWS::IAM::Role
