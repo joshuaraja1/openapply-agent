@@ -1,8 +1,11 @@
 import { z } from "zod";
+import { createHash } from "node:crypto";
 import type { DynamoSiteConnectIntents } from "./aws-site-connect-intent.js";
 import type { AwsSiteBrowserTasks } from "./aws-site-browser-tasks.js";
 import { parseSiteCaptureNonce, parseSiteCapturePublicKey } from "./site-capture-attestation.js";
 import { inspectSiteBrowserCertificate } from "./site-browser-certificate.js";
+import { authorizeHostedDraftRestore, type HostedDraftRestoreBinding } from "./restore-authorized-hosted-draft.js";
+import type { SiteBrowserRelayScope } from "../hosted/site-browser-relay-http.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const payload = z.discriminatedUnion("kind", [
@@ -10,6 +13,9 @@ const payload = z.discriminatedUnion("kind", [
     certificate: z.string().max(2048), capturePublicKey: z.string().length(59), captureNonce: z.string().length(64) }),
   z.strictObject({ kind: z.literal("status"), candidateId: uuid, handoffId: uuid }),
   z.strictObject({ kind: z.literal("restore"), candidateId: uuid, handoffId: uuid }),
+  z.strictObject({ kind: z.literal("restore-hosted-draft"), candidateId: uuid, handoffId: uuid }),
+  z.strictObject({ kind: z.literal("assert-hosted-restore"), candidateId: uuid, handoffId: uuid,
+    checkpointSha256: z.string().regex(/^[a-f0-9]{64}$/) }),
 ]);
 
 /** Private REST API with AWS_IAM. IAM request context must be supplied by API
@@ -22,6 +28,13 @@ export async function registerSiteBrowserTask(event: {
   tasks: Pick<AwsSiteBrowserTasks, "relayAddress">;
   assertCandidateActive(candidateId: string): Promise<void>;
   restoreFixtureDraft?(candidateId: string, handoffId: string, now: number): Promise<string | undefined>;
+  /** Trusted binding lookup. The worker never supplies an artifact or a job. */
+  hostedRestore?(scope: SiteBrowserRelayScope): Promise<{
+    binding: HostedDraftRestoreBinding;
+    ports: Omit<Parameters<typeof authorizeHostedDraftRestore>[1], "loadDraft" | "replacement"> & {
+      tasks: Pick<AwsSiteBrowserTasks, "requireStoppedReplacement">;
+    };
+  }>;
 }, now = new Date()): Promise<{ statusCode: number; headers: Record<string, string>; body: string }> {
   const result = (statusCode: number) => ({ statusCode, body: "", headers: { "cache-control": "no-store" } });
   if (event.httpMethod !== "POST" || event.isBase64Encoded || typeof event.body !== "string"
@@ -46,7 +59,24 @@ export async function registerSiteBrowserTask(event: {
     if (!intent || intent.candidateId !== candidateId || intent.handoffId !== handoffId
       || intent.state !== "pending" || intent.expiresAtEpoch <= epoch
       || (intent.ownerTaskArn && intent.ownerTaskArn !== taskArn)) return result(403);
-    await ports.tasks.relayAddress({ candidateId, handoffId, siteHost: intent.siteHost, ownerTaskArn: taskArn });
+    const scope = { candidateId, handoffId, siteHost: intent.siteHost, ownerTaskArn: taskArn };
+    await ports.tasks.relayAddress(scope);
+    if (request.kind === "restore-hosted-draft" || request.kind === "assert-hosted-restore") {
+      if (!ports.hostedRestore || intent.siteHost === "site-browser-fixture.example.test"
+        || intent.ownerTaskArn !== taskArn || !intent.ownerRelayFingerprint) return result(403);
+      const { binding, ports: trusted } = await ports.hostedRestore(scope);
+      if (binding.session.candidateId !== candidateId || binding.session.siteHost !== scope.siteHost) return result(403);
+      const { draft } = await authorizeHostedDraftRestore(binding, {
+        ...trusted, replacement: { scope, tasks: trusted.tasks },
+      });
+      const body = JSON.stringify(draft);
+      if (request.kind === "assert-hosted-restore") {
+        return result(createHash("sha256").update(body).digest("hex") === request.checkpointSha256 ? 204 : 403);
+      }
+      return { statusCode: 200,
+        headers: { "cache-control": "no-store, private", "content-type": "application/json" },
+        body };
+    }
     if (request.kind === "restore") {
       if (!ports.restoreFixtureDraft || intent.siteHost !== "site-browser-fixture.example.test") return result(403);
       const value = await ports.restoreFixtureDraft(candidateId, handoffId, epoch);

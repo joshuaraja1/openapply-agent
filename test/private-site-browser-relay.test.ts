@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { generateKeyPairSync, sign, X509Certificate } from "node:crypto";
+import { createHash, generateKeyPairSync, sign, X509Certificate } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -15,6 +15,63 @@ import { createPrivateSiteBrowserClient, createPrivateSiteBrowserServer }
   from "../src/cloud/private-site-browser-relay.js";
 import { siteCaptureMessage } from "../src/cloud/site-capture-attestation.js";
 import type { HostedHandoffState } from "../src/cloud/hosted-handoff-state.js";
+import { encodeHostedSiteSession } from "../src/cloud/hosted-site-session.js";
+
+it("releases a hosted checkpoint only to its registered replacement and rechecks its digest", async () => {
+  const candidateId = "00000000-0000-4000-8000-000000000001";
+  const handoffId = "00000000-0000-4000-8000-000000000002";
+  const artifactId = "00000000-0000-4000-8000-000000000003";
+  const sourceHandoffId = "00000000-0000-4000-8000-000000000004";
+  const sourceRunId = "00000000-0000-4000-8000-000000000005";
+  const clusterArn = "arn:aws:ecs:us-east-1:123456789012:cluster/staging";
+  const taskArn = clusterArn.replace(":cluster/", ":task/") + "/" + "1".repeat(32);
+  const siteHost = "job-boards.greenhouse.io";
+  const session = { candidateId, siteHost, artifactId, revision: 1 };
+  const job = { provider: "greenhouse", employerId: "greenhouse", requisitionId: "8316689" };
+  const formUrl = `https://${siteHost}/greenhouse/jobs/8316689`;
+  const resumeSha256 = "a".repeat(64);
+  const now = new Date();
+  const epoch = Math.floor(now.getTime() / 1000);
+  const config = { clusterArn, privateVpceId: "vpce-123abc",
+    taskRoleArn: "arn:aws:iam::123456789012:role/openapply-site-browser" };
+  const scope = { candidateId, handoffId, siteHost, ownerTaskArn: taskArn };
+  const intent = { ...scope, pk: `CANDIDATE#${candidateId}`, sk: `CONNECT#${handoffId}`, state: "pending" as const,
+    createdAtEpoch: epoch, expiresAtEpoch: epoch + 600, ttlEpoch: epoch + 86400, ownerRelayFingerprint: "fixture" };
+  const requireStoppedReplacement = vi.fn(async () => {});
+  const binding = { session, sourceRunId, job, expectedFormUrl: formUrl, resumeSha256 };
+  const ports = { intents: { read: async () => intent, bindOwnerTask: vi.fn(), bindOwnerRelayCertificate: vi.fn() },
+    tasks: { relayAddress: async () => "10.0.0.1" }, assertCandidateActive: async () => {} };
+  let value = "Unsaved edit";
+  const hostedRestore = async () => ({ binding, ports: {
+    assertPreSubmitRestoreAllowed: async () => {}, clock: () => now,
+    tasks: { requireStoppedReplacement }, registry: { requireActive: vi.fn() },
+    vault: { readSiteSession: async () => encodeHostedSiteSession({
+      version: 1, candidateId, artifactId, siteHost, capturedAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + 600_000).toISOString(),
+      browserState: { cookies: [], origins: [] },
+      draft: { sourceTaskArn: taskArn.replace(/1+$/, "2".repeat(32)), sourceHandoffId, runId: sourceRunId,
+        job, formUrl, resumeSha256, formManifestHash: "b".repeat(64), textEdits: [{ htmlName: "answer", value }] },
+    }, session, now) },
+  } });
+  function event(kind: string, taskId = "1".repeat(32), checkpointSha256?: string) {
+    return { httpMethod: "POST", body: JSON.stringify({ kind, candidateId, handoffId, checkpointSha256 }),
+      requestContext: { identity: { vpceId: config.privateVpceId,
+        userArn: "arn:aws:sts::123456789012:assumed-role/openapply-site-browser/" + taskId } } };
+  }
+  expect((await registerSiteBrowserTask(event("restore-hosted-draft"), config, ports, now)).statusCode).toBe(403);
+  const trusted = { ...ports, hostedRestore };
+  expect((await registerSiteBrowserTask(event("restore-hosted-draft", "3".repeat(32)),
+    config, trusted, now)).statusCode).toBe(403);
+  const result = await registerSiteBrowserTask(event("restore-hosted-draft"), config, trusted, now);
+  expect(result.statusCode).toBe(200);
+  expect(JSON.parse(result.body).textEdits).toEqual([{ htmlName: "answer", value }]);
+  const digest = createHash("sha256").update(result.body).digest("hex");
+  const check = event("assert-hosted-restore", "1".repeat(32), digest);
+  expect((await registerSiteBrowserTask(check, config, trusted, now)).statusCode).toBe(204);
+  value = "Changed edit";
+  expect((await registerSiteBrowserTask(check, config, trusted, now)).statusCode).toBe(403);
+  expect(requireStoppedReplacement).toHaveBeenCalledWith(expect.objectContaining({ handoffId: sourceHandoffId }), scope);
+});
 
 it.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
   "delivers a frame and input through mutual TLS and rejects changed peer pins", async () => {

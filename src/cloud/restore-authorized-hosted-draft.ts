@@ -15,26 +15,26 @@ type AuthorizedRestoreBrowser = {
   fillText(ref: string, value: string): Promise<BrowserSnapshot>;
   close(): Promise<void>;
 };
-
-/** Pre-submit recovery. The task must already be in its private network with
- * a reviewed provider-specific egress fence. No browser or credential state
- * is created unless the original application and active site session match. */
-export async function restoreAuthorizedHostedDraft(input: {
+export interface HostedDraftRestoreBinding {
   session: SiteSessionBinding;
   sourceRunId: string;
   job: OfficialJobIdentity;
   expectedFormUrl: string;
   resumeSha256: string;
-}, ports: SiteSessionPorts & {
+}
+
+/** Pre-submit recovery. The task must already be in its private network with
+ * a reviewed provider-specific egress fence. No browser or credential state
+ * is created unless the original application and active site session match. */
+export async function authorizeHostedDraftRestore(input: HostedDraftRestoreBinding, ports: SiteSessionPorts & {
   loadDraft?(): Promise<HostedHandoffState>;
   /** The private bootstrap derives this scope from IAM and the current intent. */
   replacement?: { scope: SiteBrowserRelayScope; tasks: Pick<AwsSiteBrowserTasks, "requireStoppedReplacement"> };
   /** Must check the current task lease, approved source/replacement linkage,
    * current job identity, account status and absence of final submit intent. */
   assertPreSubmitRestoreAllowed(): Promise<void>;
-  openFencedBrowser(browserState: HostedSiteSession["browserState"]): Promise<AuthorizedRestoreBrowser>;
   clock?: () => Date;
-}): Promise<"restored" | "reauthentication-required"> {
+}) {
   const now = ports.clock ?? (() => new Date());
   await ports.assertPreSubmitRestoreAllowed();
   const { session } = input;
@@ -74,7 +74,26 @@ export async function restoreAuthorizedHostedDraft(input: {
       session.artifactId, session.revision, Math.floor(now().getTime() / 1000));
   };
   await assertActive();
-  const browser = await ports.openFencedBrowser(active.browserState);
+  return { draft, assertActive };
+}
+
+export async function restoreAuthorizedHostedDraft(input: HostedDraftRestoreBinding,
+  ports: Parameters<typeof authorizeHostedDraftRestore>[1] & {
+    openFencedBrowser(browserState: HostedSiteSession["browserState"]): Promise<AuthorizedRestoreBrowser>;
+  }): Promise<"restored" | "reauthentication-required"> {
+  const { draft, assertActive } = await authorizeHostedDraftRestore(input, ports);
+  return replayAuthorizedHostedDraft(draft, { assertActive, openFencedBrowser: ports.openFencedBrowser });
+}
+
+/** The replacement calls the private authorization endpoint before opening
+ * Chromium and again before each edit. No submission action is exposed. */
+export async function replayAuthorizedHostedDraft(draft: HostedHandoffState, ports: {
+  assertActive(): Promise<void>;
+  openFencedBrowser(browserState: HostedSiteSession["browserState"]): Promise<AuthorizedRestoreBrowser>;
+}): Promise<"restored" | "reauthentication-required"> {
+  const { assertActive } = ports;
+  await assertActive();
+  const browser = await ports.openFencedBrowser(draft.browserState);
   try {
     await assertActive();
     const live = await browser.openForm(draft.formUrl);
