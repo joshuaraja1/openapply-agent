@@ -35,7 +35,12 @@ export type HostedPreviewOutcome = {
   uploaded: boolean;
 };
 
+export class PreviewPausedError extends Error {
+  constructor() { super("Application preview paused"); }
+}
+
 export interface HostedPreviewDependencies {
+  checkPaused?(): Promise<void>;
   /** A renderer must compile the exact generated source into a private PDF. */
   renderResume(source: ResumeSource, job: DiscoveredJob, candidate: CandidateProfile,
     privateWorkDirectory: string): Promise<string>;
@@ -139,6 +144,7 @@ export async function runHostedPreSubmitPreview(input: HostedPreviewInput,
       || !/^[a-f0-9]{64}$/.test(artifact.pdfSha256)) {
       throw new Error("Verified résumé belongs to another application");
     }
+    await dependencies.checkPaused?.();
     runtime = await (dependencies.launch ?? launchBrowser)({
       profileDirectory: input.privateBrowserDirectory, headless: true, serviceWorkers: "block",
     });
@@ -195,8 +201,10 @@ export async function runHostedPreSubmitPreview(input: HostedPreviewInput,
     if (!isOriginalRequisition(initial, job)) {
       throw new Error("Employer form is not bound to the trusted requisition");
     }
+    await dependencies.checkPaused?.();
     const filled = await fillApplicationForm(browser, initial, candidate, rendered,
       { provider: job.provider });
+    await dependencies.checkPaused?.();
     const blockers = [...filled.blockers];
     if (blockedMutationCount > 0) blockers.push("Employer form attempted a write during preview");
     if (blockedSocketCount > 0) blockers.push("Employer form attempted a WebSocket during preview");

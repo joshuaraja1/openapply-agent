@@ -73,6 +73,31 @@ describe("cloud employer-form preview task", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it("closes a paused in-flight preview without recording completion", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-preview-pause-"));
+    try {
+      const path = join(root, "profile.json");
+      await writeFile(path, "{}");
+      const p = ports(path);
+      let paused = false;
+      p.preview.isPaused = async () => paused;
+      const close = vi.fn();
+      const result = await runCloudPreSubmitPreview(scope,
+        { work: root, browser: join(root, "browser") }, p, async (_input, checkPaused) => {
+          try {
+            paused = true;
+            await checkPaused();
+            throw new Error("Preview continued after pause");
+          } finally { close(); }
+        });
+      expect(result).toEqual({ status: "paused" });
+      expect(close).toHaveBeenCalledOnce();
+      expect(p.outcome).not.toHaveBeenCalled();
+      expect(p.cleanup).toHaveBeenCalledOnce();
+      expect(p.release).toHaveBeenCalledWith(candidateId, "lease-id");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("refuses a prior submit intent before acquiring a lease or reading artifacts", async () => {
     const p = ports("/no/profile");
     const acquire = vi.fn(async () => "lease-id");

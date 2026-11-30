@@ -56,6 +56,7 @@ const request = z.discriminatedUnion("operation", [
   z.strictObject({ operation: z.literal("loadIdentity") }),
   z.strictObject({ operation: z.literal("loadProfileArtifactId") }),
   z.strictObject({ operation: z.literal("loadReviewedRetryPointer"), leaseToken: uuid }),
+  z.strictObject({ operation: z.literal("isPreviewPaused"), leaseToken: uuid }),
   z.strictObject({ operation: z.literal("loadPreviewBinding"), leaseToken: uuid }),
   z.strictObject({ operation: z.literal("recordPreviewOutcome"), leaseToken: uuid, job,
     outcome: z.strictObject({ status: z.enum(["ready-for-review", "needs-human"]),
@@ -169,6 +170,11 @@ export async function executeRunStateRequest(input: unknown, capability: string,
       }
       return { sourceRunId, ...pointer };
     }
+    case "isPreviewPaused":
+      if (task.Item?.realSubmission !== false
+        || !await admission.hasArtifactGrantEligibility(scope.candidateId, scope.runId,
+          command.leaseToken, nowEpoch)) throw new Error("Preview pause state unavailable");
+      return dispatch.isRunPaused(scope.candidateId, scope.runId);
     case "loadPreviewBinding": {
       const binding = await admission.loadPreviewRun(scope.candidateId, scope.runId);
       const eligible = () => admission.hasArtifactGrantEligibility(scope.candidateId, scope.runId,

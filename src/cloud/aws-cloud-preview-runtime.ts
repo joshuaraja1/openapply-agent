@@ -45,7 +45,8 @@ export async function runAwsCloudPreSubmitPreview(config: AwsPreviewConfiguratio
             new S3ArtifactStore(new S3Client({ region: config.region, credentials }), config.bucket))
             .restoreToPrivateTemp(candidateId, artifactId);
         } },
-      }, input => runHostedPreSubmitPreview(input, {
+      }, (input, checkPaused) => runHostedPreSubmitPreview(input, {
+        checkPaused,
         async renderResume(source, job, candidate, directory) {
           const pdf = await renderLocalJakePdf(source, job, candidate, directory,
             { binary: config.tectonicBinary, cacheDirectory: config.tectonicCache });

@@ -2,7 +2,7 @@ import { readFile, stat } from "node:fs/promises";
 import { requireHostedAccess } from "../hosted/entitlement.js";
 import { decodeCloudRunEnvelope } from "./run-envelope.js";
 import { officialJobKey, type OfficialJobIdentity } from "./durable-journal.js";
-import type { HostedPreviewInput, HostedPreviewOutcome } from "./hosted-pre-submit-preview.js";
+import { PreviewPausedError, type HostedPreviewInput, type HostedPreviewOutcome } from "./hosted-pre-submit-preview.js";
 import type { OfficialLeadRow } from "./official-lead-sync.js";
 
 const MAX_PROFILE_BYTES = 512_000;
@@ -23,7 +23,7 @@ export interface CloudPreviewPorts {
     releaseLease(candidateId: string, leaseToken: string): Promise<void>;
     readSubmission(candidateId: string, job: OfficialJobIdentity): Promise<{ status: string }>;
   };
-  preview: { loadBinding(leaseToken: string): Promise<{
+  preview: { isPaused?(leaseToken: string): Promise<boolean>; loadBinding(leaseToken: string): Promise<{
     profileArtifactId: string; lead: OfficialLeadRow;
   }>; recordOutcome(leaseToken: string, job: OfficialJobIdentity, outcome: {
     status: "ready-for-review" | "needs-human"; blockerCount: number;
@@ -38,7 +38,8 @@ export interface CloudPreviewPorts {
 export async function runCloudPreSubmitPreview(scope: {
   candidateId: string; runId: string;
 }, directories: { work: string; browser: string }, ports: CloudPreviewPorts,
-  preview: (input: HostedPreviewInput) => Promise<HostedPreviewOutcome>): Promise<HostedPreviewOutcome> {
+  preview: (input: HostedPreviewInput, checkPaused: () => Promise<void>) =>
+    Promise<HostedPreviewOutcome>): Promise<HostedPreviewOutcome | { status: "paused" }> {
   const dispatch = await ports.dispatch.read();
   const envelope = decodeCloudRunEnvelope(dispatch.body);
   if (dispatch.state !== "launched" || envelope.kind !== "apply"
@@ -68,7 +69,11 @@ export async function runCloudPreSubmitPreview(scope: {
     });
   }, 30_000);
   timer.unref();
+  const checkPaused = async () => {
+    if (await ports.preview.isPaused?.(lease)) throw new PreviewPausedError();
+  };
   try {
+    await checkPaused();
     // The broker revalidates the official posting, profile marker, consent,
     // entitlement, lease, and absence of a submit intent on this call.
     const binding = await ports.preview.loadBinding(lease);
@@ -87,7 +92,8 @@ export async function runCloudPreSubmitPreview(scope: {
         const outcome = await preview({ candidateId: scope.candidateId, runJob: run.job,
           lead: binding.lead, profileBytes: bytes,
           privateWorkDirectory: directories.work,
-          privateBrowserDirectory: directories.browser });
+          privateBrowserDirectory: directories.browser }, checkPaused);
+        await checkPaused();
         if (officialJobKey(outcome.job) !== officialJobKey(run.job)) {
           throw new Error("Preview outcome belongs to another job");
         }
@@ -100,6 +106,9 @@ export async function runCloudPreSubmitPreview(scope: {
         return outcome;
       } finally { bytes.fill(0); }
     } finally { await restored.cleanup(); }
+  } catch (error) {
+    if (error instanceof PreviewPausedError) return { status: "paused" };
+    throw error;
   } finally {
     clearInterval(timer);
     await renewal;

@@ -24,6 +24,8 @@ The architecture document's Temporal/PostgreSQL/Next.js/Docker Compose stack is 
 
 ## Phase progress
 
+- The active preview worker now checks for a run pause through its lease-scoped broker before opening Chromium, before filling, and before recording completion. A cooperative pause closes the browser, cleans up the temporary inputs, releases the lease, and leaves the run for stopped-task reconciliation. The broker must be updated before deploying the browser image. This work has not yet added a browser checkpoint or been tested across actual replacement tasks.
+
 - A paused active preview can now be stopped by the Fargate sweeper in code. The slot stays reserved until ECS confirms the stop. The existing reconciliation path can requeue a run without submission intent, and the durable pause holds it until resume. This restarts preparation from approved inputs and does not restore an open browser checkpoint. It is undeployed and has only mocked ECS coverage.
 
 - The hosted dispatch API supports an optional exact run ID in code. It can pause a queued application before a browser reservation and resume it using its control revision. Scheduler and submit-intent checks now honor both account and run controls. The change has not been deployed. The dashboard can select a queued application and route audio and keyboard commands to that exact run when run voice is enabled. Active browser checkpointing, follow-up search context, and the actual two-task restart drill remain outstanding.
