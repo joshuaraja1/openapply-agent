@@ -53,12 +53,14 @@ metadata response alone is insufficient. Any denial must occur **before**
 `GetSecretValue`. The material service rechecks the current run after this
 probe, since authorization may change between the probe and issuance.
 The broker also strongly checks `DELETED`, `LEASE`, `RUN#run`,
-`CONSENT#run`, `REAL_SUBMISSION_PERMIT#run`, the browser `TASK#run`, and the
-exact-job submit intent before reading the key. Permit job and lead must
+`CONSENT#run`, `REAL_SUBMISSION_PERMIT#run`, `REVIEWED_FORM_ACTION#run`, the
+browser `TASK#run`, the official `LEAD#leadId/VERIFIED` row, and the exact-job
+submit intent before reading the key. Permit job and lead must
 match both RUN and OWNER_TASK; its reviewed browser task definition must
 match TASK, while the separate owner definition matches OWNER_TASK. A
 task whose owner row lingers after lease rotation or deletion is denied.
-An exact-job confirmed receipt also denies key release.
+An expired or closed lead, expired reviewed action, or exact-job confirmed
+receipt also denies key release.
 These separate reads cannot remove every race after key release. The current
 reusable Ed25519 key stays in the task's memory until exit, so **do not enable
 this path for real submissions**. Production should move attestation signing

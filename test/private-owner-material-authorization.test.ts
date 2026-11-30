@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
+import { officialLeadReviewFingerprint } from "../src/cloud/real-submission-permit.js";
 import { handleOwnerMaterialAuthorization, authorizeOwnerMaterialBeforeSecret }
   from "../src/cloud/private-owner-material-authorization.js";
 
@@ -13,6 +14,13 @@ const taskArn = `arn:aws:ecs:us-east-1:123456789012:task/reviewed/${taskId}`;
 const browserDefinitionArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-browser:3";
 const leadId = "55555555-5555-4555-8555-555555555555";
 const jobKey = `JOB#${"a".repeat(64)}`;
+const postingUrl = "https://job-boards.greenhouse.io/fictional/jobs/1234";
+const lead = { leadId, jobKey, status: "open", canonicalUrl: postingUrl,
+  expiresAt: 2_000, sourceKey: `SOURCE#${"b".repeat(64)}`,
+  provenance: { kind: "official-ats-api", provider: "greenhouse",
+    sourceUrl: postingUrl, title: "Fictional engineer", company: "Fictional",
+    location: null, descriptionText: "Test only", sourcePublishedAt: null } };
+const leadFingerprint = officialLeadReviewFingerprint(lead);
 const config = {
   ledgerTable: "openapply-staging-run-ledger", reviewedTaskRoleArn: roleArn,
   reviewedTaskDefinitionArn:
@@ -36,15 +44,22 @@ const active = { candidateId, runId, leaseToken, taskArn,
 const rows: Record<string, unknown> = {
   [`OWNER_TASK#${runId}`]: active,
   LEASE: { ownerToken: leaseToken, runId, expiresAt: 2_000 },
-  [`RUN#${runId}`]: { candidateId, runId, consentVersion: 1, jobKey, leadId },
+  [`RUN#${runId}`]: { candidateId, runId, consentVersion: 1, jobKey, leadId,
+    job: { provider: "greenhouse", employerId: "fictional", requisitionId: "1234" } },
   [`CONSENT#${runId}`]: { runId, version: 1, state: "granted", scope: "apply-one-job" },
   [`REAL_SUBMISSION_PERMIT#${runId}`]: { candidateId, runId, consentVersion: 1,
     state: "approved", expiresAtEpoch: 2_000, jobKey, leadId,
-    taskDefinitionArn: browserDefinitionArn },
+    taskDefinitionArn: browserDefinitionArn, reviewedPostingUrl: postingUrl,
+    reviewedLeadFingerprint: leadFingerprint },
+  [`REVIEWED_FORM_ACTION#${runId}`]: { candidateId, runId, consentVersion: 1,
+    state: "reviewed", jobKey, leadId, ownerToken: leaseToken,
+    expiresAtEpoch: 2_000, taskDefinitionArn: browserDefinitionArn,
+    postUrl: `${postingUrl}/apply`, reviewedLeadFingerprint: leadFingerprint },
   [`TASK#${runId}`]: { candidateId, runId, state: "started", realSubmission: true,
     taskDefinitionArn: browserDefinitionArn },
   [jobKey]: { state: "submit_intent", runId, ownerToken: leaseToken,
     consentVersion: 1, receiptArtifactId: "66666666-6666-4666-8666-666666666666" },
+  VERIFIED: lead,
 };
 
 function dbWith(overrides: Record<string, unknown> = {}) {
@@ -58,7 +73,9 @@ describe("private owner material authorization", () => {
     const db = dbWith();
     const send = vi.fn(async (command: GetCommand) => {
       expect(command.input).toMatchObject({ TableName: config.ledgerTable,
-        Key: { pk: `CANDIDATE#${candidateId}` }, ConsistentRead: true });
+        ConsistentRead: true });
+      expect(command.input.Key?.pk).toBe(command.input.Key?.sk === "VERIFIED"
+        ? `LEAD#${leadId}` : `CANDIDATE#${candidateId}`);
       return db.send(command);
     });
     const readSigningSecret = vi.fn(async () => "PRIVATE KEY");
@@ -125,6 +142,21 @@ describe("private owner material authorization", () => {
       const result = await handleOwnerMaterialAuthorization(event,
         dbWith({ [jobKey]: { ...rows[jobKey] as object, ...changed } }) as never,
         config, readSigningSecret, 1_999);
+      expect(result.statusCode).toBe(403);
+    }
+    expect(readSigningSecret).not.toHaveBeenCalled();
+  });
+
+  it("denies expired reviewed action or official lead while owner row remains active", async () => {
+    const readSigningSecret = vi.fn(async () => "PRIVATE KEY");
+    for (const overrides of [
+      { [`REVIEWED_FORM_ACTION#${runId}`]: {
+        ...rows[`REVIEWED_FORM_ACTION#${runId}`] as object, expiresAtEpoch: 1_999 } },
+      { VERIFIED: { ...lead, expiresAt: 1_999 } },
+      { VERIFIED: { ...lead, status: "closed" } },
+    ]) {
+      const result = await handleOwnerMaterialAuthorization(event,
+        dbWith(overrides) as never, config, readSigningSecret, 1_999);
       expect(result.statusCode).toBe(403);
     }
     expect(readSigningSecret).not.toHaveBeenCalled();

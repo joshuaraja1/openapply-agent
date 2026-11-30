@@ -8,6 +8,8 @@ import type { AwsCredentialIdentity, Provider } from "@smithy/types";
 import { z } from "zod";
 import { validatePrivateGreenhouseReadConfig,
   type PrivateGreenhouseReadConfig } from "./signed-private-greenhouse-read-client.js";
+import { exactClassicGreenhousePost } from "./reviewed-form-action.js";
+import { officialLeadReviewFingerprint } from "./real-submission-permit.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const taskArn = z.string().regex(/^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task\/[A-Za-z0-9_-]+\/[a-f0-9]{32}$/);
@@ -147,16 +149,25 @@ export async function handleOwnerMaterialAuthorization(event: MaterialAuthorizat
   if (claimedTaskArn.data !== authenticatedTaskArn) return denied;
   try {
     const pk = `CANDIDATE#${candidateId.data}`;
-    const read = async (sk: string) => (await db.send(new GetCommand({
-      TableName: config.ledgerTable, Key: { pk, sk }, ConsistentRead: true }))).Item;
-    const [taskRaw, deleted, lease, run, consent, permit, browserTask] = await Promise.all([
-      read(`OWNER_TASK#${runId.data}`), read("DELETED"), read("LEASE"),
-      read(`RUN#${runId.data}`), read(`CONSENT#${runId.data}`),
-      read(`REAL_SUBMISSION_PERMIT#${runId.data}`), read(`TASK#${runId.data}`),
+    const read = async (keyPk: string, sk: string) => (await db.send(new GetCommand({
+      TableName: config.ledgerTable, Key: { pk: keyPk, sk }, ConsistentRead: true }))).Item;
+    const readCandidate = (sk: string) => read(pk, sk);
+    const [taskRaw, deleted, lease, run, consent, permit, browserTask, action] = await Promise.all([
+      readCandidate(`OWNER_TASK#${runId.data}`), readCandidate("DELETED"),
+      readCandidate("LEASE"), readCandidate(`RUN#${runId.data}`),
+      readCandidate(`CONSENT#${runId.data}`),
+      readCandidate(`REAL_SUBMISSION_PERMIT#${runId.data}`),
+      readCandidate(`TASK#${runId.data}`),
+      readCandidate(`REVIEWED_FORM_ACTION#${runId.data}`),
     ]);
     const task = row.safeParse(taskRaw);
     const intent = run?.jobKey && /^JOB#[a-f0-9]{64}$/.test(run.jobKey)
-      ? await read(run.jobKey) : null;
+      ? await readCandidate(run.jobKey) : null;
+    const lead = run?.leadId && uuid.safeParse(run.leadId).success
+      ? await read(`LEAD#${run.leadId}`, "VERIFIED") : null;
+    let leadFingerprint: string | null = null;
+    try { if (lead) leadFingerprint = officialLeadReviewFingerprint(lead); }
+    catch { return denied; }
     if (!task.success || task.data.candidateId !== candidateId.data
       || task.data.runId !== runId.data || task.data.leaseToken !== leaseToken.data
       || task.data.taskArn !== authenticatedTaskArn
@@ -170,9 +181,19 @@ export async function handleOwnerMaterialAuthorization(event: MaterialAuthorizat
       || run.consentVersion !== task.data.consentVersion
       || consent?.runId !== runId.data || consent.version !== run.consentVersion
       || consent.state !== "granted" || consent.scope !== "apply-one-job"
+      || action?.candidateId !== candidateId.data || action.runId !== runId.data
+      || action.state !== "reviewed" || action.jobKey !== run.jobKey
+      || action.leadId !== run.leadId
+      || action.consentVersion !== run.consentVersion
+      || action.ownerToken !== leaseToken.data
+      || !Number.isSafeInteger(action.expiresAtEpoch)
+      || action.expiresAtEpoch <= nowEpoch
+      || !run.job || !exactClassicGreenhousePost(action.postUrl,
+        run.job.employerId, run.job.requisitionId)
       || permit?.candidateId !== candidateId.data || permit.runId !== runId.data
       || permit.state !== "approved" || permit.consentVersion !== run.consentVersion
       || permit.jobKey !== run.jobKey || permit.leadId !== run.leadId
+      || action.taskDefinitionArn !== permit.taskDefinitionArn
       || browserTask?.candidateId !== candidateId.data
       || browserTask.runId !== runId.data || browserTask.state !== "started"
       || browserTask.realSubmission !== true
@@ -180,6 +201,12 @@ export async function handleOwnerMaterialAuthorization(event: MaterialAuthorizat
       || browserTask.taskDefinitionArn === task.data.taskDefinitionArn
       || !Number.isSafeInteger(permit.expiresAtEpoch)
       || permit.expiresAtEpoch <= nowEpoch
+      || lead?.leadId !== run.leadId || lead?.jobKey !== run.jobKey
+      || lead?.status !== "open" || !Number.isSafeInteger(lead?.expiresAt)
+      || (lead?.expiresAt ?? 0) <= nowEpoch || lead?.embeddedApplicationUrl !== undefined
+      || lead?.canonicalUrl !== permit.reviewedPostingUrl
+      || leadFingerprint !== permit.reviewedLeadFingerprint
+      || leadFingerprint !== action.reviewedLeadFingerprint
       || intent?.state !== "submit_intent" || intent.runId !== runId.data
       || intent.ownerToken !== leaseToken.data
       || intent.consentVersion !== run.consentVersion
