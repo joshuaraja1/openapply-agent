@@ -24,6 +24,8 @@ The architecture document's Temporal/PostgreSQL/Next.js/Docker Compose stack is 
 
 ## Phase progress
 
+- The browser relay HTTP handler authenticates a job seeker and binds screenshot and input requests to the active browser task in the handoff record. The private browser relay can freeze and drain input before capture. A local Chromium fixture exercises the handler, rejects another job seeker's token, types an unsaved edit through the relay, and restores the captured session and edit in a fresh browser. No Fargate task or staging gateway invokes this handler yet. The authenticated private transport, ECS lifecycle, and site-specific login network policy remain open.
+
 - The private browser-owner capture operation checks the exact task and consent before and after capture, signs the exact-host session, and produces a run-scoped checkpoint for approved unsaved text. Local Chromium tests restore the fictional cookie and edit in a fresh browser and reject changed consent or a changed form. Staging still needs an authenticated live browser relay, owner-task launch and stop wiring, and a private task-to-broker path for the signed session and run checkpoint. The staging sign-in and two-task authenticated restore are pending.
 
 - A linked replacement preview can now read the encrypted handoff through its lease-scoped broker, verify the posting and checkpoint age, recheck submit intent, and reopen the saved requisition step using newly reviewed profile answers. This does not replay the old login or unsaved field edits. The change is undeployed and has not been proven across live ECS tasks.
