@@ -59,7 +59,7 @@ export async function handler(event: unknown) {
       try {
         const ownerMaterial = ownerLambda
           ? createOwnerMaterialLauncherClient(ownerLambda,
-            env.OWNER_MATERIAL_LAUNCHER_ARN!) : undefined;
+            env.OWNER_MATERIAL_LAUNCHER_ARN!, env.ARTIFACT_KMS_KEY_ARN!) : undefined;
         return await executeRunStateRequest((event as { request?: unknown }).request,
           token, secret, nowEpoch, dynamo, runStateConfig,
           ownerMaterial ? { ownerMaterial } : {});

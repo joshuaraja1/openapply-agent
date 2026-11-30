@@ -11,7 +11,9 @@ const launcher = readFileSync(new URL("../deploy/aws/owner-material-launcher-sta
 describe("disabled AWS owner-material queue continuation", () => {
   it("keeps only the broker permitted to invoke the exact launcher", () => {
     expect(broker).toContain("EnableOwnerMaterialContinuation:\n    Type: String\n    Default: 'false'");
-    expect(broker).toContain("Resource: !Ref OwnerMaterialLauncherArn");
+    expect(broker).toContain("Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:openapply-staging-owner-material-launcher'");
+    expect(broker).toContain("OWNER_MATERIAL_LAUNCHER_ARN: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:openapply-staging-owner-material-launcher'");
+    expect(broker).not.toContain("  OwnerMaterialLauncherArn:");
     expect(broker).toContain("OwnerMaterialContinuationEnabled: !Equals");
     expect(broker).toContain("OWNER_MATERIAL_CONTINUATION_ENABLED: !Ref EnableOwnerMaterialContinuation");
     expect(launcher).toContain("FunctionName: openapply-staging-owner-material-launcher");
