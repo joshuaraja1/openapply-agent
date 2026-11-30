@@ -12,17 +12,16 @@ HTTPS from that project before executing the Cognito CloudFormation change set.
 The `_headers` file sets no-store, no-referrer, and a restrictive CSP. The
 `_redirects` file rewrites the callback path without dropping its query string.
 
-If Pages/domain permissions are unavailable, deploy the same assets as a
-Worker at a controlled HTTPS `workers.dev` origin:
-
-```sh
-npm run staging:login:build
-npx wrangler deploy --config cloud/staging-login/wrangler.jsonc
-```
-
-The Worker rewrites `/auth/callback` and sets security headers itself. Use its
-returned origin for Cognito's `AppOrigin` parameter and the build variable
-`OPENAPPLY_STAGING_ORIGIN`. Verify the exact callback over HTTPS first.
+The repository currently has no Wrangler or `cloudflare.config.ts` project
+file. The earlier `wrangler deploy --config cloud/staging-login/wrangler.jsonc`
+instruction named a file that does not exist; do not use that command. The
+`staging.openapplyagent.xyz` route responds over HTTPS, but its currently
+deployed assets have not been reconciled to this source tree. A reviewed
+Cloudflare project configuration and authenticated deploy path are required
+before updating it. Keep all application and submission switches off while
+establishing that path. Verify `/` and `/auth/callback` at the exact target
+origin after a deploy, then use that origin for Cognito's `AppOrigin` and
+`OPENAPPLY_STAGING_ORIGIN`.
 
 After sign-in, the online dashboard shell lists only sections enabled by the
 existing build and Worker flags. It uses anchors to move between live sections;
