@@ -34,6 +34,13 @@ export async function runAwsCloudPreSubmitPreview(config: AwsPreviewConfiguratio
     const outcome = await runCloudPreSubmitPreview(scope,
       { work: root, browser: join(root, "browser") }, {
         ...state,
+        async loadHandoff(leaseToken, job, lead) {
+          const pointer = await state.reviewedRetry.loadPointer(leaseToken);
+          if (!pointer) return undefined;
+          return handoffs.load(leaseToken, pointer, {
+            job, employerHost: new URL(lead.canonicalUrl).hostname,
+          });
+        },
         async saveHandoff(leaseToken, checkpoint) {
           await handoffs.save(leaseToken, checkpoint);
           await state.dispatch.markNeedsHuman(leaseToken, checkpoint.job, checkpoint.blockerCodes);

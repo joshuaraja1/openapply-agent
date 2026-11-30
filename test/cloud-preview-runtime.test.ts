@@ -126,6 +126,26 @@ describe("cloud employer-form preview task", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it("rechecks submit intent after reading a replacement task checkpoint", async () => {
+    const p = ports("/no/profile");
+    let loaded = false;
+    p.journal.readSubmission = async () => ({
+      status: loaded ? "needs_reconciliation" : "not_started",
+    });
+    p.loadHandoff = async () => {
+      loaded = true;
+      return { version: 1, candidateId, runId: "00000000-0000-4000-8000-000000000009",
+        job, formUrl: lead.canonicalUrl, resumeSha256: "b".repeat(64),
+        browserState: { cookies: [], origins: [] }, capturedAt: new Date().toISOString(),
+        blockerCodes: ["form-needs-review"] };
+    };
+    const preview = vi.fn();
+    await expect(runCloudPreSubmitPreview(scope, { work: "/tmp", browser: "/tmp/browser" },
+      p, preview)).rejects.toThrow("checkpoint is no longer eligible");
+    expect(preview).not.toHaveBeenCalled();
+    expect(p.release).toHaveBeenCalledOnce();
+  });
+
   it("refuses a prior submit intent before acquiring a lease or reading artifacts", async () => {
     const p = ports("/no/profile");
     const acquire = vi.fn(async () => "lease-id");

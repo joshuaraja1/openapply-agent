@@ -30,6 +30,8 @@ export interface CloudPreviewPorts {
     status: "ready-for-review" | "needs-human"; blockerCount: number;
     resumeSha256: string; uploaded: boolean;
   }): Promise<void> };
+  loadHandoff?(leaseToken: string, job: OfficialJobIdentity,
+    lead: OfficialLeadRow): Promise<HostedHandoffState | undefined>;
   saveHandoff?(leaseToken: string, state: HostedHandoffState): Promise<void>;
   vault: { restoreToPrivateTemp(candidateId: string, runId: string,
     leaseToken: string, artifactId: string): Promise<{ path: string; cleanup(): Promise<void> }> };
@@ -84,6 +86,12 @@ export async function runCloudPreSubmitPreview(scope: {
     if (officialJobKey(binding.lead.job) !== officialJobKey(run.job)) {
       throw new Error("Preview posting changed after authorization");
     }
+    const checkpoint = await ports.loadHandoff?.(lease, run.job, binding.lead);
+    if (checkpoint && ((await ports.journal.readSubmission(scope.candidateId, run.job)).status
+      !== "not_started" || checkpoint.candidateId !== scope.candidateId
+      || officialJobKey(checkpoint.job) !== officialJobKey(run.job))) {
+      throw new Error("Preview checkpoint is no longer eligible");
+    }
     const restored = await ports.vault.restoreToPrivateTemp(scope.candidateId,
       scope.runId, lease, binding.profileArtifactId);
     try {
@@ -106,7 +114,8 @@ export async function runCloudPreSubmitPreview(scope: {
         const outcome = await preview({ candidateId: scope.candidateId, runJob: run.job,
           lead: binding.lead, profileBytes: bytes,
           privateWorkDirectory: directories.work,
-          privateBrowserDirectory: directories.browser }, checkPaused, saveHandoff);
+          privateBrowserDirectory: directories.browser,
+          ...(checkpoint ? { checkpoint } : {}) }, checkPaused, saveHandoff);
         if (officialJobKey(outcome.job) !== officialJobKey(run.job)) {
           throw new Error("Preview outcome belongs to another job");
         }

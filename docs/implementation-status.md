@@ -24,6 +24,8 @@ The architecture document's Temporal/PostgreSQL/Next.js/Docker Compose stack is 
 
 ## Phase progress
 
+- A linked replacement preview can now read the encrypted handoff through its lease-scoped broker, verify the posting and checkpoint age, recheck submit intent, and reopen the saved requisition step using newly reviewed profile answers. This does not replay the old login or unsaved field edits. The change is undeployed and has not been proven across live ECS tasks.
+
 - Blocked hosted previews now pass portable browser state to the existing encrypted handoff store before closing Chromium when the form remains bound to the original requisition. The broker links it to the live lease, and the runtime records a human handoff instead of overwriting it with a preview outcome. Focused tests verify write ordering and lease cleanup. This does not yet replay browser form inputs or prove recovery across two Fargate tasks, and the change has not been deployed.
 
 - The active preview worker now checks for a run pause through its lease-scoped broker before opening Chromium, before filling, and before recording completion. A cooperative pause closes the browser, cleans up the temporary inputs, releases the lease, and leaves the run for stopped-task reconciliation. The broker must be updated before deploying the browser image. This work has not yet added a browser checkpoint or been tested across actual replacement tasks.

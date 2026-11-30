@@ -154,7 +154,9 @@ export async function executeRunStateRequest(input: unknown, capability: string,
     case "loadIdentity": return run;
     case "loadProfileArtifactId": return admission.loadProfileArtifactId(scope.candidateId, scope.runId);
     case "loadReviewedRetryPointer": {
-      if (!await realSubmissionAuthorized()) {
+      const previewRetry = task.Item?.realSubmission === false
+        && (await journal.readSubmission(scope.candidateId, run.job)).status === "not_started";
+      if (!previewRetry && !await realSubmissionAuthorized()) {
         throw new Error("Reviewed retry task unavailable");
       }
       if (!await admission.hasArtifactGrantEligibility(scope.candidateId, scope.runId,
@@ -164,7 +166,9 @@ export async function executeRunStateRequest(input: unknown, capability: string,
       if (!sourceRunId) return null;
       const pointer = await dispatch.readReviewedRetryPointer(scope.candidateId,
         sourceRunId, scope.runId);
-      if (!pointer || !await admission.hasArtifactGrantEligibility(scope.candidateId,
+      if (!pointer || (previewRetry
+        && (await journal.readSubmission(scope.candidateId, run.job)).status !== "not_started")
+        || !await admission.hasArtifactGrantEligibility(scope.candidateId,
         scope.runId, command.leaseToken, Math.floor((previewDependencies.clock?.() ?? Date.now()) / 1000))) {
         throw new Error("Reviewed retry pointer unavailable");
       }

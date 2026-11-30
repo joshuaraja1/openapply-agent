@@ -26,6 +26,7 @@ export interface HostedPreviewInput {
   profileBytes: Uint8Array;
   privateWorkDirectory: string;
   privateBrowserDirectory: string;
+  checkpoint?: HostedHandoffState;
 }
 
 export type HostedPreviewOutcome = {
@@ -131,6 +132,13 @@ export async function runHostedPreSubmitPreview(input: HostedPreviewInput,
   try {
     const now = dependencies.now ?? new Date();
     const job = boundJob(input.lead, input.runJob, now);
+    // Reopen the previously reached step only when it remains on the same
+    // requisition. The new preview uses reviewed profile answers and its own
+    // browser context rather than importing a prior employer login.
+    const startUrl = input.checkpoint?.formUrl ?? job.applicationUrl;
+    if (input.checkpoint && !isOriginalRequisition({ url: startUrl }, job)) {
+      throw new Error("Saved preview step is outside the current requisition");
+    }
     const candidate = parseApprovedHostedProfile(input.profileBytes, input.candidateId);
     const source = createJakeResumeSource(await readBundledJakeTemplate(), job, candidate);
     const resumePath = await dependencies.renderResume(source, job, candidate, input.privateWorkDirectory);
@@ -194,7 +202,7 @@ export async function runHostedPreSubmitPreview(input: HostedPreviewInput,
       new Set([approvedHost]),
       new Map([[rendered, artifact.pdfSha256]]));
     let initial: BrowserSnapshot;
-    try { initial = await browser.navigate(job.applicationUrl); }
+    try { initial = await browser.navigate(startUrl); }
     catch (error) {
       if (!blockedRedirectCount && !blockedHostCount) throw error;
       return { status: "needs-human", blockers: ["Employer form redirected or loaded another host during preview"],
