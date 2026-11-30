@@ -18,7 +18,7 @@ const config: PrivateReadConfig = { ledgerTable: "openapply-staging-run-ledger",
   reviewedClusterArn: clusterArn,
   privateVpceId: "vpce-1234abcd" };
 const event: PrivateReadEvent = { httpMethod: "GET",
-  pathParameters: { candidateId, runId }, queryStringParameters: { leaseToken },
+  pathParameters: { candidateId, runId }, headers: { "x-openapply-lease-token": leaseToken },
   requestContext: { identity: { vpceId: config.privateVpceId,
     userArn: `arn:aws:sts::123456789012:assumed-role/openapply-reviewed-task/${taskId}` } } };
 const task = { candidateId, runId, taskArn, taskDefinitionArn, state: "started",
@@ -98,20 +98,39 @@ describe("private Greenhouse read adapter", () => {
   it("serves only the derived embed selector and rejects extra query controls", async () => {
     const embed = "https://job-boards.greenhouse.io/embed/job_app?for=acme&token=12345";
     const fetchOnce = vi.fn(async () => htmlResponse(embed));
-    const selected = { ...event, queryStringParameters: { leaseToken, resource: "embed" } };
+    const selected = { ...event, queryStringParameters: { resource: "embed" } };
     const result = await handlePrivateGreenhouseRead(selected, db, config,
       async () => binding, fetchOnce);
     expect(result.statusCode).toBe(200);
     expect(fetchOnce).toHaveBeenCalledWith(embed, expect.objectContaining({ method: "GET" }));
     fetchOnce.mockClear();
     for (const queryStringParameters of [
-      { leaseToken, resource: "other" },
-      { leaseToken, resource: "embed", url: "https://evil.example" },
+      { resource: "other" },
+      { resource: "embed", url: "https://evil.example" },
+      { leaseToken },
     ]) {
       expect((await handlePrivateGreenhouseRead({ ...event, queryStringParameters }, db,
         config, async () => binding, fetchOnce)).statusCode).toBe(400);
     }
     expect(fetchOnce).not.toHaveBeenCalled();
+  });
+
+  it("rejects missing, duplicate, and conflicting lease headers", async () => {
+    const fetchOnce = vi.fn(async () => htmlResponse());
+    const loadBinding = vi.fn(async () => binding);
+    for (const attempted of [
+      { ...event, headers: {} },
+      { ...event, headers: { "x-openapply-lease-token": leaseToken,
+        "X-OpenApply-Lease-Token": leaseToken } },
+      { ...event, multiValueHeaders: { "x-openapply-lease-token": [leaseToken, leaseToken] } },
+      { ...event, multiValueHeaders: { "x-openapply-lease-token": [
+        "99999999-9999-4999-8999-999999999999"] } },
+    ]) {
+      expect((await handlePrivateGreenhouseRead(attempted, db, config,
+        loadBinding, fetchOnce)).statusCode).toBe(400);
+    }
+    expect(fetchOnce).not.toHaveBeenCalled();
+    expect(loadBinding).not.toHaveBeenCalled();
   });
 
   it("rejects non-UTF-8 HTML instead of returning base64 text", async () => {
@@ -128,7 +147,8 @@ describe("private Greenhouse read adapter", () => {
   it("fails closed on spoofed headers, missing IAM context, body, or revoked binding", async () => {
     const fetchOnce = vi.fn(async () => htmlResponse());
     const loadBinding = vi.fn().mockResolvedValueOnce(binding).mockResolvedValueOnce(null);
-    const spoofed = { ...event, headers: { "x-task-arn": taskArn },
+    const spoofed = { ...event, headers: { "x-openapply-lease-token": leaseToken,
+      "x-task-arn": taskArn },
       requestContext: { identity: { vpceId: config.privateVpceId } } };
     expect((await handlePrivateGreenhouseRead(spoofed, db, config,
       async () => binding, fetchOnce)).statusCode).toBe(403);

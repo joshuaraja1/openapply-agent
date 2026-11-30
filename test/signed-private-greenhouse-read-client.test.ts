@@ -24,8 +24,7 @@ function reply(target: URL, text: string, options: { status?: number;
 describe("signed private Greenhouse read client", () => {
   it("signs only the bound private API route and returns bounded HTML", async () => {
     const fetcher = vi.fn(async (target: URL, init: RequestInit) => {
-      expect(target.href).toBe(`${config.privateBaseUrl}/greenhouse/${scope.candidateId}/${scope.runId}`
-        + `?leaseToken=${scope.leaseToken}`);
+      expect(target.href).toBe(`${config.privateBaseUrl}/greenhouse/${scope.candidateId}/${scope.runId}`);
       expect(init.method).toBe("GET");
       expect(init.redirect).toBe("manual");
       expect(init.credentials).toBe("omit");
@@ -33,6 +32,8 @@ describe("signed private Greenhouse read client", () => {
       expect(headers.authorization).toContain("Credential=AKIDEXAMPLE/");
       expect(headers.authorization).toContain("/us-east-1/execute-api/aws4_request");
       expect(headers["x-amz-security-token"]).toBe("test-session");
+      expect(headers["x-openapply-lease-token"]).toBe(scope.leaseToken);
+      expect(headers.authorization).toContain("x-openapply-lease-token");
       expect(headers.cookie).toBeUndefined();
       return reply(target, "<title>Job</title>");
     });
@@ -45,9 +46,10 @@ describe("signed private Greenhouse read client", () => {
   it("signs the embed selector as part of the exact private request", async () => {
     const fetcher = vi.fn(async (target: URL, init: RequestInit) => {
       expect(target.searchParams.get("resource")).toBe("embed");
-      expect(target.searchParams.get("leaseToken")).toBe(scope.leaseToken);
+      expect(target.searchParams.has("leaseToken")).toBe(false);
       const headers = init.headers as Record<string, string>;
       expect(headers.authorization).toContain("SignedHeaders=");
+      expect(headers["x-openapply-lease-token"]).toBe(scope.leaseToken);
       expect(headers.cookie).toBeUndefined();
       return reply(target, "<form></form>");
     });

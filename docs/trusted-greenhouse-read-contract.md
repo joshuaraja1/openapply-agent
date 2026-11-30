@@ -11,7 +11,9 @@ task. The separately reviewed POST stack is also disabled.
 client for a **dedicated reviewed owner task**. It accepts only the
 CloudFormation private base URL, endpoint ID, region, candidate ID, run ID,
 lease token, a `posting` or `embed` selector, and GET/HEAD. It signs with
-that task's AWS credentials, accepts
+that task's AWS credentials. The lease token travels in the signed
+`x-openapply-lease-token` header, never the URL query; the API rejects a query
+token and duplicate or conflicting token headers. It accepts
 only exact 200 HTML from the same URL, and caps the returned UTF-8 body at
 512 KiB. It is not called by the current preview task or the disabled
 `greenhouse` task mode. The disabled

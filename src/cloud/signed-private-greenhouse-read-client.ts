@@ -55,14 +55,14 @@ export async function readPrivateGreenhousePosting(config: PrivateGreenhouseRead
     throw new Error("Private Greenhouse read method is unavailable");
   }
   const path = `/staging/greenhouse/${candidateId}/${runId}`;
-  const query = { leaseToken, ...(resource === "embed" ? { resource: "embed" } : {}) };
+  const query = resource === "embed" ? { resource: "embed" } : {};
   const signer = new SignatureV4({ service: "execute-api", region: config.region,
     credentials: ports.credentials ?? defaultProvider(), sha256: Sha256 });
   const signed = await signer.sign({ method, protocol: "https:", hostname: base.hostname,
     path, query, headers: { host: base.hostname,
-      accept: "text/html", "accept-encoding": "identity" } });
+      accept: "text/html", "accept-encoding": "identity",
+      "x-openapply-lease-token": leaseToken } });
   const target = new URL(path, base.origin);
-  target.searchParams.set("leaseToken", leaseToken);
   if (resource === "embed") target.searchParams.set("resource", "embed");
   const response = await (ports.fetcher ?? fetch)(target, { method,
     headers: signed.headers, redirect: "manual", credentials: "omit",
