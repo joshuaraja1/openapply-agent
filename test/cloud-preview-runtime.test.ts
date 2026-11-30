@@ -126,6 +126,32 @@ describe("cloud employer-form preview task", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it("passes the saved step to the replacement preview only after acquiring its lease", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-preview-restore-"));
+    try {
+      const path = join(root, "profile.json");
+      await writeFile(path, "{}");
+      const p = ports(path);
+      const checkpoint = { version: 1 as const, candidateId,
+        runId: "00000000-0000-4000-8000-000000000009", job,
+        formUrl: `${lead.canonicalUrl}/apply`, resumeSha256: "f".repeat(64),
+        capturedAt: new Date().toISOString(), blockerCodes: ["form-needs-review"],
+        browserState: { cookies: [], origins: [] } };
+      const load = vi.fn(async () => checkpoint);
+      p.loadHandoff = load;
+      const result = await runCloudPreSubmitPreview(scope,
+        { work: root, browser: join(root, "browser") }, p, async input => {
+          expect(input.checkpoint).toEqual(checkpoint);
+          expect(input.runJob).toEqual(job);
+          return { status: "ready-for-review", blockers: [], job,
+            resumeSha256: "a".repeat(64), uploaded: true };
+        });
+      expect(load).toHaveBeenCalledWith("lease-id", job, lead);
+      expect(result.status).toBe("ready-for-review");
+      expect(p.release).toHaveBeenCalledOnce();
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("rechecks submit intent after reading a replacement task checkpoint", async () => {
     const p = ports("/no/profile");
     let loaded = false;
