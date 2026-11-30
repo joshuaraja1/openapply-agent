@@ -43,7 +43,8 @@ const rows: Record<string, unknown> = {
     taskDefinitionArn: browserDefinitionArn },
   [`TASK#${runId}`]: { candidateId, runId, state: "started", realSubmission: true,
     taskDefinitionArn: browserDefinitionArn },
-  [jobKey]: { state: "submit_intent", runId, ownerToken: leaseToken },
+  [jobKey]: { state: "submit_intent", runId, ownerToken: leaseToken,
+    consentVersion: 1, receiptArtifactId: "66666666-6666-4666-8666-666666666666" },
 };
 
 function dbWith(overrides: Record<string, unknown> = {}) {
@@ -115,6 +116,17 @@ describe("private owner material authorization", () => {
       config, readSigningSecret, 1_999);
     expect([mismatchedPermit.statusCode, wrongBrowserTask.statusCode,
       confirmed.statusCode]).toEqual([403, 403, 403]);
+    expect(readSigningSecret).not.toHaveBeenCalled();
+  });
+
+  it("denies stale or malformed exact-job submit intent", async () => {
+    const readSigningSecret = vi.fn(async () => "PRIVATE KEY");
+    for (const changed of [{ consentVersion: 2 }, { receiptArtifactId: "bad-id" }]) {
+      const result = await handleOwnerMaterialAuthorization(event,
+        dbWith({ [jobKey]: { ...rows[jobKey] as object, ...changed } }) as never,
+        config, readSigningSecret, 1_999);
+      expect(result.statusCode).toBe(403);
+    }
     expect(readSigningSecret).not.toHaveBeenCalled();
   });
 

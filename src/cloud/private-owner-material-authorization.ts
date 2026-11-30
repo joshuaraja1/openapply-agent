@@ -182,6 +182,8 @@ export async function handleOwnerMaterialAuthorization(event: MaterialAuthorizat
       || permit.expiresAtEpoch <= nowEpoch
       || intent?.state !== "submit_intent" || intent.runId !== runId.data
       || intent.ownerToken !== leaseToken.data
+      || intent.consentVersion !== run.consentVersion
+      || !uuid.safeParse(intent.receiptArtifactId).success
       || intent.receiptSha256 !== undefined || intent.exactJobConfirmed === true)
       return denied;
     const signingKey = await readSigningSecret(config.signingSecretArn);
