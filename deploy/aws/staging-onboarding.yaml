@@ -33,6 +33,13 @@ Parameters:
   OwnerReadLauncherArn:
     Type: String
     Default: arn:aws:lambda:us-east-1:000000000000:function:disabled-owner-read-launcher
+  EnableDeletionOwnerMaterialStop:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+  OwnerMaterialLauncherArn:
+    Type: String
+    Default: arn:aws:lambda:us-east-1:000000000000:function:disabled-owner-material-launcher
   EnableQuestionApproval:
     Type: String
     AllowedValues: ['true', 'false']
@@ -91,6 +98,9 @@ Conditions:
   OwnerStopEnabled: !And
     - !Condition DeletionEnabled
     - !Equals [!Ref EnableDeletionOwnerReadStop, 'true']
+  MaterialStopEnabled: !And
+    - !Condition DeletionEnabled
+    - !Equals [!Ref EnableDeletionOwnerMaterialStop, 'true']
   QuestionApprovalEnabled: !And
     - !Condition OnboardingEnabled
     - !Equals [!Ref EnableQuestionApproval, 'true']
@@ -119,6 +129,15 @@ Rules:
         AssertDescription: Owner stop requires browser task stop.
       - Assert: !Not [!Equals [!Ref OwnerReadLauncherArn, 'arn:aws:lambda:us-east-1:000000000000:function:disabled-owner-read-launcher']]
         AssertDescription: Exact owner read launcher ARN is required.
+  MaterialStopConfiguration:
+    RuleCondition: !Equals [!Ref EnableDeletionOwnerMaterialStop, 'true']
+    Assertions:
+      - Assert: !Equals [!Ref EnableCandidateDeletion, 'true']
+        AssertDescription: Material owner stop requires candidate deletion.
+      - Assert: !Equals [!Ref EnableDeletionEcsStop, 'true']
+        AssertDescription: Material owner stop requires browser task stop.
+      - Assert: !Not [!Equals [!Ref OwnerMaterialLauncherArn, 'arn:aws:lambda:us-east-1:000000000000:function:disabled-owner-material-launcher']]
+        AssertDescription: Exact owner material launcher ARN is required.
   QuestionApprovalConfiguration:
     RuleCondition: !Equals [!Ref EnableQuestionApproval, 'true']
     Assertions:
@@ -334,6 +353,21 @@ Resources:
             Action: lambda:InvokeFunction
             Resource: !Ref OwnerReadLauncherArn
 
+  DeletionOwnerMaterialStopPolicy:
+    Type: AWS::IAM::Policy
+    Condition: MaterialStopEnabled
+    Properties:
+      PolicyName: CandidateDeletionStopOwnerMaterial
+      Roles:
+        - !Ref DeletionApiRole
+        - !If [RetryEnabled, !Ref DeletionRetryRole, !Ref 'AWS::NoValue']
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: lambda:InvokeFunction
+            Resource: !Ref OwnerMaterialLauncherArn
+
   DeletionFunction:
     Type: AWS::Lambda::Function
     Condition: DeletionEnabled
@@ -353,6 +387,8 @@ Resources:
           FARGATE_DELETION_STOP_ENABLED: !If [StopEnabled, 'true', 'false']
           OWNER_READ_DELETION_STOP_ENABLED: !If [OwnerStopEnabled, 'true', 'false']
           OWNER_READ_LAUNCHER_ARN: !Ref OwnerReadLauncherArn
+          OWNER_MATERIAL_DELETION_STOP_ENABLED: !If [MaterialStopEnabled, 'true', 'false']
+          OWNER_MATERIAL_LAUNCHER_ARN: !Ref OwnerMaterialLauncherArn
           ECS_CLUSTER_ARN: !Ref EcsClusterArn
           CANDIDATE_PURGE_ROLE_ARN: !GetAtt CandidatePurgeRole.Arn
           APP_ORIGIN: !Ref AppOrigin
@@ -561,6 +597,8 @@ Resources:
           FARGATE_DELETION_STOP_ENABLED: !If [StopEnabled, 'true', 'false']
           OWNER_READ_DELETION_STOP_ENABLED: !If [OwnerStopEnabled, 'true', 'false']
           OWNER_READ_LAUNCHER_ARN: !Ref OwnerReadLauncherArn
+          OWNER_MATERIAL_DELETION_STOP_ENABLED: !If [MaterialStopEnabled, 'true', 'false']
+          OWNER_MATERIAL_LAUNCHER_ARN: !Ref OwnerMaterialLauncherArn
           ECS_CLUSTER_ARN: !Ref EcsClusterArn
           CANDIDATE_PURGE_ROLE_ARN: !GetAtt CandidatePurgeRole.Arn
           APP_ORIGIN: !Ref AppOrigin

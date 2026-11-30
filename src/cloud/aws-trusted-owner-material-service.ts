@@ -15,7 +15,7 @@ import { renderTrustedJobPdf } from "./trusted-job-pdf-source.js";
 import { officialLeadReviewFingerprint } from "./real-submission-permit.js";
 import { validatePrivateGreenhouseReadConfig,
   type PrivateGreenhouseReadConfig } from "./signed-private-greenhouse-read-client.js";
-import type { FactBackedRun, VerifiedProviderMaterials } from "./fact-backed-form-manifest.js";
+import type { PreIntentMaterialRun, VerifiedProviderMaterials } from "./fact-backed-form-manifest.js";
 import type { OfficialLeadRow } from "./official-lead-sync.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
@@ -51,9 +51,9 @@ export interface TrustedOwnerMaterialTestPorts {
   db: Pick<DynamoDBDocumentClient, "send">;
   vault: Pick<CandidateVault, "read" | "putProviderInputs" | "putVerifiedJobPdf">;
   ledger: Pick<DynamoFactBackedManifestLedger,
-    "loadCurrentRun" | "reserveProviderAttempt" | "commitProviderMaterials">;
-  capture?(run: FactBackedRun, postingUrl: string): Promise<SignedProviderCapture>;
-  renderPdf(run: FactBackedRun): Promise<VerifiedJobPdfSource>;
+    "loadPreIntentMaterialRun" | "reserveProviderAttempt" | "commitProviderMaterials">;
+  capture?(run: PreIntentMaterialRun, postingUrl: string): Promise<SignedProviderCapture>;
+  renderPdf(run: PreIntentMaterialRun): Promise<VerifiedJobPdfSource>;
 }
 
 /** Isolated owner composition. Production storage calls cross the signed
@@ -108,7 +108,7 @@ export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMate
   const loadScopedRun = async (candidateId: string, runId: string) => {
     if (candidateId !== trusted.expectedScope.candidateId
       || runId !== trusted.expectedScope.runId) return null;
-    const run = await ledger.loadCurrentRun(candidateId, runId);
+    const run = await ledger.loadPreIntentMaterialRun(candidateId, runId);
     return run?.leaseToken === trusted.expectedScope.leaseToken ? run : null;
   };
   const loadOfficialLead = async (leadIdInput: string): Promise<OfficialLeadRow | null> => {
@@ -123,7 +123,7 @@ export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMate
       || row.embeddedApplicationUrl !== undefined) return null;
     return row as unknown as OfficialLeadRow;
   };
-  const capture = testOnly?.capture ?? (async (run: FactBackedRun, postingUrl: string) =>
+  const capture = testOnly?.capture ?? (async (run: PreIntentMaterialRun, postingUrl: string) =>
     captureTrustedGreenhouseOwner({ privateRoot: trusted.privateRoot, run, postingUrl,
       attestedBy: trusted.attestedBy,
       ...(trusted.signCapture ? { signCapture: trusted.signCapture } : {}),
@@ -131,7 +131,7 @@ export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMate
       pdfFilename: "resume.pdf", privateRead: { config: trusted.privateRead!,
         scope: { candidateId: run.candidateId, runId: run.runId,
           leaseToken: run.leaseToken } } }));
-  const renderPdf = testOnly?.renderPdf ?? (async (run: FactBackedRun) =>
+  const renderPdf = testOnly?.renderPdf ?? (async (run: PreIntentMaterialRun) =>
     renderTrustedJobPdf(run, { loadCurrentRun: loadScopedRun, loadOfficialLead,
     readApprovedProfile: (candidateId, artifactId) => trusted.brokeredData
       ? trusted.brokeredData.readApprovedProfile(candidateId, artifactId)
@@ -139,7 +139,7 @@ export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMate
     }, { privateRoot: trusted.privateRoot, tectonicBinary: trusted.tectonicBinary,
       tectonicCache: trusted.tectonicCache }));
   const ports: ProviderMaterialWriterPorts = {
-    loadCurrentRun: loadScopedRun,
+    loadPreIntentMaterialRun: loadScopedRun,
     async captureSignedProviderInputs(run) {
       const lead = await loadOfficialLead(run.leadId);
       if (!lead) throw new Error("Exact current Greenhouse lead unavailable");

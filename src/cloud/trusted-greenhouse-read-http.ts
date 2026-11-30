@@ -41,6 +41,7 @@ export interface PrivateReadConfig {
   privateVpceId: string;
   materialTaskRoleArn?: string;
   materialTaskDefinitionArn?: string;
+  materialClusterArn?: string;
 }
 
 function taskIdFromIamIdentity(raw: unknown, reviewedTaskRoleArn: string): string | null {
@@ -72,8 +73,11 @@ async function authenticatePrivateTaskCaller(event: PrivateReadEvent,
     || !config.ledgerTable.trim()) return null;
   const materialEnabled = kind === "owner-read"
     && !!config.materialTaskRoleArn && !!config.materialTaskDefinitionArn
+    && !!config.materialClusterArn
     && roleArn.safeParse(config.materialTaskRoleArn).success
-    && taskDefinitionArn.safeParse(config.materialTaskDefinitionArn).success;
+    && taskDefinitionArn.safeParse(config.materialTaskDefinitionArn).success
+    && clusterArn.safeParse(config.materialClusterArn).success
+    && config.materialClusterArn.endsWith(":cluster/openapply-staging-owner-material");
   const materialTaskId = materialEnabled
     ? taskIdFromIamIdentity(event.requestContext?.identity?.userArn,
       config.materialTaskRoleArn!) : null;
@@ -85,7 +89,8 @@ async function authenticatePrivateTaskCaller(event: PrivateReadEvent,
   const expectedRole = materialTaskId
     ? config.materialTaskRoleArn : config.reviewedTaskRoleArn;
   const expectedPurpose = materialTaskId ? "provider-material" : "provider-read";
-  const expectedTaskArn = config.reviewedClusterArn.replace(":cluster/", ":task/")
+  const expectedClusterArn = materialTaskId ? config.materialClusterArn! : config.reviewedClusterArn;
+  const expectedTaskArn = expectedClusterArn.replace(":cluster/", ":task/")
     + `/${callerTaskId}`;
   try {
     const raw = (await db.send(new GetCommand({ TableName: config.ledgerTable,

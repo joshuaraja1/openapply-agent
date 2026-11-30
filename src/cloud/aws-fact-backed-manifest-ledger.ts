@@ -13,7 +13,7 @@ import { canonicalQuestionPromptPayload, questionSnapshotDigest } from "../hoste
 import { ManifestVersionRejectedError, type ExactQuestionAnswer,
   type FactBackedManifestPorts, type FactBackedRun,
   type ManifestVersionRecord, type ReviewedApprovalSource,
-  type VerifiedProviderMaterials } from "./fact-backed-form-manifest.js";
+  type VerifiedProviderMaterials, type PreIntentMaterialRun } from "./fact-backed-form-manifest.js";
 import { assertProviderCaptureBinding,
   verifySignedProviderCapture } from "./provider-material-attestation.js";
 import { providerAttemptKey, PROVIDER_ATTEMPT_HOLD_SECONDS,
@@ -255,6 +255,9 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
           ":candidate": record.candidateId, ":run": record.runId,
           ":job": record.jobKey, ":lead": record.leadId,
           ":version": record.consentVersion, ":now": now } } },
+      { ConditionCheck: { TableName: this.ledgerTable,
+        Key: { pk: key.pk, sk: record.jobKey },
+        ConditionExpression: "attribute_not_exists(pk)" } },
       { Put: { TableName: this.ledgerTable,
         Item: { ...key, candidateId: record.candidateId, runId: record.runId,
           leaseToken: record.leaseToken,
@@ -274,7 +277,7 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
     const record = providerMaterialsSchema.parse(value);
     const captureArtifactId = uuid.parse(captureArtifactIdInput);
     const materialsSha256 = hex.parse(materialsSha256Input);
-    const current = await this.loadCurrentRun(record.candidateId, record.runId);
+    const current = await this.loadPreIntentMaterialRun(record.candidateId, record.runId);
     const now = this.nowEpoch();
     if (!current || record.jobKey !== officialJobKey(current.job)
       || record.leadId !== current.leadId || record.leaseToken !== current.leaseToken
@@ -400,12 +403,7 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
           ":job": record.jobKey, ":posting": lead.canonicalUrl, ":now": now } } },
       { ConditionCheck: { TableName: this.ledgerTable,
         Key: { pk, sk: record.jobKey },
-        ConditionExpression: "#state=:intent AND runId=:run AND ownerToken=:owner AND consentVersion=:version AND receiptArtifactId=:receipt AND attribute_not_exists(receiptSha256)",
-        ExpressionAttributeNames: { "#state": "state" },
-        ExpressionAttributeValues: { ":intent": "submit_intent",
-          ":run": record.runId, ":owner": record.leaseToken,
-          ":version": record.consentVersion,
-          ":receipt": current.receiptArtifactId } } },
+        ConditionExpression: "attribute_not_exists(pk)" } },
       { ConditionCheck: { TableName: this.entitlementTable,
         Key: { pk: entitlement.pk, sk: entitlement.sk },
         ConditionExpression: "#record=:record",
@@ -448,6 +446,16 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
   }
 
   async loadCurrentRun(candidateIdInput: string, runIdInput: string): Promise<FactBackedRun | null> {
+    return this.loadRun(candidateIdInput, runIdInput, true) as Promise<FactBackedRun | null>;
+  }
+
+  async loadPreIntentMaterialRun(candidateIdInput: string,
+    runIdInput: string): Promise<PreIntentMaterialRun | null> {
+    return this.loadRun(candidateIdInput, runIdInput, false) as Promise<PreIntentMaterialRun | null>;
+  }
+
+  private async loadRun(candidateIdInput: string, runIdInput: string,
+    requireIntent: boolean): Promise<FactBackedRun | PreIntentMaterialRun | null> {
     const candidateId = uuid.parse(candidateIdInput); const runId = uuid.parse(runIdInput);
     const pk = `CANDIDATE#${candidateId}`; const now = this.nowEpoch();
     const [deleted, raw, consent, lease, action, permit] = await Promise.all([
@@ -478,11 +486,13 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
       || permit.approvedAtEpoch > now || permit.expiresAtEpoch <= now
       || permit.expiresAtEpoch - permit.approvedAtEpoch > 900
       || action.taskDefinitionArn !== permit.taskDefinitionArn) return null;
-    if (intent?.state !== "submit_intent" || intent.runId !== runId
-      || intent.ownerToken !== lease.ownerToken
-      || intent.consentVersion !== run.consentVersion
-      || !uuid.safeParse(intent.receiptArtifactId).success
-      || intent.receiptSha256 !== undefined) return null;
+    if (requireIntent) {
+      if (intent?.state !== "submit_intent" || intent.runId !== runId
+        || intent.ownerToken !== lease.ownerToken
+        || intent.consentVersion !== run.consentVersion
+        || !uuid.safeParse(intent.receiptArtifactId).success
+        || intent.receiptSha256 !== undefined) return null;
+    } else if (intent) return null;
     const lead = await this.read(`LEAD#${run.leadId}`, "VERIFIED");
     let leadFingerprint;
     try { leadFingerprint = officialLeadReviewFingerprint(lead); }
@@ -504,7 +514,7 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
     return { candidateId, runId, subjectId: run.subjectId,
       profileArtifactId: run.profileArtifactId, leaseToken: lease.ownerToken,
       consentVersion: run.consentVersion, leadId: run.leadId, job: run.job,
-      receiptArtifactId: intent.receiptArtifactId,
+      ...(requireIntent ? { receiptArtifactId: intent!.receiptArtifactId } : {}),
       postUrl: action.postUrl,
       ...(run.reviewedFromRunId ? { reviewedFromRunId: run.reviewedFromRunId } : {}) };
   }

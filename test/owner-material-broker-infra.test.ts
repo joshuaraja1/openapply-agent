@@ -26,6 +26,7 @@ describe("disabled owner-material broker infrastructure skeleton", () => {
     expect(template).toContain("OWNER_PUBLIC_KEY_PEM_BASE64: !Ref OwnerPublicKeyPemBase64");
     expect(template).toContain("OPENAPPLY_OWNER_MATERIAL_BROKER_ENABLED: '1'");
     expect(template).not.toContain("OPENAPPLY_SUBMISSION_MODE, Value: enabled");
+    expect(template).not.toContain("ReviewedClusterArn");
     expect(resource("BrokerLambda")).not.toMatch(/^\s+AWS_REGION:/m);
   });
 
@@ -52,6 +53,8 @@ describe("disabled owner-material broker infrastructure skeleton", () => {
   });
 
   it("uses private IAM API routes with no body tracing and no public task IP", () => {
+    expect(resource("MaterialCluster")).toContain("ClusterName: openapply-staging-owner-material");
+    expect(template).toContain("MATERIAL_CLUSTER_ARN: !GetAtt MaterialCluster.Arn");
     expect(resource("PrivateApi")).toContain("Types: [PRIVATE]");
     expect(resource("PrivateApi")).toContain("VpcEndpointIds: [!Ref PrivateApiEndpoint]");
     expect(resource("PrivateApiEndpoint")).toContain("PrivateDnsEnabled: false");
@@ -62,6 +65,12 @@ describe("disabled owner-material broker infrastructure skeleton", () => {
     expect(resource("OperationPost")).toContain("AuthorizationType: AWS_IAM");
     expect(resource("BrokerStage")).toContain("DataTraceEnabled: false");
     expect(resource("MaterialTask")).toContain("ReadonlyRootFilesystem: true");
+    expect(resource("MaterialTask")).toContain("Name: work-init");
+    expect(resource("MaterialTask")).toContain("chown 10001:10001 /work && chmod 0700 /work");
+    expect(resource("MaterialTask")).toContain("Drop: [AUDIT_WRITE, DAC_OVERRIDE");
+    expect(resource("MaterialTask")).toContain("MKNOD, NET_BIND_SERVICE, NET_RAW");
+    expect(resource("MaterialTask")).toContain("ContainerName: work-init, Condition: SUCCESS");
+    expect(resource("MaterialTask")).toContain("User: '10001:10001'");
     expect(resource("MaterialTask")).toContain("OPENAPPLY_SUBMISSION_MODE, Value: disabled");
     expect(resource("MaterialTaskSecurityGroup")).toContain("SecurityGroupEgress:");
     expect(resource("MaterialTaskToBootstrapEgress"))

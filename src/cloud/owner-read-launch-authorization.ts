@@ -35,8 +35,11 @@ export class DynamoOwnerReadLaunchAuthorization {
       const identity = await this.admission.loadIdentity(scope.candidateId, scope.runId);
       if (identity.consentVersion !== scope.consentVersion
         || officialJobKey(identity.job) !== scope.jobKey
-        || !await this.admission.hasHandoffUploadEligibility(scope.candidateId,
-          scope.runId, scope.leaseToken, nowEpoch)) return false;
+        || !await (this.config.containerName === "owner-material"
+          ? this.admission.hasArtifactGrantEligibility(scope.candidateId,
+            scope.runId, scope.leaseToken, nowEpoch)
+          : this.admission.hasHandoffUploadEligibility(scope.candidateId,
+            scope.runId, scope.leaseToken, nowEpoch))) return false;
       const dispatch = await this.dispatch.read(scope.candidateId, scope.runId);
       if (dispatch?.state !== "launched") return false;
       if (!await this.permit.allows(scope.candidateId, scope.runId,

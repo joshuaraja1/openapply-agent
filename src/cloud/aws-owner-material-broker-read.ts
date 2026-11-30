@@ -112,12 +112,7 @@ export async function loadCurrentOwnerMaterialBinding(
       || officialLeadReviewFingerprint(lead) !== permit.reviewedLeadFingerprint
       || officialLeadReviewFingerprint(lead) !== action.reviewedLeadFingerprint)
       return null;
-    if (intent?.state !== "submit_intent" || intent.runId !== runId
-      || intent.ownerToken !== owner.data.leaseToken
-      || intent.consentVersion !== run.data.consentVersion
-      || !uuid.safeParse(intent.receiptArtifactId).success
-      || intent.receiptSha256 !== undefined || intent.exactJobConfirmed === true)
-      return null;
+    if (intent) return null;
     if (!await hasPaidAccess(run.data.subjectId, nowEpoch)) return null;
     return { candidateId, runId, leaseToken: owner.data.leaseToken,
       taskArn: authenticatedTaskArn, expiresAtEpoch: owner.data.expiresAt,

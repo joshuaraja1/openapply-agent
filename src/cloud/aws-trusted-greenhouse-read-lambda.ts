@@ -19,8 +19,10 @@ export async function handler(event: PrivateReadEvent) {
   const materialEnabled = process.env.MATERIAL_OWNER_READ_ENABLED === "1";
   const materialRoleArn = process.env.MATERIAL_TASK_ROLE_ARN;
   const materialDefinitionArn = process.env.MATERIAL_TASK_DEFINITION_ARN;
+  const materialClusterArn = process.env.MATERIAL_CLUSTER_ARN;
   if (!ledger || !entitlements || !taskDefinitionArn || !taskRoleArn || !clusterArn || !vpceId
-    || !reviewers?.length || (materialEnabled && (!materialRoleArn || !materialDefinitionArn)))
+    || !reviewers?.length || (materialEnabled && (!materialRoleArn || !materialDefinitionArn
+      || !materialClusterArn)))
     throw new Error("Private Greenhouse reader unavailable");
   const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
   const binding = new DynamoTrustedGreenhouseReadBinding(db, ledger, entitlements,
@@ -32,6 +34,7 @@ export async function handler(event: PrivateReadEvent) {
     reviewedClusterArn: clusterArn,
     privateVpceId: vpceId,
     ...(materialEnabled ? { materialTaskRoleArn: materialRoleArn!,
-      materialTaskDefinitionArn: materialDefinitionArn! } : {}) },
+      materialTaskDefinitionArn: materialDefinitionArn!,
+      materialClusterArn: materialClusterArn! } : {}) },
   binding.load.bind(binding), fetchPinnedGreenhousePostingOnce);
 }

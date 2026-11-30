@@ -13,6 +13,8 @@ describe("disabled material task Greenhouse read authorization", () => {
     expect(template).toContain("AllowedPattern: '^$|^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]+$'");
     expect(template).toContain("MATERIAL_TASK_ROLE_ARN: !If [MaterialReadEnabled");
     expect(template).toContain("MATERIAL_TASK_DEFINITION_ARN: !If [MaterialReadEnabled");
+    expect(template).toContain("MATERIAL_CLUSTER_ARN: !If [MaterialReadEnabled");
+    expect(template).toContain("cluster/openapply-staging-owner-material$'");
     expect(template).toContain("Condition: MaterialReadEnabled");
     expect(template).toContain("/staging/GET/greenhouse/*/*");
     expect(template).toContain("/staging/HEAD/greenhouse/*/*");

@@ -1,0 +1,215 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disabled operator-only staging launcher for one dedicated owner material task. No employer POST.
+
+Parameters:
+  ProvisionOwnerMaterialLauncher:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  EnableOwnerMaterialLaunch:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  OwnerMaterialClusterArn: { Type: String, Default: '' }
+  OwnerMaterialTaskDefinitionArn: { Type: String, Default: '' }
+  OwnerMaterialTaskRoleArn: { Type: String, Default: '' }
+  OwnerMaterialTaskExecutionRoleArn: { Type: String, Default: '' }
+  ReviewedBrowserTaskDefinitionArn: { Type: String, Default: '' }
+  OwnerMaterialSubnetId: { Type: String, Default: '' }
+  OwnerMaterialSecurityGroupId: { Type: String, Default: '' }
+  OwnerMaterialPrivateReadBaseUrl: { Type: String, Default: '' }
+  OwnerMaterialPrivateReadEndpointId: { Type: String, Default: '' }
+  OwnerMaterialReviewerIds: { Type: String, Default: '' }
+  EntitlementTableName: { Type: String, Default: '' }
+  OwnerMaterialPrivateBrokerBaseUrl: { Type: String, Default: '' }
+  OwnerMaterialPrivateBrokerEndpointId: { Type: String, Default: '' }
+  OwnerMaterialSigningSecretArn: { Type: String, Default: '' }
+  OwnerMaterialAttesterId: { Type: String, Default: '' }
+  OwnerMaterialPublicKeysBase64: { Type: String, Default: '' }
+  OwnerMaterialReviewerPublicKeysBase64: { Type: String, Default: '' }
+  OwnerMaterialArtifactBucket: { Type: String, Default: '' }
+  OwnerMaterialArtifactKmsKeyArn: { Type: String, Default: '' }
+  LambdaCodeBucket: { Type: String, Default: '' }
+  LambdaCodeKey: { Type: String, Default: '' }
+  LambdaCodeObjectVersion: { Type: String, Default: '' }
+  ReviewedLambdaZipSha256: { Type: String, Default: '' }
+
+Conditions:
+  Provisioned: !Equals [!Ref ProvisionOwnerMaterialLauncher, 'true']
+
+Rules:
+  EnabledRequiresProvisioned:
+    RuleCondition: !Equals [!Ref EnableOwnerMaterialLaunch, 'true']
+    Assertions:
+      - Assert: !Equals [!Ref ProvisionOwnerMaterialLauncher, 'true']
+        AssertDescription: A launched owner material task requires a provisioned launcher.
+  ProvisionedConfiguration:
+    RuleCondition: !Equals [!Ref ProvisionOwnerMaterialLauncher, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref OwnerMaterialClusterArn, '']]
+        AssertDescription: Exact reviewed ECS cluster is required.
+      - Assert: !Not [!Equals [!Ref OwnerMaterialTaskDefinitionArn, '']]
+        AssertDescription: Dedicated owner material task definition is required.
+      - Assert: !Not [!Equals [!Ref OwnerMaterialTaskRoleArn, '']]
+        AssertDescription: Dedicated owner material role is required.
+      - Assert: !Not [!Equals [!Ref OwnerMaterialTaskExecutionRoleArn, '']]
+        AssertDescription: Dedicated owner execution role is required.
+      - Assert: !Not [!Equals [!Ref ReviewedBrowserTaskDefinitionArn, '']]
+        AssertDescription: Different reviewed browser task definition is required.
+      - Assert: !Not [!Equals [!Ref OwnerMaterialSubnetId, '']]
+        AssertDescription: Isolated owner subnet is required.
+      - Assert: !Not [!Equals [!Ref OwnerMaterialSecurityGroupId, '']]
+        AssertDescription: Isolated owner security group is required.
+      - Assert: !Not [!Equals [!Ref OwnerMaterialPrivateReadBaseUrl, '']]
+        AssertDescription: Exact private read API base URL is required.
+      - Assert: !Not [!Equals [!Ref OwnerMaterialPrivateReadEndpointId, '']]
+        AssertDescription: Exact private read endpoint is required.
+      - Assert: !Not [!Equals [!Ref OwnerMaterialReviewerIds, '']]
+        AssertDescription: Reviewed permit issuer allowlist is required.
+      - Assert: !Not [!Equals [!Ref EntitlementTableName, '']]
+        AssertDescription: Entitlement table is required.
+      - Assert: !Not [!Equals [!Ref OwnerMaterialPrivateBrokerBaseUrl, '']]
+        AssertDescription: Exact private broker API base URL is required.
+      - Assert: !Not [!Equals [!Ref OwnerMaterialPrivateBrokerEndpointId, '']]
+        AssertDescription: Exact private broker endpoint is required.
+      - Assert: !Not [!Equals [!Ref OwnerMaterialSigningSecretArn, '']]
+        AssertDescription: Pinned signing secret ARN is required.
+      - Assert: !Not [!Equals [!Ref OwnerMaterialAttesterId, '']]
+        AssertDescription: Pinned attester ID is required.
+      - Assert: !Not [!Equals [!Ref OwnerMaterialPublicKeysBase64, '']]
+        AssertDescription: Pinned owner public keys are required.
+      - Assert: !Not [!Equals [!Ref OwnerMaterialReviewerPublicKeysBase64, '']]
+        AssertDescription: Pinned reviewer public keys are required.
+      - Assert: !Not [!Equals [!Ref OwnerMaterialArtifactBucket, '']]
+        AssertDescription: Exact artifact bucket is required.
+      - Assert: !Not [!Equals [!Ref OwnerMaterialArtifactKmsKeyArn, '']]
+        AssertDescription: Exact artifact KMS key is required.
+      - Assert: !Not [!Equals [!Ref LambdaCodeBucket, '']]
+        AssertDescription: Reviewed Lambda artifact bucket is required.
+      - Assert: !Not [!Equals [!Ref LambdaCodeKey, '']]
+        AssertDescription: Reviewed Lambda artifact key is required.
+      - Assert: !Not [!Equals [!Ref LambdaCodeObjectVersion, '']]
+        AssertDescription: Immutable reviewed Lambda artifact version is required.
+      - Assert: !Not [!Equals [!Ref ReviewedLambdaZipSha256, '']]
+        AssertDescription: Reviewed Lambda ZIP digest is required.
+
+Resources:
+  LauncherLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: Provisioned
+    Properties:
+      LogGroupName: /openapply/staging/owner-material-launcher
+      RetentionInDays: 14
+
+  LauncherRole:
+    Type: AWS::IAM::Role
+    Condition: Provisioned
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ExactOwnerMaterialLaunch
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem,
+                  dynamodb:UpdateItem, dynamodb:DeleteItem,
+                  dynamodb:ConditionCheckItem]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/openapply-staging-run-ledger'
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EntitlementTableName}'
+              - Effect: Allow
+                Action: ecs:RunTask
+                Resource: !Ref OwnerMaterialTaskDefinitionArn
+                Condition:
+                  ArnEquals: { 'ecs:cluster': !Ref OwnerMaterialClusterArn }
+              - Effect: Allow
+                Action: [ecs:DescribeTasks, ecs:StopTask]
+                Resource: !Sub
+                  - 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${ClusterName}/*'
+                  - ClusterName: !Select [1, !Split ['/', !Ref OwnerMaterialClusterArn]]
+                Condition:
+                  ArnEquals: { 'ecs:cluster': !Ref OwnerMaterialClusterArn }
+              - Effect: Allow
+                Action: ecs:ListTasks
+                Resource: '*'
+                Condition:
+                  ArnEquals: { 'ecs:cluster': !Ref OwnerMaterialClusterArn }
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: [!Ref OwnerMaterialTaskRoleArn, !Ref OwnerMaterialTaskExecutionRoleArn]
+                Condition:
+                  StringEquals: { 'iam:PassedToService': ecs-tasks.amazonaws.com }
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt LauncherLogGroup.Arn
+
+  LauncherFunction:
+    Type: AWS::Lambda::Function
+    Condition: Provisioned
+    Properties:
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Code:
+        S3Bucket: !Ref LambdaCodeBucket
+        S3Key: !Ref LambdaCodeKey
+        S3ObjectVersion: !Ref LambdaCodeObjectVersion
+      Role: !GetAtt LauncherRole.Arn
+      MemorySize: 512
+      Timeout: 60
+      Environment:
+        Variables:
+          OWNER_MATERIAL_LAUNCH_ENABLED: !Ref EnableOwnerMaterialLaunch
+          OWNER_MATERIAL_CLUSTER_ARN: !Ref OwnerMaterialClusterArn
+          OWNER_MATERIAL_TASK_DEFINITION_ARN: !Ref OwnerMaterialTaskDefinitionArn
+          OWNER_MATERIAL_TASK_ROLE_ARN: !Ref OwnerMaterialTaskRoleArn
+          REVIEWED_BROWSER_TASK_DEFINITION_ARN: !Ref ReviewedBrowserTaskDefinitionArn
+          OWNER_MATERIAL_SUBNET_ID: !Ref OwnerMaterialSubnetId
+          OWNER_MATERIAL_SECURITY_GROUP_ID: !Ref OwnerMaterialSecurityGroupId
+          OWNER_MATERIAL_PRIVATE_READ_BASE_URL: !Ref OwnerMaterialPrivateReadBaseUrl
+          OWNER_MATERIAL_PRIVATE_READ_ENDPOINT_ID: !Ref OwnerMaterialPrivateReadEndpointId
+          OWNER_MATERIAL_REVIEWER_IDS: !Ref OwnerMaterialReviewerIds
+          ENTITLEMENT_TABLE_NAME: !Ref EntitlementTableName
+          OWNER_MATERIAL_PRIVATE_BROKER_BASE_URL: !Ref OwnerMaterialPrivateBrokerBaseUrl
+          OWNER_MATERIAL_PRIVATE_BROKER_ENDPOINT_ID: !Ref OwnerMaterialPrivateBrokerEndpointId
+          OWNER_MATERIAL_SIGNING_SECRET_ARN: !Ref OwnerMaterialSigningSecretArn
+          OWNER_MATERIAL_ATTESTER_ID: !Ref OwnerMaterialAttesterId
+          OWNER_MATERIAL_PUBLIC_KEYS_BASE64: !Ref OwnerMaterialPublicKeysBase64
+          OWNER_MATERIAL_REVIEWER_PUBLIC_KEYS_BASE64: !Ref OwnerMaterialReviewerPublicKeysBase64
+          OWNER_MATERIAL_ARTIFACT_BUCKET: !Ref OwnerMaterialArtifactBucket
+          OWNER_MATERIAL_ARTIFACT_KMS_KEY_ARN: !Ref OwnerMaterialArtifactKmsKeyArn
+
+  OwnerMaterialSweepRule:
+    Type: AWS::Events::Rule
+    Condition: Provisioned
+    Properties:
+      Description: Reconcile owner material reservations and revoked or expired tasks.
+      ScheduleExpression: rate(1 minute)
+      State: ENABLED
+      Targets:
+        - Id: owner-read-slot-sweep
+          Arn: !GetAtt LauncherFunction.Arn
+          Input: '{"action":"sweep"}'
+
+  OwnerMaterialSweepPermission:
+    Type: AWS::Lambda::Permission
+    Condition: Provisioned
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref LauncherFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt OwnerMaterialSweepRule.Arn
+
+Outputs:
+  LauncherArn:
+    Condition: Provisioned
+    Value: !GetAtt LauncherFunction.Arn
+  ReviewedCodeSha256:
+    Condition: Provisioned
+    Value: !Ref ReviewedLambdaZipSha256

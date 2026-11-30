@@ -97,6 +97,11 @@ describe("trusted Greenhouse posting read binding", () => {
     await expect(reader.load(candidateId, runId, leaseToken, ownerTaskInstanceArn))
       .resolves.toMatchObject({ taskDefinitionArn: materialDefinition,
         taskArn: ownerTaskInstanceArn, jobKey, leadId, leaseToken });
+    f.put({ pk, sk: jobKey, state: "submit_intent", runId, ownerToken: leaseToken,
+      consentVersion: 1, receiptArtifactId: "00000000-0000-4000-8000-000000000005" });
+    await expect(reader.load(candidateId, runId, leaseToken, ownerTaskInstanceArn))
+      .resolves.toBeNull();
+    f.rows.delete(`${pk}|${jobKey}`);
     const oldReader = new DynamoTrustedGreenhouseReadBinding(
       { send: f.send } as unknown as DynamoDBDocumentClient,
       "openapply-staging-run-ledger", "openapply-staging-entitlements",

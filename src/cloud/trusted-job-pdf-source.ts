@@ -10,7 +10,7 @@ import { renderLocalJakePdf } from "../resume/local-tectonic.js";
 import type { VerifiedResumeArtifact } from "../resume/verify-pdf.js";
 import type { DiscoveredJob } from "../types.js";
 import { officialJobKey } from "./durable-journal.js";
-import type { FactBackedRun } from "./fact-backed-form-manifest.js";
+import type { PreIntentMaterialRun } from "./fact-backed-form-manifest.js";
 import { boundJob } from "./hosted-pre-submit-preview.js";
 import type { OfficialLeadRow } from "./official-lead-sync.js";
 import type { VerifiedJobPdfSource } from "./provider-material-attestation.js";
@@ -19,8 +19,8 @@ import { officialLeadReviewFingerprint } from "./real-submission-permit.js";
 const MAX_PROVIDER_PDF_BYTES = 2 * 1024 * 1024;
 
 export interface TrustedJobPdfPorts {
-  /** The same fail-closed current-run read used by the manifest issuer. */
-  loadCurrentRun(candidateId: string, runId: string): Promise<FactBackedRun | null>;
+  /** A fail-closed pre-intent material run read. */
+  loadCurrentRun(candidateId: string, runId: string): Promise<PreIntentMaterialRun | null>;
   /** Strong read of the exact current official ATS lead. */
   loadOfficialLead(leadId: string): Promise<OfficialLeadRow | null>;
   /** Decrypt only RUN.profileArtifactId; caller zeroes the returned bytes. */
@@ -37,14 +37,13 @@ export interface TrustedJobPdfOptions {
   now?: () => Date;
 }
 
-function sameRun(left: FactBackedRun, right: FactBackedRun): boolean {
+function sameRun(left: PreIntentMaterialRun, right: PreIntentMaterialRun): boolean {
   return left.candidateId === right.candidateId && left.runId === right.runId
     && left.subjectId === right.subjectId
     && left.profileArtifactId === right.profileArtifactId
     && left.leaseToken === right.leaseToken
     && left.consentVersion === right.consentVersion
     && left.leadId === right.leadId
-    && left.receiptArtifactId === right.receiptArtifactId
     && left.postUrl === right.postUrl
     && left.reviewedFromRunId === right.reviewedFromRunId
     && officialJobKey(left.job) === officialJobKey(right.job);
@@ -53,11 +52,11 @@ function sameRun(left: FactBackedRun, right: FactBackedRun): boolean {
 /** Trusted, still-unwired PDF source for the provider attestation writer.
  * The caller owns and must zero the returned bytes after the create-only
  * encrypted upload. No browser task or HTTP request can supply a PDF digest. */
-export async function renderTrustedJobPdf(run: FactBackedRun, ports: TrustedJobPdfPorts,
+export async function renderTrustedJobPdf(run: PreIntentMaterialRun, ports: TrustedJobPdfPorts,
   options: TrustedJobPdfOptions): Promise<VerifiedJobPdfSource> {
   // The caller and a storage adapter may reuse a mutable object reference.
   // Bind every later read and the returned artifact to this synchronous copy.
-  const expected: FactBackedRun = { ...run, job: { ...run.job } };
+  const expected: PreIntentMaterialRun = { ...run, job: { ...run.job } };
   if (expected.job.provider !== "greenhouse" || !isAbsolute(options.privateRoot)
     || !isAbsolute(options.tectonicBinary) || !isAbsolute(options.tectonicCache)) {
     throw new Error("Trusted job PDF configuration is unavailable");

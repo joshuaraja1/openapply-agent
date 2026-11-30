@@ -64,6 +64,7 @@
     "build:owner-material-broker-lambda": "node scripts/build-owner-material-broker-lambda.mjs",
     "staging:owner-material-broker:change-set": "node scripts/aws-owner-material-broker-deploy.mjs",
     "build:owner-read-launcher-lambda": "esbuild src/cloud/aws-owner-read-launcher-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-owner-read-launcher-lambda.cjs",
+    "build:owner-material-launcher-lambda": "node scripts/build-owner-material-launcher-lambda.mjs",
     "build:trusted-greenhouse-post-lambda": "esbuild src/cloud/aws-trusted-greenhouse-post-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-trusted-greenhouse-post-lambda.cjs",
     "build:fargate-launcher-lambda": "esbuild src/cloud/aws-fargate-launcher-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-fargate-launcher-lambda.cjs",
     "build:official-lead-sync-lambda": "esbuild src/cloud/aws-official-lead-sync-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-official-lead-sync-lambda.cjs",
@@ -86,7 +87,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "npm run typecheck && npm test && node --test scripts/stripe-sandbox-smoke.test.mjs scripts/aws-reviewed-network-preflight.test.mjs scripts/aws-synthetic-gateway-preflight.test.mjs scripts/aws-approval-recovery-index-preflight.test.mjs scripts/aws-owner-dns-boundary-preflight.test.mjs scripts/aws-owner-observability-preflight.test.mjs scripts/aws-trusted-post-code-preflight.test.mjs scripts/aws-trusted-read-code-preflight.test.mjs scripts/aws-owner-watchdog-health-preflight.test.mjs scripts/aws-owner-material-broker-deploy.test.mjs && npm run build"
+    "check": "npm run typecheck && npm test && node --test scripts/stripe-sandbox-smoke.test.mjs scripts/aws-reviewed-network-preflight.test.mjs scripts/aws-synthetic-gateway-preflight.test.mjs scripts/aws-approval-recovery-index-preflight.test.mjs scripts/aws-owner-dns-boundary-preflight.test.mjs scripts/aws-owner-observability-preflight.test.mjs scripts/aws-trusted-post-code-preflight.test.mjs scripts/aws-trusted-read-code-preflight.test.mjs scripts/aws-owner-watchdog-health-preflight.test.mjs scripts/aws-owner-material-broker-deploy.test.mjs scripts/aws-owner-material-launcher-deploy.test.mjs && npm run build"
   },
   "dependencies": {
     "@aws-crypto/sha256-js": "^5.2.0",
@@ -97,7 +98,7 @@
     "@aws-sdk/client-s3": "^3.1178.0",
     "@aws-sdk/client-secrets-manager": "^3.1178.0",
     "@aws-sdk/client-sqs": "^3.1178.0",
-    "@aws-sdk/client-sts": "^3.1178.0",
+    "@aws-sdk/client-sts": "3.1178.0",
     "@aws-sdk/credential-provider-node": "^3.972.99",
     "@aws-sdk/lib-dynamodb": "^3.1178.0",
     "@modelcontextprotocol/sdk": "^1.26.0",

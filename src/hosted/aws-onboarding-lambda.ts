@@ -16,7 +16,7 @@ import { handleCandidateOnboardingHttp } from "./candidate-onboarding-http.js";
 import { handleCandidateDeletionHttp } from "./candidate-deletion-http.js";
 import { retryCandidateDeletions } from "./candidate-deletion.js";
 import { DynamoFargateLaunchStore, stopCandidateFargateTask } from "../cloud/fargate-launcher.js";
-import { stopCandidateOwnerTasksViaLambda } from "./owner-read-deletion-stop.js";
+import { stopCandidateOwnerTasksViaLambdas } from "./owner-read-deletion-stop.js";
 import { createOidcSubjectVerifier } from "./checkout-http.js";
 import { handleHttpApiEvent, type HttpApiEvent } from "./aws-lambda-adapter.js";
 import { AwsJobDiscoveryPorts } from "./aws-job-discovery-ports.js";
@@ -56,10 +56,15 @@ function runtime() {
       { store: new DynamoFargateLaunchStore(db, required("RUN_LEDGER_TABLE_NAME")),
         ecs: new ECSClient({}) })
     : undefined;
-  const stopCandidateOwnerTasks = process.env.OWNER_READ_DELETION_STOP_ENABLED === "true"
-    ? (candidate: string) => stopCandidateOwnerTasksViaLambda(candidate,
-      required("OWNER_READ_LAUNCHER_ARN"), new LambdaClient({}))
-    : undefined;
+  const ownerLaunchers = [
+    ...(process.env.OWNER_READ_DELETION_STOP_ENABLED === "true"
+      ? [required("OWNER_READ_LAUNCHER_ARN")] : []),
+    ...(process.env.OWNER_MATERIAL_DELETION_STOP_ENABLED === "true"
+      ? [required("OWNER_MATERIAL_LAUNCHER_ARN")] : []),
+  ];
+  const stopCandidateOwnerTasks = ownerLaunchers.length
+    ? (candidate: string) => stopCandidateOwnerTasksViaLambdas(candidate,
+      ownerLaunchers, new LambdaClient({})) : undefined;
   const deletionDeps = { appOrigin, verifySubject, store: deletion, vault: deletionVault,
     candidateIdForSubject: candidateId,
     ...(stopCandidateTasks ? { stopCandidateTasks } : {}),
