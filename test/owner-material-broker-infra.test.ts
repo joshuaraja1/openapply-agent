@@ -45,6 +45,13 @@ describe("disabled owner-material broker infrastructure skeleton", () => {
     expect(resource("BrokerStage")).toContain("DataTraceEnabled: false");
     expect(resource("MaterialTask")).toContain("ReadonlyRootFilesystem: true");
     expect(resource("MaterialTask")).toContain("OPENAPPLY_SUBMISSION_MODE, Value: disabled");
+    expect(resource("MaterialTaskSecurityGroup")).toContain("SecurityGroupEgress:");
+    expect(resource("MaterialTaskToBootstrapEgress"))
+      .toContain("DestinationSecurityGroupId: !Ref BootstrapEndpointSecurityGroupId");
+    expect(resource("MaterialTaskToS3LayerEgress"))
+      .toContain("DestinationPrefixListId: !Ref S3PrefixListId");
+    expect(resource("MaterialTaskToApiEgress"))
+      .toContain("GroupId: !GetAtt MaterialTaskSecurityGroup.GroupId");
     expect(template).not.toContain("AssignPublicIp: ENABLED");
   });
 });

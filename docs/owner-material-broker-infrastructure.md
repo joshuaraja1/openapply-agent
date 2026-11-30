@@ -7,7 +7,15 @@ AWS_IAM-protected API. It has no direct DynamoDB, S3, KMS, or Secrets Manager
 permission. A separate Lambda broker role is limited to the staging ledger
 and entitlement tables, exact artifact bucket prefixes, exact KMS key ARN,
 and one signing secret ARN. The task is an isolated non-root Fargate process
-with a read-only root and private scratch volume. The template grants no
+with a read-only root and private scratch volume. A dedicated task security
+group has explicit outbound 443 grants to the private broker API endpoint,
+existing private ECR API/DKR and CloudWatch Logs endpoint security group,
+and the regional S3 prefix list for ECR layers. The referenced bootstrap
+endpoint security group must be the private endpoint group, and the task
+subnet's route table must have no NAT or Internet Gateway path; neither
+network fact is established by template validation. DNS behavior and any
+Fargate platform endpoint requirements must be verified in staging before
+activation. The template grants no
 `RunTask` or `PassRole`; a separately reviewed launcher must pin the task
 definition revision and roles. Its network subnets, endpoint policy, logging,
 and code artifact must be reviewed before any stack creation. API Gateway

@@ -12,7 +12,8 @@ Parameters:
     AllowedPattern: '^$|^.+\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/.+@sha256:[a-f0-9]{64}$'
   VpcId: { Type: String, Default: '' }
   TaskSubnetId: { Type: String, Default: '' }
-  TaskSecurityGroupId: { Type: String, Default: '' }
+  BootstrapEndpointSecurityGroupId: { Type: String, Default: '' }
+  S3PrefixListId: { Type: String, Default: '' }
   BrokerSubnetId: { Type: String, Default: '' }
   BrokerSecurityGroupId: { Type: String, Default: '' }
   ReviewedClusterArn: { Type: String, Default: '' }
@@ -42,8 +43,10 @@ Rules:
         AssertDescription: Dedicated owner VPC is required.
       - Assert: !Not [!Equals [!Ref TaskSubnetId, '']]
         AssertDescription: Private owner task subnet is required.
-      - Assert: !Not [!Equals [!Ref TaskSecurityGroupId, '']]
-        AssertDescription: Dedicated owner task security group is required.
+      - Assert: !Not [!Equals [!Ref BootstrapEndpointSecurityGroupId, '']]
+        AssertDescription: Private ECR and Logs endpoint security group is required.
+      - Assert: !Not [!Equals [!Ref S3PrefixListId, '']]
+        AssertDescription: Regional S3 managed prefix list is required for ECR layers.
       - Assert: !Not [!Equals [!Ref BrokerSubnetId, '']]
         AssertDescription: Private broker subnet is required.
       - Assert: !Not [!Equals [!Ref BrokerSecurityGroupId, '']]
@@ -169,6 +172,45 @@ Resources:
               awslogs-region: !Ref 'AWS::Region'
               awslogs-stream-prefix: owner-material
 
+  MaterialTaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: Enabled
+    Properties:
+      GroupDescription: Owner material task; outbound only to private API and ECR/Logs/S3 endpoints
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - { IpProtocol: '-1', CidrIp: 127.0.0.1/32 }
+
+  MaterialTaskToBootstrapEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: Enabled
+    Properties:
+      GroupId: !GetAtt MaterialTaskSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      DestinationSecurityGroupId: !Ref BootstrapEndpointSecurityGroupId
+
+  MaterialTaskToS3LayerEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: Enabled
+    Properties:
+      GroupId: !GetAtt MaterialTaskSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      DestinationPrefixListId: !Ref S3PrefixListId
+
+  BootstrapEndpointsFromMaterialTask:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: Enabled
+    Properties:
+      GroupId: !Ref BootstrapEndpointSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      SourceSecurityGroupId: !GetAtt MaterialTaskSecurityGroup.GroupId
+
   ApiEndpointSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Condition: Enabled
@@ -179,7 +221,7 @@ Resources:
         - IpProtocol: tcp
           FromPort: 443
           ToPort: 443
-          SourceSecurityGroupId: !Ref TaskSecurityGroupId
+          SourceSecurityGroupId: !GetAtt MaterialTaskSecurityGroup.GroupId
       SecurityGroupEgress:
         - { IpProtocol: '-1', CidrIp: 127.0.0.1/32 }
 
@@ -187,7 +229,7 @@ Resources:
     Type: AWS::EC2::SecurityGroupEgress
     Condition: Enabled
     Properties:
-      GroupId: !Ref TaskSecurityGroupId
+      GroupId: !GetAtt MaterialTaskSecurityGroup.GroupId
       IpProtocol: tcp
       FromPort: 443
       ToPort: 443
@@ -419,6 +461,9 @@ Outputs:
   MaterialTaskRoleArn:
     Condition: Enabled
     Value: !GetAtt MaterialTaskRole.Arn
+  MaterialTaskSecurityGroupId:
+    Condition: Enabled
+    Value: !GetAtt MaterialTaskSecurityGroup.GroupId
   BrokerLambdaArn:
     Condition: Enabled
     Value: !GetAtt BrokerLambda.Arn
