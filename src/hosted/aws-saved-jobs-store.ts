@@ -18,14 +18,19 @@ const rowSchema = z.object({ pk: z.string(), sk: z.string(), candidateId: uuid,
   location: z.string().nullable(), provider: z.string().min(1).max(30),
   canonicalUrl: z.url(), updatedAt: z.string().datetime() });
 
+function canonicalDocument(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalDocument);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+      .map(([key, item]) => [key, canonicalDocument(item)]));
+  }
+  return value;
+}
+
 export function officialLeadSnapshotHash(lead: OfficialLeadRow): string {
-  return createHash("sha256").update(JSON.stringify([
-    lead.job.provider, lead.job.employerId, lead.job.requisitionId,
-    lead.provenance.kind, lead.provenance.provider, lead.provenance.sourceUrl,
-    lead.provenance.title, lead.provenance.company, lead.provenance.location,
-    lead.provenance.descriptionText, lead.provenance.sourcePublishedAt,
-    lead.verifiedAt, lead.verifiedAtEpoch, lead.expiresAt,
-  ])).digest("hex");
+  return createHash("sha256").update(JSON.stringify(canonicalDocument([
+    lead.job, lead.provenance, lead.verifiedAt, lead.verifiedAtEpoch, lead.expiresAt,
+  ]))).digest("hex");
 }
 
 function currentOfficialLead(lead: OfficialLeadRow | undefined, row: z.infer<typeof rowSchema>,
