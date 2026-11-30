@@ -5,8 +5,11 @@ import { parseSiteCaptureNonce, parseSiteCapturePublicKey } from "./site-capture
 import { inspectSiteBrowserCertificate } from "./site-browser-certificate.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
-const payload = z.strictObject({ candidateId: uuid, handoffId: uuid,
-  certificate: z.string().max(2048), capturePublicKey: z.string().length(59), captureNonce: z.string().length(64) });
+const payload = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("register").optional(), candidateId: uuid, handoffId: uuid,
+    certificate: z.string().max(2048), capturePublicKey: z.string().length(59), captureNonce: z.string().length(64) }),
+  z.strictObject({ kind: z.literal("status"), candidateId: uuid, handoffId: uuid }),
+]);
 
 /** Private REST API with AWS_IAM. IAM request context must be supplied by API
  * Gateway. No task ARN or endpoint is accepted from the request body. */
@@ -32,20 +35,25 @@ export async function registerSiteBrowserTask(event: {
   if (!/^[a-f0-9]{32}$/.test(taskId)) return result(403);
 
   try {
-    const { candidateId, handoffId, certificate, capturePublicKey, captureNonce } =
-      payload.parse(JSON.parse(event.body));
-    inspectSiteBrowserCertificate(certificate, now);
-    parseSiteCapturePublicKey(capturePublicKey);
-    parseSiteCaptureNonce(captureNonce);
+    const request = payload.parse(JSON.parse(event.body));
+    const { candidateId, handoffId } = request;
     const epoch = Math.floor(now.getTime() / 1000);
     const taskArn = config.clusterArn.replace(":cluster/", ":task/") + "/" + taskId;
     await ports.assertCandidateActive(candidateId);
     const intent = await ports.intents.read(candidateId, handoffId);
     if (!intent || intent.candidateId !== candidateId || intent.handoffId !== handoffId
       || intent.state !== "pending" || intent.expiresAtEpoch <= epoch
-      || (intent.ownerTaskArn && (intent.ownerTaskArn !== taskArn
-        || intent.capturePublicKey !== capturePublicKey || intent.captureNonce !== captureNonce))) return result(403);
+      || (intent.ownerTaskArn && intent.ownerTaskArn !== taskArn)) return result(403);
     await ports.tasks.relayAddress({ candidateId, handoffId, siteHost: intent.siteHost, ownerTaskArn: taskArn });
+    if (request.kind === "status") {
+      return result(intent.ownerTaskArn === taskArn && intent.ownerRelayFingerprint ? 204 : 403);
+    }
+    const { certificate, capturePublicKey, captureNonce } = request;
+    inspectSiteBrowserCertificate(certificate, now);
+    parseSiteCapturePublicKey(capturePublicKey);
+    parseSiteCaptureNonce(captureNonce);
+    if (intent.ownerTaskArn && (intent.capturePublicKey !== capturePublicKey
+      || intent.captureNonce !== captureNonce)) return result(403);
     if (!intent.ownerTaskArn) {
       await ports.intents.bindOwnerTask(candidateId, handoffId, taskArn, capturePublicKey, captureNonce, epoch);
     }

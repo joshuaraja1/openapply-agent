@@ -88,6 +88,7 @@ export class AwsSiteBrowserTasks {
         { name: "OPENAPPLY_CANDIDATE_ID", value: intent.candidateId },
         { name: "OPENAPPLY_SITE_HANDOFF_ID", value: intent.handoffId },
         { name: "OPENAPPLY_SITE_HOST", value: intent.siteHost },
+        { name: "OPENAPPLY_SITE_BROWSER_DEFINITION", value: this.config.taskDefinitionArn },
         { name: "OPENAPPLY_SITE_HANDOFF_EXPIRES_EPOCH", value: String(intent.expiresAtEpoch) },
       ] }] },
     }));

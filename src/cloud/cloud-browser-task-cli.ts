@@ -55,6 +55,11 @@ export async function runCloudBrowserTask(): Promise<"smoke" | string> {
     await runFictionalDemo();
     return "fictional-acceptance";
   }
+  if (mode === "site-browser-fixture") {
+    const { runSiteBrowserFixtureTask } = await import("./site-browser-fixture-task.js");
+    await runSiteBrowserFixtureTask();
+    return mode;
+  }
   if (mode === "preview") {
     if (process.env.OPENAPPLY_CLOUD_PREVIEW_ONLY !== "1"
       || process.env.OPENAPPLY_SUBMISSION_MODE !== "disabled") {
