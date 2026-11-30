@@ -1,4 +1,5 @@
 import { captureHostedDraftCheckpoint } from "../src/browser/hosted-draft-checkpoint.js";
+import { AgentBrowser } from "../src/browser/actions.js";
 import { captureApprovedHandoffTextEdits } from "../src/cloud/handoff-text-edits.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createSocket } from "node:dgram";
@@ -69,31 +70,41 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")("read-only hosted hand
   it("restores approved unsaved text only to an unchanged read-only form", async () => {
     const root = await mkdtemp(join(tmpdir(), "openapply-handoff-edits-"));
     let changed = false;
+    const seenCookies: Array<string | undefined> = [];
     const launch: typeof launchBrowser = async options => {
       const runtime = await launchBrowser(options);
-      await runtime.context.route(formUrl, route => route.fulfill({
-        contentType: "text/html",
-        body: `<label>Answer <textarea name="answer" ${changed ? "required" : ""}></textarea></label>`,
-      }));
+      await runtime.context.route(formUrl, route => {
+        seenCookies.push(route.request().headers().cookie);
+        return route.fulfill({
+          contentType: "text/html",
+          body: `<label>Answer <textarea name="answer" ${changed ? "required" : ""}></textarea></label>`,
+        });
+      });
       return runtime;
     };
     try {
-      const baseline = await inspectReadOnlyHandoff({ state: state(), expected,
-        privateBrowserDirectory: join(root, "baseline") }, launch);
-      const edited = { ...baseline, controls: baseline.controls.map(control =>
-        control.reviewContext?.htmlName === "answer"
-          ? { ...control, value: "Fictional unsaved answer" } : control) };
-      expect(captureApprovedHandoffTextEdits(baseline, edited, []).textEdits).toEqual([]);
-      const checkpoint = await captureHostedDraftCheckpoint({
-        context: { storageState: async () => ({
-          cookies: [], origins: [],
-        }) }, baseline, edited, approvedNames: ["answer"], expectedFormUrl: formUrl,
-        binding: { candidateId, runId, job, resumeSha256: "a".repeat(64) },
-      });
+      const owner = await launch({ profileDirectory: join(root, "owner"),
+        headless: true, serviceWorkers: "block" });
+      let checkpoint: HostedHandoffState;
+      try {
+        await owner.context.addCookies([{ name: "session", value: "fictional-owner",
+          url: formUrl, secure: true, httpOnly: true, sameSite: "Lax" }]);
+        const browser = new AgentBrowser(owner.context, new Set([expected.employerHost]));
+        const baseline = await browser.navigate(formUrl);
+        const answer = baseline.controls.find(control => control.reviewContext?.htmlName === "answer");
+        if (!answer) throw new Error("Fixture answer field is missing");
+        const edited = await browser.act(answer.ref, "fill", "Fictional unsaved answer");
+        expect(captureApprovedHandoffTextEdits(baseline, edited, []).textEdits).toEqual([]);
+        checkpoint = await captureHostedDraftCheckpoint({ context: owner.context,
+          baseline, edited, approvedNames: ["answer"], expectedFormUrl: formUrl,
+          binding: { candidateId, runId, job, resumeSha256: "a".repeat(64) },
+        });
+      } finally { await owner.close(); }
       const restored = await inspectReadOnlyHandoff({ state: checkpoint, expected,
         privateBrowserDirectory: join(root, "replacement") }, launch);
       expect(restored.controls.find(field => field.reviewContext?.htmlName === "answer")?.value)
         .toBe("Fictional unsaved answer");
+      expect(seenCookies).toEqual(["session=fictional-owner", "session=fictional-owner"]);
       changed = true;
       await expect(inspectReadOnlyHandoff({ state: checkpoint, expected,
         privateBrowserDirectory: join(root, "changed") }, launch)).rejects.toThrow("no longer matches");
