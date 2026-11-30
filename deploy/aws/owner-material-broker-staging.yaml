@@ -177,6 +177,23 @@ Resources:
       Volumes:
         - Name: work
       ContainerDefinitions:
+        # Fargate bind mounts start root-owned/0755. This one-shot container
+        # makes /work private to UID 10001 before the non-root owner starts.
+        - Name: work-init
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/openapply-staging-browser@${ReviewedImageDigest}'
+          Essential: false
+          User: '0'
+          ReadonlyRootFilesystem: true
+          EntryPoint: [/bin/sh, -c]
+          Command: ['chown 10001:10001 /work && chmod 0700 /work']
+          LinuxParameters:
+            Capabilities:
+              # Keep default CHOWN for the bind mount; discard other default caps.
+              Drop: [AUDIT_WRITE, DAC_OVERRIDE, FOWNER, FSETID, KILL,
+                     MKNOD, NET_BIND_SERVICE, NET_RAW, SETFCAP, SETGID,
+                     SETPCAP, SETUID, SYS_CHROOT]
+          MountPoints:
+            - { SourceVolume: work, ContainerPath: /work, ReadOnly: false }
         - Name: owner-material
           Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/openapply-staging-browser@${ReviewedImageDigest}'
           Essential: true
@@ -184,6 +201,8 @@ Resources:
           ReadonlyRootFilesystem: true
           MountPoints:
             - { SourceVolume: work, ContainerPath: /work, ReadOnly: false }
+          DependsOn:
+            - { ContainerName: work-init, Condition: SUCCESS }
           LinuxParameters:
             Capabilities: { Drop: [ALL] }
           Command: [node, /app/dist/src/cloud/trusted-owner-material-task-cli.js]

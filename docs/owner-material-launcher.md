@@ -11,3 +11,5 @@ The candidate deletion API now accepts separate owner-read and owner-material la
 Cloud activation also needs the separate material-role Greenhouse read API authorization, exact private read and broker DNS/network checks, immutable reviewed image and Lambda ZIP, task stop and retry drills, and a joined sender/receipt test. No real employer POST is enabled by this launcher.
 
 The owner row expires after 600 seconds. This is a one-shot material preparation task, not a durable browser handoff. Longer forms and human pauses need a fenced renewal or a new-run resume protocol that releases the staging slot and rebinds the checkpoint. The cloud drill must also prove `/work` is writable by UID 10001 and that the reviewed task definition, image digest, and role match the launcher parameters.
+
+The task definition now starts a short `work-init` container as root to set ownership on Fargate's root-owned bind mount. It retains only the default `CHOWN` capability and drops the other default capabilities. The non-root material container starts only after `work-init` exits successfully. This behavior is template-validated but still needs the Fargate write drill.

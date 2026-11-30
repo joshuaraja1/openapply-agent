@@ -64,6 +64,12 @@ describe("disabled owner-material broker infrastructure skeleton", () => {
     expect(resource("OperationPost")).toContain("AuthorizationType: AWS_IAM");
     expect(resource("BrokerStage")).toContain("DataTraceEnabled: false");
     expect(resource("MaterialTask")).toContain("ReadonlyRootFilesystem: true");
+    expect(resource("MaterialTask")).toContain("Name: work-init");
+    expect(resource("MaterialTask")).toContain("chown 10001:10001 /work && chmod 0700 /work");
+    expect(resource("MaterialTask")).toContain("Drop: [AUDIT_WRITE, DAC_OVERRIDE");
+    expect(resource("MaterialTask")).toContain("MKNOD, NET_BIND_SERVICE, NET_RAW");
+    expect(resource("MaterialTask")).toContain("ContainerName: work-init, Condition: SUCCESS");
+    expect(resource("MaterialTask")).toContain("User: '10001:10001'");
     expect(resource("MaterialTask")).toContain("OPENAPPLY_SUBMISSION_MODE, Value: disabled");
     expect(resource("MaterialTaskSecurityGroup")).toContain("SecurityGroupEgress:");
     expect(resource("MaterialTaskToBootstrapEgress"))
