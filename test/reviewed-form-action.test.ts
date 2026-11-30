@@ -48,8 +48,6 @@ function fixture() {
     consentVersion: 1, taskDefinitionArn: taskArn, approvedBy: reviewer,
     approvedAtEpoch: nowEpoch - 60, expiresAtEpoch: nowEpoch + 600 });
   put(lead);
-  put({ pk, sk: jobKey, state: "submit_intent", runId, ownerToken: leaseToken,
-    consentVersion: 1, receiptArtifactId });
   let onTransaction: (() => void) | undefined;
   const send = vi.fn(async (command: unknown) => {
     if (command instanceof GetCommand) {
@@ -61,6 +59,7 @@ function fixture() {
       onTransaction?.();
       const dispatch = rows.get(`${pk}|DISPATCH#${runId}`);
       if (dispatch?.state !== "launched") throw new Error("TransactionCanceledException");
+      if (rows.has(`${pk}|${jobKey}`)) throw new Error("TransactionCanceledException");
       return {};
     }
     throw new Error("Unexpected command");
@@ -109,8 +108,8 @@ describe("operator-reviewed form action", () => {
     });
     expect(items[7]?.ConditionCheck?.ConditionExpression)
       .toContain("attribute_not_exists(embeddedApplicationUrl)");
-    expect(items[8]?.ConditionCheck?.ExpressionAttributeValues)
-      .toMatchObject({ ":artifact": receiptArtifactId });
+    expect(items[8]?.ConditionCheck).toMatchObject({ Key: { pk, sk: jobKey },
+      ConditionExpression: "attribute_not_exists(pk)" });
     expect(items[9]?.Put?.ConditionExpression).toBe("attribute_not_exists(pk)");
     expect(items[9]?.Put?.Item).toEqual({ pk, sk: `REVIEWED_FORM_ACTION#${runId}`,
       state: "reviewed", candidateId, runId, ownerToken: leaseToken, jobKey, leadId,
@@ -133,11 +132,19 @@ describe("operator-reviewed form action", () => {
       ...lead.provenance, title: "Other role" } }],
     ["embedded lead", `LEAD#${leadId}`, "VERIFIED",
       { embeddedApplicationUrl: "https://careers.acme.test/apply" }],
-    ["lost intent", pk, jobKey, { state: "uncertain" }],
   ])("rejects %s before writing", async (_name, rowPk, sk, change) => {
     const f = fixture();
     f.patch(rowPk as string, sk as string, change as Record<string, unknown>);
     await expect(f.writer.review(input, true)).rejects.toThrow();
+    expect(f.send.mock.calls.some(([command]) => command instanceof TransactWriteCommand))
+      .toBe(false);
+  });
+
+  it("rejects any existing job row before write, including another run's intent", async () => {
+    const f = fixture();
+    f.put({ pk, sk: jobKey, state: "submit_intent", runId: receiptArtifactId,
+      ownerToken: leaseToken, consentVersion: 1, receiptArtifactId });
+    await expect(f.writer.review(input, true)).rejects.toThrow("no Submit intent");
     expect(f.send.mock.calls.some(([command]) => command instanceof TransactWriteCommand))
       .toBe(false);
   });
@@ -166,6 +173,17 @@ describe("operator-reviewed form action", () => {
       ExpressionAttributeValues: { ":candidate": candidateId, ":run": runId,
         ":launched": "launched" },
     });
+  });
+
+  it("cancels the action if Submit intent appears after preflight", async () => {
+    const f = fixture();
+    f.onTransaction(() => f.put({ pk, sk: jobKey, state: "submit_intent",
+      runId, ownerToken: leaseToken, consentVersion: 1, receiptArtifactId }));
+    await expect(f.writer.review(input, true)).rejects.toThrow("TransactionCanceledException");
+    const tx = f.send.mock.calls.find(([command]) => command instanceof TransactWriteCommand)
+      ?.[0] as TransactWriteCommand;
+    expect(tx.input.TransactItems?.[8]?.ConditionCheck?.ConditionExpression)
+      .toBe("attribute_not_exists(pk)");
   });
 });
 

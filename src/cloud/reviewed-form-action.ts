@@ -28,9 +28,6 @@ const consentRow = z.object({ runId: uuid, version: z.number().int().positive(),
   state: z.literal("granted") });
 const leaseRow = z.object({ ownerToken: uuid, runId: uuid,
   expiresAt: z.number().int().positive() });
-const intentRow = z.object({ runId: uuid, state: z.literal("submit_intent"),
-  ownerToken: uuid, consentVersion: z.number().int().positive(),
-  receiptArtifactId: uuid, receiptSha256: z.never().optional() });
 
 export interface ReviewedFormActionInput {
   candidateId: string; runId: string; leaseToken: string; postUrl: string;
@@ -91,7 +88,10 @@ export class DynamoReviewedFormAction {
     const lease = leaseRow.parse(leaseRaw);
     const permit = permitRow.parse(permitRaw);
     const lead = leadRow.parse(leadRaw);
-    const intent = intentRow.parse(intentRaw);
+    // The reviewed action authorizes owner material capture before Submit
+    // intent. An existing job row means another attempt may already have
+    // entered the irreversible send path; never issue an action for it.
+    if (intentRaw) throw new Error("Reviewed action requires no Submit intent");
     const fingerprint = officialLeadReviewFingerprint(leadRaw);
     if (task.candidateId !== candidateId || task.runId !== runId
       || task.taskDefinitionArn !== taskArn
@@ -107,9 +107,7 @@ export class DynamoReviewedFormAction {
       || nowEpoch < permit.approvedAtEpoch
       || permit.reviewedLeadFingerprint !== fingerprint
       || lead.leadId !== run.leadId || lead.jobKey !== run.jobKey
-      || lead.canonicalUrl !== permit.reviewedPostingUrl || lead.expiresAt <= nowEpoch
-      || intent.runId !== runId || intent.ownerToken !== leaseToken
-      || intent.consentVersion !== run.consentVersion) {
+      || lead.canonicalUrl !== permit.reviewedPostingUrl || lead.expiresAt <= nowEpoch) {
       throw new Error("Reviewed run changed or is unavailable");
     }
     if (!commit) return "dry-run";
@@ -156,10 +154,7 @@ export class DynamoReviewedFormAction {
           ":provenance": lead.provenance, ":verified": lead.verifiedAtEpoch,
           ":now": nowEpoch } } },
       { ConditionCheck: { TableName: this.table, Key: { pk, sk: run.jobKey },
-        ConditionExpression: "#state=:intent AND runId=:run AND ownerToken=:owner AND consentVersion=:version AND receiptArtifactId=:artifact AND attribute_not_exists(receiptSha256)",
-        ExpressionAttributeNames: { "#state": "state" }, ExpressionAttributeValues: {
-          ":intent": "submit_intent", ":run": runId, ":owner": leaseToken,
-          ":version": run.consentVersion, ":artifact": intent.receiptArtifactId } } },
+        ConditionExpression: "attribute_not_exists(pk)" } },
       { Put: { TableName: this.table, Item: { pk, sk: `REVIEWED_FORM_ACTION#${runId}`,
         state: "reviewed", candidateId, runId, ownerToken: leaseToken, jobKey: run.jobKey,
         leadId: run.leadId, postUrl: input.postUrl, reviewedLeadFingerprint: fingerprint,
