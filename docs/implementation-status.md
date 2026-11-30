@@ -63,6 +63,8 @@ The existing non-root cloud browser image now has an opt-in `fictional-acceptanc
 
 The disabled private Greenhouse owner read client now puts the lease token in a SigV4-signed header instead of the URL query. The API rejects query tokens and duplicate or conflicting headers. Focused client and HTTP tests passed; the private read service remains undeployed and this does not establish real-site support.
 
+The disabled browser-to-private-sender bridge passed a real Chromium test against a fictional local form: Chromium's final POST was aborted before the fixture employer received it, and two clicks caused one sender handoff. The private sender client treats a lost response after dispatch as `needs_reconciliation`. The bridge is not registered by the Fargate task, and no real employer submission or exact-job receipt has been verified.
+
 The architecture document's remaining acceptance scenarios have not all been implemented in the local demo. In particular, authenticated remote HTTP/WebSocket handoff, browser-owner process crash recovery, malicious page egress under a real employer flow, production credential setup states, and cost/retention controls need separate end-to-end evidence. The owner RPC prevents workers from holding raw Playwright handles, but remains a single-owner loopback fixture service. Existing hosted components may cover portions but should not be counted as a pass without a joined test.
 
 ## Remaining production blockers

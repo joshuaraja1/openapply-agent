@@ -17,6 +17,18 @@ one-send sender, first-party employer receipt attestation, and network/time
 confinement are wired and independently validated on an exact run. A permit by
 itself is not that proof.
 
+The browser-to-sender handoff now has two isolated library pieces:
+`createTrustedGreenhouseSubmitBridge` aborts one exact intercepted POST in
+Chromium before passing its bytes onward, and `sendInterceptedGreenhousePost`
+IAM-signs one call to the private sender API. These modules are **not wired to
+the cloud task CLI or launcher**. A real Chromium fixture test confirms that
+the browser's final POST is aborted before it reaches the simulated employer,
+with one sender handoff across two clicks. This does not prove that a real
+employer page reaches the reviewed action, that the separate owner service can
+issue its signed form materials, or that the task network blocks direct
+employer writes. Keep the deployment switch false until those boundaries and
+the exact-run one-send receipt are validated together.
+
 Staging preparation on 2026-11-29: CloudFormation stack
 `openapply-staging-reviewed-greenhouse` registered task definition
 `openapply-staging-reviewed-greenhouse:2` from source commit `00c572a` and
