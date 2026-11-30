@@ -34,7 +34,6 @@ function exactEndpointUrl(value: string | undefined, service: "kms" | "secretsma
     throw new Error(`Private ${service} endpoint is unavailable`);
   }
   return url.origin;
->>>>>>> c00be5d (Use explicit private broker KMS and secret endpoints)
 }
 
 export interface OwnerMaterialLambdaPorts extends OwnerMaterialBrokerDataPorts {

@@ -20,7 +20,8 @@ const lead = { leadId, jobKey, status: "open", canonicalUrl: postingUrl,
     sourceUrl: postingUrl, title: "Fictional engineer", company: "Fictional",
     location: null, descriptionText: "Test only", sourcePublishedAt: null } };
 const leadFingerprint = officialLeadReviewFingerprint(lead);
-const config = { region: "us-east-1", taskRoleArn:
+const config = { region: "us-east-1",
+  kmsEndpointUrl: "https://vpce-a1b2c3-def.kms.us-east-1.vpce.amazonaws.com", taskRoleArn:
   "arn:aws:iam::123456789012:role/openapply-owner-material",
   clusterArn: "arn:aws:ecs:us-east-1:123456789012:cluster/reviewed",
   privateVpceId: "vpce-a1b2c3", ledgerTable: "openapply-staging-run-ledger",
