@@ -70,9 +70,14 @@ export async function authorizeOwnerMaterialBeforeSecret(
     }
   } finally { await reader?.cancel().catch(() => {}); }
   const body = Buffer.concat(chunks, total);
-  if (!body.byteLength)
-    throw new Error("Trusted owner signing secret is unavailable");
-  return new TextDecoder("utf-8", { fatal: true }).decode(body);
+  try {
+    if (!body.byteLength)
+      throw new Error("Trusted owner signing secret is unavailable");
+    return new TextDecoder("utf-8", { fatal: true }).decode(body);
+  } finally {
+    body.fill(0);
+    for (const chunk of chunks) chunk.fill(0);
+  }
 }
 
 export interface MaterialAuthorizationEvent {
@@ -139,15 +144,30 @@ export async function handleOwnerMaterialAuthorization(event: MaterialAuthorizat
   const authenticatedTaskArn = cluster.data.replace(":cluster/", ":task/") + `/${taskId}`;
   if (claimedTaskArn.data !== authenticatedTaskArn) return denied;
   try {
-    const result = await db.send(new GetCommand({ TableName: config.ledgerTable,
-      Key: { pk: `CANDIDATE#${candidateId.data}`,
-        sk: `OWNER_TASK#${runId.data}` }, ConsistentRead: true }));
-    const task = row.safeParse(result.Item);
+    const pk = `CANDIDATE#${candidateId.data}`;
+    const read = async (sk: string) => (await db.send(new GetCommand({
+      TableName: config.ledgerTable, Key: { pk, sk }, ConsistentRead: true }))).Item;
+    const [taskRaw, deleted, lease, run, consent, permit] = await Promise.all([
+      read(`OWNER_TASK#${runId.data}`), read("DELETED"), read("LEASE"),
+      read(`RUN#${runId.data}`), read(`CONSENT#${runId.data}`),
+      read(`REAL_SUBMISSION_PERMIT#${runId.data}`),
+    ]);
+    const task = row.safeParse(taskRaw);
     if (!task.success || task.data.candidateId !== candidateId.data
       || task.data.runId !== runId.data || task.data.leaseToken !== leaseToken.data
       || task.data.taskArn !== authenticatedTaskArn
       || task.data.taskDefinitionArn !== definition.data
-      || task.data.taskRoleArn !== role.data || task.data.expiresAt <= nowEpoch)
+      || task.data.taskRoleArn !== role.data || task.data.expiresAt <= nowEpoch
+      || deleted || lease?.ownerToken !== leaseToken.data || lease?.runId !== runId.data
+      || !Number.isSafeInteger(lease?.expiresAt) || lease.expiresAt <= nowEpoch
+      || run?.candidateId !== candidateId.data || run?.runId !== runId.data
+      || !Number.isSafeInteger(run?.consentVersion) || run.consentVersion < 1
+      || consent?.runId !== runId.data || consent.version !== run.consentVersion
+      || consent.state !== "granted" || consent.scope !== "apply-one-job"
+      || permit?.candidateId !== candidateId.data || permit.runId !== runId.data
+      || permit.state !== "approved" || permit.consentVersion !== run.consentVersion
+      || !Number.isSafeInteger(permit.expiresAtEpoch)
+      || permit.expiresAtEpoch <= nowEpoch)
       return denied;
     const signingKey = await readSigningSecret(config.signingSecretArn);
     if (!signingKey || Buffer.byteLength(signingKey, "utf8") > 16_384) return denied;

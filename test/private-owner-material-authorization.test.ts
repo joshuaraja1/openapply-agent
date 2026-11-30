@@ -30,14 +30,28 @@ const event = {
 const active = { candidateId, runId, leaseToken, taskArn,
   state: "started", purpose: "provider-material", taskDefinitionArn: config.reviewedTaskDefinitionArn,
   taskRoleArn: roleArn, expiresAt: 2_000 };
+const rows: Record<string, unknown> = {
+  [`OWNER_TASK#${runId}`]: active,
+  LEASE: { ownerToken: leaseToken, runId, expiresAt: 2_000 },
+  [`RUN#${runId}`]: { candidateId, runId, consentVersion: 1 },
+  [`CONSENT#${runId}`]: { runId, version: 1, state: "granted", scope: "apply-one-job" },
+  [`REAL_SUBMISSION_PERMIT#${runId}`]: { candidateId, runId, consentVersion: 1,
+    state: "approved", expiresAtEpoch: 2_000 },
+};
+
+function dbWith(overrides: Record<string, unknown> = {}) {
+  return { send: vi.fn(async (command: GetCommand) => ({
+    Item: { ...rows, ...overrides }[String(command.input.Key?.sk)],
+  })) };
+}
 
 describe("private owner material authorization", () => {
   it("authorizes only a strongly consistent active exact-task row", async () => {
+    const db = dbWith();
     const send = vi.fn(async (command: GetCommand) => {
       expect(command.input).toMatchObject({ TableName: config.ledgerTable,
-        Key: { pk: `CANDIDATE#${candidateId}`, sk: `OWNER_TASK#${runId}` },
-        ConsistentRead: true });
-      return { Item: active };
+        Key: { pk: `CANDIDATE#${candidateId}` }, ConsistentRead: true });
+      return db.send(command);
     });
     const readSigningSecret = vi.fn(async () => "PRIVATE KEY");
     expect(await handleOwnerMaterialAuthorization(event, { send } as never, config,
@@ -48,7 +62,8 @@ describe("private owner material authorization", () => {
   it("rejects mismatched task, stale lease, expired task and wrong IAM caller", async () => {
     const readSigningSecret = vi.fn(async () => "PRIVATE KEY");
     const check = async (item: unknown, changedEvent = event, now = 1_999) =>
-      handleOwnerMaterialAuthorization(changedEvent, { send: vi.fn(async () => ({ Item: item })) } as never,
+      handleOwnerMaterialAuthorization(changedEvent,
+        dbWith({ [`OWNER_TASK#${runId}`]: item }) as never,
         config, readSigningSecret, now);
     expect((await check({ ...active, taskArn: taskArn.replace(taskId, "b".repeat(32)) })).statusCode)
       .toBe(403);
@@ -64,9 +79,22 @@ describe("private owner material authorization", () => {
     expect(readSigningSecret).not.toHaveBeenCalled();
   });
 
+  it("keeps the key private when the lease rotates or deletion starts", async () => {
+    const readSigningSecret = vi.fn(async () => "PRIVATE KEY");
+    const rotated = await handleOwnerMaterialAuthorization(event,
+      dbWith({ LEASE: { ownerToken: "44444444-4444-4444-8444-444444444444",
+        runId, expiresAt: 2_000 } }) as never, config, readSigningSecret, 1_999);
+    const deleted = await handleOwnerMaterialAuthorization(event,
+      dbWith({ DELETED: { state: "pending" } }) as never,
+      config, readSigningSecret, 1_999);
+    expect(rotated.statusCode).toBe(403);
+    expect(deleted.statusCode).toBe(403);
+    expect(readSigningSecret).not.toHaveBeenCalled();
+  });
+
   it("rejects duplicate or conflicting API Gateway headers before secret access", async () => {
     const readSigningSecret = vi.fn(async () => "PRIVATE KEY");
-    const send = vi.fn(async () => ({ Item: active }));
+    const send = dbWith().send;
     const check = async (multiValueHeaders: Record<string, unknown>) =>
       handleOwnerMaterialAuthorization({ ...event, multiValueHeaders },
         { send } as never, config, readSigningSecret, 1_999);

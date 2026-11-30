@@ -52,6 +52,14 @@ pinned secret. A matching ECS
 metadata response alone is insufficient. Any denial must occur **before**
 `GetSecretValue`. The material service rechecks the current run after this
 probe, since authorization may change between the probe and issuance.
+The broker also strongly checks `DELETED`, `LEASE`, `RUN#run`,
+`CONSENT#run`, and `REAL_SUBMISSION_PERMIT#run` before reading the key. A
+task whose owner row lingers after lease rotation or deletion is denied.
+These separate reads cannot remove every race after key release. The current
+reusable Ed25519 key stays in the task's memory until exit, so **do not enable
+this path for real submissions**. Production should move attestation signing
+behind a broker operation that rechecks the run for each signature and never
+returns reusable private key material to the task.
 
 ## Per-run data access still needs a broker
 
