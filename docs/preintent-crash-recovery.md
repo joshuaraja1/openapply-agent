@@ -29,8 +29,13 @@ and the Cloudflare front door route the call; Cloudflare's
 returns the new run ID, which still needs the ordinary enqueue action.
 
 This endpoint applies to an unexpected **pre-intent crash**, not a deliberate
-`needs_human` pause. A human pause follows the separate reviewed-profile retry
-path, which also creates a new run and never reuses a stale browser task.
+`needs_human` pause. A human pause follows the separate signed-in
+`/api/applications/reviewed-retry` path, which also creates a new run and never
+reuses a stale browser task. A cross-process fixture now parks A, completes B,
+then invokes that route from a fresh process after A's task exits. It verifies
+that the old lease cannot create a Submit intent, the old run cannot click, and
+the two fictional exact-job receipts each appear once. The fake DynamoDB/S3
+ports persist in a local JSON fixture file; this is a protocol test, not AWS.
 Neither path restores an in-memory Chromium page after its Fargate task exits;
 it rebuilds the exact application from persisted, approved inputs. The A/B
 test and HTTP routing tests are fictional. A hosted list/action for crashed
