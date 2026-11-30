@@ -10,13 +10,19 @@ export async function transcribeDispatchCommand(request, env, headers, readDispa
     || !/^audio\/(webm|mp4|ogg)(?:;|$)/i.test(request.headers.get('content-type') ?? '')) {
     return reply(403, {});
   }
+  const runId = request.headers.get('x-openapply-run');
+  if (runId !== null && (env.RUN_VOICE_ENABLED !== 'true'
+    || !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(runId))) {
+    return reply(400, {});
+  }
+  const scope = runId ? { runId } : {};
   let stage = 'dispatch-status';
   try {
     const status = await readDispatchStatus(new Request(
       new URL('/api/applications/dispatch-control', url), {
         method: 'POST',
         headers: { authorization, origin: url.origin, 'content-type': 'application/json' },
-        body: '{"action":"status"}',
+        body: JSON.stringify({ action: 'status', ...scope }),
       }));
     if (!status.ok) return reply(status.status, {});
     const { revision } = await status.json();
@@ -46,6 +52,6 @@ export async function transcribeDispatchCommand(request, env, headers, readDispa
     const action = /^(pause|stop)( the run)?$/.test(words) ? 'pause'
       : /^resume( the run)?$/.test(words) ? 'resume'
       : /^(status|check status)$/.test(words) ? 'status' : null;
-    return action ? reply(200, { action, revision }) : reply(422, {});
+    return action ? reply(200, { action, revision, ...scope }) : reply(422, {});
   } catch { return reply(503, { stage }); }
 }

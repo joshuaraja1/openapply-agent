@@ -65,7 +65,7 @@ try {
       if (config.profileHistoryEnabled === true) attachProfileHistory(auth);
       if (config.jobDiscoveryEnabled === true) attachJobMatches(auth, config.savedJobsEnabled === true);
       if (config.savedJobsEnabled === true) attachSavedJobs(auth);
-      if (config.applicationBoardEnabled === true) attachApplicationBoard(auth);
+      if (config.applicationBoardEnabled === true) attachApplicationBoard(auth, config.voiceEnabled === true && config.runVoiceEnabled === true);
       if (config.handoffReviewEnabled === true && config.onboardingEnabled === true)
         attachApplicationHandoffs(auth);
       if (config.siteConnectionsEnabled === true) attachSiteConnections(auth);

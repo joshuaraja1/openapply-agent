@@ -17,6 +17,7 @@ const appOrigin = process.env.OPENAPPLY_STAGING_ORIGIN ?? 'https://staging.opena
 const configured = issuer && clientId && loginDomain;
 await writeFile(resolve(target, 'config.json'), JSON.stringify(configured
   ? { issuer, clientId, loginDomain, appOrigin,
+    runVoiceEnabled: process.env.OPENAPPLY_STAGING_RUN_VOICE_ENABLED === 'true',
     voiceEnabled: process.env.OPENAPPLY_STAGING_VOICE_ENABLED === 'true',
     checkoutEnabled: process.env.OPENAPPLY_STAGING_CHECKOUT_ENABLED === 'true',
     onboardingEnabled: process.env.OPENAPPLY_STAGING_ONBOARDING_ENABLED === 'true',
