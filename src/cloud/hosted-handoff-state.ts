@@ -12,6 +12,7 @@ export interface HostedHandoffState {
   job: OfficialJobIdentity;
   formUrl: string;
   resumeSha256: string;
+  formManifestHash?: string;
   capturedAt: string;
   blockerCodes: string[];
   browserState: { cookies: unknown[]; origins: unknown[] };
@@ -79,6 +80,7 @@ export function verifyExactHostBrowserState(value: HostedHandoffState["browserSt
 export function encodeHostedHandoff(state: HostedHandoffState): Buffer {
   if (state.version !== 1 || !UUID.test(state.candidateId) || !UUID.test(state.runId)
     || !/^[a-f0-9]{64}$/.test(state.resumeSha256)
+    || (state.formManifestHash !== undefined && !/^[a-f0-9]{64}$/.test(state.formManifestHash))
     || !Array.isArray(state.blockerCodes) || state.blockerCodes.length > 25
     || state.blockerCodes.some(code => !/^[a-z][a-z0-9-]{0,79}$/.test(code))
     || !Number.isFinite(Date.parse(state.capturedAt))) {

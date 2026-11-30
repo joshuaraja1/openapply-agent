@@ -43,7 +43,7 @@ export class PreviewPausedError extends Error {
 
 export interface HostedPreviewDependencies {
   checkPaused?(): Promise<void>;
-  saveHandoff?(snapshot: Pick<HostedHandoffState, "formUrl" | "browserState" | "resumeSha256">): Promise<void>;
+  saveHandoff?(snapshot: Pick<HostedHandoffState, "formUrl" | "browserState" | "resumeSha256" | "formManifestHash">): Promise<void>;
   /** A renderer must compile the exact generated source into a private PDF. */
   renderResume(source: ResumeSource, job: DiscoveredJob, candidate: CandidateProfile,
     privateWorkDirectory: string): Promise<string>;
@@ -211,6 +211,11 @@ export async function runHostedPreSubmitPreview(input: HostedPreviewInput,
     if (!isOriginalRequisition(initial, job)) {
       throw new Error("Employer form is not bound to the trusted requisition");
     }
+    if (input.checkpoint?.formManifestHash
+      && initial.formManifestHash !== input.checkpoint.formManifestHash) {
+      return { status: "needs-human", blockers: ["The employer form changed since the saved preview"],
+        job: input.runJob, resumeSha256: artifact.pdfSha256, uploaded: false };
+    }
     await dependencies.checkPaused?.();
     const filled = await fillApplicationForm(browser, initial, candidate, rendered,
       { provider: job.provider });
@@ -225,7 +230,9 @@ export async function runHostedPreSubmitPreview(input: HostedPreviewInput,
     if (!soleSubmit(filled.snapshot)) blockers.push("Final submit control needs human review");
     if (blockers.length && dependencies.saveHandoff && isOriginalRequisition(filled.snapshot, job)) {
       await dependencies.saveHandoff({ formUrl: filled.snapshot.url,
-        browserState: await runtime.context.storageState(), resumeSha256: artifact.pdfSha256 });
+        browserState: await runtime.context.storageState(), resumeSha256: artifact.pdfSha256,
+        ...(filled.snapshot.url === initial.url && initial.formManifestHash
+          ? { formManifestHash: initial.formManifestHash } : {}) });
     }
     return { status: blockers.length ? "needs-human" : "ready-for-review", blockers,
       job: input.runJob, resumeSha256: artifact.pdfSha256, uploaded: filled.uploaded };

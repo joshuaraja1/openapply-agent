@@ -43,7 +43,7 @@ export async function runCloudPreSubmitPreview(scope: {
   candidateId: string; runId: string;
 }, directories: { work: string; browser: string }, ports: CloudPreviewPorts,
   preview: (input: HostedPreviewInput, checkPaused: () => Promise<void>,
-    saveHandoff?: (snapshot: Pick<HostedHandoffState, "formUrl" | "browserState" | "resumeSha256">) =>
+    saveHandoff?: (snapshot: Pick<HostedHandoffState, "formUrl" | "browserState" | "resumeSha256" | "formManifestHash">) =>
       Promise<void>) =>
     Promise<HostedPreviewOutcome>): Promise<HostedPreviewOutcome | { status: "paused" }> {
   const dispatch = await ports.dispatch.read();
@@ -103,7 +103,7 @@ export async function runCloudPreSubmitPreview(scope: {
       try {
         let handoffSaved = false;
         const saveHandoff = ports.saveHandoff ? async (
-          snapshot: Pick<HostedHandoffState, "formUrl" | "browserState" | "resumeSha256">,
+          snapshot: Pick<HostedHandoffState, "formUrl" | "browserState" | "resumeSha256" | "formManifestHash">,
         ) => {
           await renewal;
           if (leaseFailure) throw leaseFailure;
