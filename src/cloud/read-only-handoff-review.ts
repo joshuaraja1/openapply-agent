@@ -1,3 +1,4 @@
+import { exactHandoffTextField } from "./handoff-text-edits.js";
 import type { BrowserContext } from "playwright";
 import { lstat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
@@ -103,13 +104,7 @@ export async function inspectReadOnlyHandoff(input: ReadOnlyHandoffReviewInput,
       throw new Error("Handoff form no longer matches the approved edits");
     }
     for (const edit of edits) {
-      const matches = snapshot.controls.filter(control =>
-        control.reviewContext?.htmlName === edit.htmlName);
-      const target = matches[0];
-      if (matches.length !== 1 || !target
-        || !(target.tag === "textarea" || (target.tag === "input" && target.type === "text"))) {
-        throw new Error("Handoff edit target is missing or unsafe");
-      }
+      const target = exactHandoffTextField(snapshot, edit.htmlName);
       snapshot = await browser.act(target.ref, "fill", edit.value);
       browser.assertReadOnlyManualReview();
       if (blockedActiveRequest || snapshot.url !== state.formUrl
