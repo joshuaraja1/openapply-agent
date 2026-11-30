@@ -10,6 +10,27 @@ function assets() {
 }
 
 describe('staging login Worker', () => {
+  it('keeps profile history closed by default and forwards only an authenticated same-origin page', async () => {
+    const env = { ...assets(), ONBOARDING_API_ORIGIN: 'https://candidate.example.com',
+      PROFILE_HISTORY_ENABLED: 'true' };
+    const upstream = vi.fn(async (_url: URL, _options: RequestInit) =>
+      new Response('{"profiles":[],"nextCursor":null}'));
+    vi.stubGlobal('fetch', upstream);
+    const base = 'https://test.workers.dev/api/candidates/profiles';
+    const headers = { authorization: 'Bearer a.b.c', 'sec-fetch-site': 'same-origin' };
+    const cursor = 'X'.repeat(32);
+    try {
+      expect((await worker.fetch(new Request(base, { headers }),
+        { ...env, PROFILE_HISTORY_ENABLED: 'false' })).status).toBe(404);
+      expect((await worker.fetch(new Request(`${base}?cursor=${cursor}`, { headers }), env)).status).toBe(200);
+      expect(String(upstream.mock.calls[0]?.[0])).toBe(
+        `https://candidate.example.com/api/candidates/profiles?cursor=${cursor}`);
+      expect((await worker.fetch(new Request(`${base}?candidateId=other`, { headers }), env)).status).toBe(400);
+      expect((await worker.fetch(new Request(base, { headers: {
+        ...headers, 'sec-fetch-site': 'cross-site' } }), env)).status).toBe(403);
+      expect(upstream).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllGlobals(); }
+  });
   it('gates and forwards only a signed-in application board page', async () => {
     const env = { ...assets(), AWS_API_ORIGIN: 'https://aws-api.example.com',
       APPLICATION_BOARD_ENABLED: 'true' };
