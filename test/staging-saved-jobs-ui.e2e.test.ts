@@ -12,7 +12,7 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("signed-in saved jobs
       const jobs = await readFile("cloud/staging-login/jobs.js", "utf8");
       const savedJobs = await readFile("cloud/staging-login/saved-jobs.js", "utf8");
       await page.setContent(html);
-      await page.locator('#workspace').evaluate(element => { element.hidden = false; });
+      await page.locator('#workspace').evaluate(element => { element.removeAttribute('hidden'); });
       await page.evaluate(() => {
         const id = "00000000-0000-5000-8000-000000000001";
         const state = { saved: false, calls: [] as unknown[] };
