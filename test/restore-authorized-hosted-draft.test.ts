@@ -60,6 +60,26 @@ it("restores the exact approved text and closes the private browser", async () =
   expect(browser.close).toHaveBeenCalledOnce();
 });
 
+it("restores the encrypted session draft only from a distinct replacement task", async () => {
+  const { ports, browser } = fixture();
+  const source = "arn:aws:ecs:us-east-1:123456789012:task/staging/original";
+  const replacement = "arn:aws:ecs:us-east-1:123456789012:task/staging/replacement";
+  ports.vault.readSiteSession.mockImplementation(async () => encodeHostedSiteSession({
+    version: 1, candidateId, artifactId, siteHost, capturedAt: now.toISOString(),
+    expiresAt: "2026-11-30T13:00:00.000Z", browserState: draft.browserState,
+    draft: { sourceTaskArn: source, runId, job, formUrl, resumeSha256: draft.resumeSha256,
+      formManifestHash: "b".repeat(64), textEdits: [{ htmlName: "answer", value: "Fictional edit" }] },
+  }, binding, now));
+  const requireReplacementTask = vi.fn().mockResolvedValueOnce(source).mockResolvedValueOnce(replacement);
+  await expect(restoreAuthorizedHostedDraft(input, { ...ports, requireReplacementTask }))
+    .rejects.toThrow("distinct replacement");
+  expect(ports.openFencedBrowser).not.toHaveBeenCalled();
+  await expect(restoreAuthorizedHostedDraft(input, { ...ports, requireReplacementTask })).resolves.toBe("restored");
+  expect(requireReplacementTask).toHaveBeenCalledWith(source);
+  expect(ports.loadDraft).not.toHaveBeenCalled();
+  expect(browser.fillText).toHaveBeenCalledWith("answer-1", "Fictional edit");
+});
+
 it("rejects a different posting or replaced session before opening a browser", async () => {
   const { ports, makeSession } = fixture();
   await expect(restoreAuthorizedHostedDraft({ ...input, expectedFormUrl: formUrl + "/different" }, ports))

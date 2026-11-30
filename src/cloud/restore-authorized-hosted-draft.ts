@@ -4,7 +4,7 @@ import type { OfficialJobIdentity } from "./durable-journal.js";
 import { restoreApprovedHandoffTextEdits } from "./handoff-text-edits.js";
 import { decodeHostedHandoff, encodeHostedHandoff, type HostedHandoffState } from "./hosted-handoff-state.js";
 import { loadHostedSiteSession, type SiteSessionBinding } from "./hosted-site-session-lifecycle.js";
-import type { HostedSiteSession } from "./hosted-site-session.js";
+import { siteSessionHandoff, type HostedSiteSession } from "./hosted-site-session.js";
 
 type SiteSessionPorts = Parameters<typeof loadHostedSiteSession>[1];
 type AuthorizedRestoreBrowser = {
@@ -24,7 +24,9 @@ export async function restoreAuthorizedHostedDraft(input: {
   expectedFormUrl: string;
   resumeSha256: string;
 }, ports: SiteSessionPorts & {
-  loadDraft(): Promise<HostedHandoffState>;
+  loadDraft?(): Promise<HostedHandoffState>;
+  /** Verify ECS stopped the exact source task and return the attested current task ARN. */
+  requireReplacementTask?(sourceTaskArn: string): Promise<string>;
   /** Must check the current task lease, approved source/replacement linkage,
    * current job identity, account status and absence of final submit intent. */
   assertPreSubmitRestoreAllowed(): Promise<void>;
@@ -33,8 +35,18 @@ export async function restoreAuthorizedHostedDraft(input: {
 }): Promise<"restored" | "reauthentication-required"> {
   const now = ports.clock ?? (() => new Date());
   await ports.assertPreSubmitRestoreAllowed();
-  const saved = await ports.loadDraft();
   const { session } = input;
+  const active = await loadHostedSiteSession(session, ports, now);
+  if (active.draft) {
+    const source = active.draft.sourceTaskArn;
+    const replacement = await ports.requireReplacementTask?.(source);
+    if (!replacement || replacement === source || replacement.slice(0, replacement.lastIndexOf("/"))
+      !== source.slice(0, source.lastIndexOf("/")) || !/\/[a-zA-Z0-9-]+$/.test(replacement)) {
+      throw new Error("A distinct replacement browser task is required");
+    }
+  }
+  const saved = siteSessionHandoff(active) ?? await ports.loadDraft?.();
+  if (!saved) throw new Error("Saved browser draft is unavailable");
   const bytes = encodeHostedHandoff(saved);
   let draft: HostedHandoffState;
   try {
@@ -45,7 +57,6 @@ export async function restoreAuthorizedHostedDraft(input: {
     throw new Error("Saved draft belongs to a different application");
   }
 
-  const active = await loadHostedSiteSession(session, ports, now);
   if (active.capturedAt !== draft.capturedAt || !isDeepStrictEqual(active.browserState, draft.browserState)) {
     throw new Error("Saved draft and active browser session do not match");
   }
