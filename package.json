@@ -61,6 +61,8 @@
     "build:artifact-broker-lambda": "esbuild src/cloud/aws-artifact-credential-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-artifact-credential-lambda.cjs",
     "build:trusted-receipt-verifier-lambda": "esbuild src/cloud/aws-trusted-receipt-verifier-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-trusted-receipt-verifier-lambda.cjs",
     "build:trusted-greenhouse-read-lambda": "esbuild src/cloud/aws-trusted-greenhouse-read-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-trusted-greenhouse-read-lambda.cjs",
+    "build:owner-material-broker-lambda": "node scripts/build-owner-material-broker-lambda.mjs",
+    "staging:owner-material-broker:change-set": "node scripts/aws-owner-material-broker-deploy.mjs",
     "build:owner-read-launcher-lambda": "esbuild src/cloud/aws-owner-read-launcher-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-owner-read-launcher-lambda.cjs",
     "build:trusted-greenhouse-post-lambda": "esbuild src/cloud/aws-trusted-greenhouse-post-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-trusted-greenhouse-post-lambda.cjs",
     "build:fargate-launcher-lambda": "esbuild src/cloud/aws-fargate-launcher-lambda.ts --bundle --platform=node --target=node22 --format=cjs --packages=bundle --outfile=dist-hosted/aws-fargate-launcher-lambda.cjs",

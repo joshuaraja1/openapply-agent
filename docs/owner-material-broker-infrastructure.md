@@ -59,11 +59,30 @@ tests cover a valid read, lease rotation, deletion, wrong profile, and
 disabled write operation. The request boundary in PR #440 derives ECS task
 identity from API Gateway IAM context and rejects malformed operation JSON.
 
-The template's Lambda ZIP and `index.handler` are deliberately absent. This
-code is **not an AWS deployment**. The owner task CLI in PR #439 still uses
-direct AWS SDK data ports; PR #442 moves signing behind a per-signature broker
-but is separately stacked. Neither version can safely run under this restricted
-task role until the brokered data operations and signature-only Lambda handler
-are joined and tested. Before enabling, add short task-stop and egress controls,
-then run a staging crash/deletion drill. No employer POST or real job seeker
+`src/cloud/aws-owner-material-broker-lambda.ts` now provides a real
+`index.handler` entry point for the two private routes. The sign route
+rechecks the current task and run, including paid access, before reading the
+one configured secret; it returns only a 64-byte Ed25519 signature encoded as
+base64. The operation route implements the approved-profile read and rejects
+all writes. The task still needs broker clients for its remaining durable
+ledger, artifact, and KMS operations; this Lambda does not make the task
+runnable under its restricted role yet.
+
+`npm run build:owner-material-broker-lambda` builds the bundled `index.js`
+ZIP and prints its SHA-256. `npm run staging:owner-material-broker:change-set -- <manifest.json>`
+accepts an exact S3 object version and reviewed SHA-256,
+streams that version to verify the ZIP **before any CloudFormation call**,
+checks the local template digest, then prepares a disabled change set. It never
+executes the change set and rejects `EnableOwnerMaterialBroker=true`. No ZIP
+was uploaded and no AWS stack or endpoint was created in this slice. Before
+activation, verify the broker Lambda's private DynamoDB, S3, KMS, and Secrets
+Manager endpoints, reconcile the task's data operations, and run joined
+staging crash/deletion and network drills. No employer POST or real job seeker
 data was used.
+
+The change-set manifest has `stackName`, `changeSetType` (`CREATE` or
+`UPDATE`), `templateSha256`, `zip` (`bucket`, `key`, `version`, `sha256`), and
+`parameters` with `EnableOwnerMaterialBroker: "false"`. The script fills the
+three `LambdaCode*` parameters from the verified ZIP coordinates. A reviewer
+must compare both digests with approved build evidence before using the
+script. Preparing a change set is not activation.
