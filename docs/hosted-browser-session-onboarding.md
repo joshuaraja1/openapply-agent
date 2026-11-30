@@ -102,8 +102,9 @@ Until that launcher and private capture transport exist, this remains a
 disabled contract and not an operational site-login feature.
 
 This code is not yet deployed or wired into the account Lambda. The live
-`/site-connect/<id>` page and private browser capture/owner-task proof do not
-exist, nor does a concrete ECS stop-and-wait adapter for disconnect. The
+`/site-connect/<id>` page, deployed private browser capture transport, and
+owner-task signing-key provisioning do not exist, nor does a concrete ECS
+stop-and-wait adapter for disconnect. The
 disabled library path now indexes due `saving` and `aborting` intents and
 has a bounded, durable-cursor reconciliation pass. It strongly re-reads an
 exact intent and registry row, verifies a present encrypted object before
@@ -122,6 +123,17 @@ site-session registry rows. Both the page and
 Cloudflare proxy switches remain off until these gates and provider login
 tests are complete. The panel must never be described as an active browser
 connection while those gates are missing.
+
+The private capture Invoke decoder is a library contract for a future
+task-to-account Lambda call. Its event has exactly one base64url field containing
+at most 128 KiB of UTF-8 JSON. It checks that encoded length before decoding,
+then passes the parsed state to the one-time intent and Ed25519 proof checks;
+the job seeker's public account API never accepts browser state. The future
+sender must use an exact IAM-scoped Lambda Invoke grant, the receiver must not
+log the invocation event, and the task's signing private key must be provisioned
+only to the independently verified ECS owner task. The decoder does not provide
+a live browser view, user input relay, sign-in page, or account endpoint. No
+session can be connected merely by deploying this library.
 
 Expired active sessions are discovered through a sparse lifecycle due index.
 The bounded sweeper stores a versioned cursor per lifecycle state, advances it
