@@ -16,6 +16,13 @@ export type SubmissionStatus = "not_started" | "needs_reconciliation" | "confirm
 export type SubmissionRecord = { status: SubmissionStatus; receiptArtifactId?: string;
   receiptSha256?: string; runId?: string };
 
+/** Metadata returned by a trusted, strongly consistent material-read service.
+ * Browser tasks never supply provider tokens, file bytes, or this binding. */
+export interface CommittedProviderMaterialBinding {
+  attestationId: string; leadId: string; formFingerprint: string;
+  materialsSha256: string; postUrl: string; expiresAtEpoch: number;
+}
+
 function consentEpoch(version: number): number {
   if (!Number.isSafeInteger(version) || version < 1) throw new Error("Consent version must be a positive integer");
   return version;
@@ -178,11 +185,37 @@ export class DurableApplicationJournal {
   /** The returned artifact ID reserves exactly one final-click attempt and receipt slot. */
   async beginSubmission(candidateId: string, token: string, runId: string, consentVersion: number,
     job: OfficialJobIdentity): Promise<string | null> {
+    return this.reserveSubmitIntent(candidateId, token, runId, consentVersion, job);
+  }
+
+  /** The real provider path atomically binds the one-send intent to committed
+   * owner materials. A stale/read-only pointer cannot authorize Submit. */
+  async beginSubmissionWithMaterials(candidateId: string, token: string, runId: string,
+    consentVersion: number, job: OfficialJobIdentity,
+    binding: CommittedProviderMaterialBinding): Promise<string | null> {
+    if (job.provider.toLowerCase() !== "greenhouse") {
+      throw new Error("Provider material intent requires reviewed Greenhouse job");
+    }
+    return this.reserveSubmitIntent(candidateId, token, runId, consentVersion, job, binding);
+  }
+
+  private async reserveSubmitIntent(candidateId: string, token: string, runId: string,
+    consentVersion: number, job: OfficialJobIdentity,
+    binding?: CommittedProviderMaterialBinding): Promise<string | null> {
     const pk = this.candidateKey(candidateId);
     uuid.parse(token);
     const canonicalRunId = uuid.parse(runId).toLowerCase();
     const epoch = consentEpoch(consentVersion);
     const now = Math.floor(this.now() / 1000);
+    if (binding && (!uuid.safeParse(binding.attestationId).success
+      || !uuid.safeParse(binding.leadId).success
+      || !/^[a-f0-9]{64}$/.test(binding.formFingerprint)
+      || !/^[a-f0-9]{64}$/.test(binding.materialsSha256)
+      || !binding.postUrl.startsWith("https://")
+      || !Number.isSafeInteger(binding.expiresAtEpoch)
+      || binding.expiresAtEpoch <= now)) {
+      throw new Error("Committed provider materials are unavailable");
+    }
     const receiptArtifactId = randomUUID();
     try {
       await this.client.send(new TransactWriteCommand({ TransactItems: [
@@ -199,10 +232,37 @@ export class DurableApplicationJournal {
           ConditionExpression: "ownerToken = :token AND runId = :runId AND expiresAt > :now",
           ExpressionAttributeValues: { ":token": token, ":runId": canonicalRunId, ":now": now },
         } },
+        ...(binding ? [
+          { ConditionCheck: { TableName: this.tableName,
+            Key: { pk, sk: `RUN#${canonicalRunId}` },
+            ConditionExpression: "candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND consentVersion=:version",
+            ExpressionAttributeValues: { ":candidate": uuid.parse(candidateId).toLowerCase(),
+              ":run": canonicalRunId, ":job": officialJobKey(job),
+              ":lead": binding.leadId, ":version": epoch } } },
+          { ConditionCheck: { TableName: this.tableName,
+            Key: { pk, sk: `PROVIDER_INPUTS_CURRENT#${canonicalRunId}` },
+            ConditionExpression: "attestationId=:attestation AND formFingerprint=:form",
+            ExpressionAttributeValues: { ":attestation": binding.attestationId,
+              ":form": binding.formFingerprint } } },
+          { ConditionCheck: { TableName: this.tableName,
+            Key: { pk, sk: `PROVIDER_INPUTS#${canonicalRunId}#${binding.attestationId}` },
+            ConditionExpression: "#state=:attested AND candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND leaseToken=:token AND consentVersion=:version AND attestationId=:attestation AND formFingerprint=:form AND materialsSha256=:digest AND postUrl=:post AND expiresAtEpoch=:expiry AND expiresAtEpoch>:now",
+            ExpressionAttributeNames: { "#state": "state" },
+            ExpressionAttributeValues: { ":attested": "attested",
+              ":candidate": uuid.parse(candidateId).toLowerCase(), ":run": canonicalRunId,
+              ":job": officialJobKey(job), ":lead": binding.leadId, ":token": token,
+              ":version": epoch, ":attestation": binding.attestationId,
+              ":form": binding.formFingerprint, ":digest": binding.materialsSha256,
+              ":post": binding.postUrl, ":expiry": binding.expiresAtEpoch,
+              ":now": now } } },
+        ] : []),
         { Put: {
           TableName: this.tableName,
           Item: { pk, sk: officialJobKey(job), state: "submit_intent", ownerToken: token,
             runId: canonicalRunId, consentVersion: epoch, receiptArtifactId,
+            ...(binding ? { providerAttestationId: binding.attestationId,
+              providerMaterialsSha256: binding.materialsSha256,
+              providerFormFingerprint: binding.formFingerprint } : {}),
             createdAt: new Date(this.now()).toISOString() },
           ConditionExpression: "attribute_not_exists(pk)",
         } },

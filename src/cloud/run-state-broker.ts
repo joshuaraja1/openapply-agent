@@ -16,6 +16,10 @@ const job = z.strictObject({ provider: z.string().trim().min(1).max(200),
   employerId: z.string().trim().min(1).max(200), requisitionId: z.string().trim().min(1).max(200) });
 const syntheticJob = z.strictObject({ provider: z.literal("synthetic"),
   employerId: z.literal("fixture"), requisitionId: z.string().regex(/^[a-zA-Z0-9-]{1,80}$/) });
+const materialBinding = z.strictObject({ attestationId: uuid, leadId: uuid,
+  formFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  materialsSha256: z.string().regex(/^[a-f0-9]{64}$/), postUrl: z.url(),
+  expiresAtEpoch: z.number().int().positive() });
 const previewLead = z.object({ pk: z.string(), sk: z.literal("VERIFIED"), status: z.literal("open"),
   leadId: uuid, job, jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/),
   canonicalUrl: z.url(), embeddedApplicationUrl: z.url().optional(),
@@ -62,6 +66,8 @@ const request = z.discriminatedUnion("operation", [
   z.strictObject({ operation: z.literal("readSubmission"), job }),
   z.strictObject({ operation: z.literal("beginSubmission"), leaseToken: uuid,
     consentVersion: z.number().int().positive(), job }),
+  z.strictObject({ operation: z.literal("beginSubmissionWithMaterials"), leaseToken: uuid,
+    consentVersion: z.number().int().positive(), job, binding: materialBinding }),
   z.strictObject({ operation: z.literal("markUncertain"), leaseToken: uuid, job }),
   z.strictObject({ operation: z.literal("confirmAfterVerification"), leaseToken: uuid, job,
     receipt: z.strictObject({ artifactId: uuid, sha256: z.string().regex(/^[a-f0-9]{64}$/) }) }),
@@ -208,14 +214,20 @@ export async function executeRunStateRequest(input: unknown, capability: string,
       await journal.releaseLease(scope.candidateId, command.leaseToken); return null;
     case "readSubmission": return journal.readSubmission(scope.candidateId, command.job);
     case "beginSubmission":
-      if (run.job.provider.toLowerCase() !== "synthetic"
-        && (!await realSubmissionAuthorized()
-          || command.consentVersion !== run.consentVersion)) {
-        throw new Error("Real submission permit unavailable");
+      if (run.job.provider.toLowerCase() !== "synthetic") {
+        throw new Error("Real submission requires committed provider materials");
       }
       requireHostedAccess(run.subjectId, await billing.loadEntitlements(run.subjectId));
       return journal.beginSubmission(scope.candidateId, command.leaseToken,
         scope.runId, command.consentVersion, command.job);
+    case "beginSubmissionWithMaterials":
+      if (!await realSubmissionAuthorized()
+        || command.consentVersion !== run.consentVersion) {
+        throw new Error("Real submission permit unavailable");
+      }
+      requireHostedAccess(run.subjectId, await billing.loadEntitlements(run.subjectId));
+      return journal.beginSubmissionWithMaterials(scope.candidateId, command.leaseToken,
+        scope.runId, command.consentVersion, command.job, command.binding);
     case "markUncertain":
       await journal.markUncertain(scope.candidateId, command.leaseToken, command.job); return null;
     case "confirmAfterVerification":

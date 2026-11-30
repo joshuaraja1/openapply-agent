@@ -101,6 +101,11 @@ export function createBrokeredRunState(lambda: Pick<LambdaClient, "send">, funct
       async beginSubmission(candidate, token, run, consentVersion, target) { exact(candidate, run);
         return uuid.nullable().parse(await call({ operation: "beginSubmission",
           leaseToken: uuid.parse(token), consentVersion, job: job.parse(target) })); },
+      async beginSubmissionWithMaterials(candidate, token, run, consentVersion, target, binding) {
+        exact(candidate, run);
+        return uuid.nullable().parse(await call({ operation: "beginSubmissionWithMaterials",
+          leaseToken: uuid.parse(token), consentVersion, job: job.parse(target), binding }));
+      },
       async markUncertain(candidate, token, target) { exact(candidate);
         await call({ operation: "markUncertain", leaseToken: uuid.parse(token), job: job.parse(target) }); },
       async confirmAfterVerification(candidate, token, target, receipt) { exact(candidate);

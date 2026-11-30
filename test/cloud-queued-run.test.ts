@@ -160,6 +160,33 @@ function harness(targetJob = job) {
 }
 
 describe("cloud queued application bridge", () => {
+  it("retries a pending provider material task without intent or click, then uses the trusted binding", async () => {
+    const h = harness();
+    const binding = { attestationId: "86c64c54-9b3a-42c2-b949-a4b12ea645dc",
+      leadId: "42e00652-c455-4b15-927d-a7875df1e75b",
+      formFingerprint: "a".repeat(64), materialsSha256: "b".repeat(64),
+      postUrl: "https://boards.greenhouse.io/acme/jobs/109",
+      expiresAtEpoch: 1_800_000_000 };
+    let ready = false;
+    h.ports.providerMaterials = { async ensureReady() {
+      h.events.push("owner-material");
+      return ready ? binding : null;
+    } };
+    h.ports.journal.beginSubmissionWithMaterials = async (_candidate, _token, _run,
+      _version, _job, actual) => {
+      expect(actual).toEqual(binding);
+      h.events.push("bound-intent");
+      return h.ports.journal.beginSubmission(candidateId, "lease-token", runId, 1, job);
+    };
+    expect(await handleQueuedApplication(message(), h.ports)).toBe("retry");
+    expect(h.events).toContain("owner-material");
+    expect(h.events).not.toContain("intent");
+    expect(h.events).not.toContain("click");
+    ready = true;
+    expect(await handleQueuedApplication(message(), h.ports)).toBe("confirmed");
+    expect(h.events).toContain("bound-intent");
+    expect(h.events).toContain("click");
+  });
   it("renews the lease while a slow employer form is prepared", async () => {
     vi.useFakeTimers();
     try {
