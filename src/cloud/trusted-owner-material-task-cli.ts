@@ -154,7 +154,7 @@ export async function runTrustedOwnerMaterialTask(
     expectedClusterArn: input.expectedClusterArn,
     metadataTaskUrl: input.metadataTaskUrl }, ports.metadataFetch);
   const config: AwsTrustedOwnerMaterialConfig = { ...input.config,
-    brokeredData: createBrokeredOwnerMaterialDataPorts(input.config.privateRead!,
+    brokeredData: createBrokeredOwnerMaterialDataPorts(input.config.privateBroker!,
       { candidateId: input.candidateId, runId: input.runId,
         leaseToken: input.leaseToken, taskArn }),
     signCapture: payload => (ports.signCapture ?? signOwnerMaterialCapture)(

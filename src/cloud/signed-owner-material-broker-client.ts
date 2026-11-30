@@ -1,6 +1,7 @@
 /** Private, signed data client for the one-run material task. No AWS data
  * credentials or generic SDK command crosses this boundary. */
 import { Sha256 } from "@aws-crypto/sha256-js";
+import { createHash } from "node:crypto";
 import { defaultProvider } from "@aws-sdk/credential-provider-node";
 import { SignatureV4 } from "@smithy/signature-v4";
 import type { AwsCredentialIdentity, Provider } from "@smithy/types";
@@ -73,6 +74,23 @@ export function createBrokeredOwnerMaterialDataPorts(config: PrivateGreenhouseRe
   scope: OwnerMaterialBrokerScope,
   invoke: typeof invokeOwnerMaterialBroker = invokeOwnerMaterialBroker) {
   const call = (operation: Record<string, unknown>) => invoke(config, scope, operation);
+  let reservedCaptureArtifactId: string | undefined;
+  const mutate = async (operation: Record<string, unknown>, status:
+    Record<string, unknown>, successField: string): Promise<void> => {
+    try {
+      const result = await call(operation) as Record<string, unknown>;
+      if (result?.[successField] !== true) throw new Error("Owner material mutation was rejected");
+    } catch (error) {
+      // A lost HTTP response never triggers another create-only write. Re-read
+      // exact durable state with the same attestation operation ID instead.
+      try {
+        const state = await call({ kind: "mutation-status", ...status }) as
+          { applied?: unknown };
+        if (state?.applied === true) return;
+      } catch { /* retain the original ambiguous failure */ }
+      throw error;
+    }
+  };
   const exact = (candidateId: string, runId: string) => {
     if (candidateId !== scope.candidateId || runId !== scope.runId)
       throw new Error("Owner material run scope changed");
@@ -108,35 +126,48 @@ export function createBrokeredOwnerMaterialDataPorts(config: PrivateGreenhouseRe
       bytes: Uint8Array, attestationId: string): Promise<void> {
       exact(candidateId, runId);
       uuid.parse(attestationId);
-      const result = await call({ kind: "create-provider-inputs", attestationId, artifactId,
+      if (reservedCaptureArtifactId !== artifactId)
+        throw new Error("Owner material attempt was not reserved");
+      await mutate({ kind: "create-provider-inputs", attestationId, artifactId,
         objectKey: providerInputsObjectKey(candidateId, runId, artifactId),
         encryptionContext: context(artifactId, "provider-inputs"),
-        bytesBase64: Buffer.from(bytes).toString("base64") }) as { created?: unknown };
-      if (result?.created !== true) throw new Error("Provider input create was rejected");
+        bytesBase64: Buffer.from(bytes).toString("base64") },
+      { operationKind: "create-provider-inputs", operationId: attestationId,
+        attestationId, captureArtifactId: artifactId, artifactId,
+        objectKey: providerInputsObjectKey(candidateId, runId, artifactId),
+        contentSha256: createHash("sha256").update(bytes).digest("hex") }, "created");
     },
     async putVerifiedJobPdf(candidateId: string, runId: string, artifactId: string,
       bytes: Uint8Array, attestationId: string): Promise<void> {
       exact(candidateId, runId);
       uuid.parse(attestationId);
-      const result = await call({ kind: "create-verified-pdf", attestationId, artifactId,
+      if (!reservedCaptureArtifactId)
+        throw new Error("Owner material attempt was not reserved");
+      await mutate({ kind: "create-verified-pdf", attestationId, artifactId,
         objectKey: verifiedJobPdfObjectKey(candidateId, runId, artifactId),
         encryptionContext: context(artifactId, "verified-job-pdf"),
-        bytesBase64: Buffer.from(bytes).toString("base64") }) as { created?: unknown };
-      if (result?.created !== true) throw new Error("Verified PDF create was rejected");
+        bytesBase64: Buffer.from(bytes).toString("base64") },
+      { operationKind: "create-verified-pdf", operationId: attestationId,
+        attestationId, captureArtifactId: reservedCaptureArtifactId, artifactId,
+        objectKey: verifiedJobPdfObjectKey(candidateId, runId, artifactId),
+        contentSha256: createHash("sha256").update(bytes).digest("hex") }, "created");
     },
     async reserveProviderAttempt(record: VerifiedProviderMaterials,
       captureArtifactId: string): Promise<void> {
       exact(record.candidateId, record.runId);
-      const result = await call({ kind: "reserve-attempt", record,
-        captureArtifactId }) as { reserved?: unknown };
-      if (result?.reserved !== true) throw new Error("Provider attempt reserve was rejected");
+      await mutate({ kind: "reserve-attempt", record, captureArtifactId },
+        { operationKind: "reserve-attempt", operationId: record.attestationId,
+          attestationId: record.attestationId, captureArtifactId }, "reserved");
+      reservedCaptureArtifactId = captureArtifactId;
     },
     async commitProviderMaterials(record: VerifiedProviderMaterials,
       captureArtifactId: string, materialsSha256: string): Promise<void> {
       exact(record.candidateId, record.runId);
-      const result = await call({ kind: "commit-materials", record,
-        captureArtifactId, materialsSha256 }) as { committed?: unknown };
-      if (result?.committed !== true) throw new Error("Provider material commit was rejected");
+      await mutate({ kind: "commit-materials", record,
+        captureArtifactId, materialsSha256 },
+        { operationKind: "commit-materials", operationId: record.attestationId,
+          attestationId: record.attestationId, captureArtifactId, materialsSha256 },
+        "committed");
     },
   };
 }

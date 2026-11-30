@@ -1,4 +1,4 @@
-import { generateKeyPairSync, verify } from "node:crypto";
+import { createHash, generateKeyPairSync, verify } from "node:crypto";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
 import { handleAwsOwnerMaterialBrokerLambda, ownerMaterialLambdaConfig }
@@ -90,6 +90,8 @@ function fake(overrides: Record<string, unknown> = {}) {
     Item: { ...rows, ...overrides }[String(command.input.Key?.sk)],
   })) }, plaintext,
   vault: { read: vi.fn(async () => plaintext),
+    readProviderInputs: vi.fn(async () => Buffer.from("fictional signed capture")),
+    readVerifiedJobPdf: vi.fn(async () => Buffer.from("%PDF-" + "x".repeat(100))),
     putProviderInputs: vi.fn(async (_candidateId: string, _runId: string,
       _artifactId: string, _bytes: Buffer) => {}),
     putVerifiedJobPdf: vi.fn(async (_candidateId: string, _runId: string,
@@ -196,6 +198,54 @@ describe("disabled owner material Lambda route dispatch", () => {
     expect((await handleAwsOwnerMaterialBrokerLambda(request, config,
       expired as never, 1_999)).statusCode).toBe(403);
     expect(expired.vault.putProviderInputs).not.toHaveBeenCalled();
+    for (const invalidExpiry of [undefined, "2000", 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      const malformed = fake({ [attemptKey]: { ...attempt,
+        expiresAtEpoch: invalidExpiry } });
+      expect((await handleAwsOwnerMaterialBrokerLambda(request, config,
+        malformed as never, 1_999)).statusCode).toBe(403);
+      expect(malformed.vault.putProviderInputs).not.toHaveBeenCalled();
+    }
+  });
+
+  it("reconciles only an exact mutation ID, object key and content digest", async () => {
+    const attestationId = "77777777-7777-4777-8777-777777777777";
+    const attemptKey = `PROVIDER_INPUTS_ATTEMPT#${runId}#${attestationId}`;
+    const attempt = { candidateId, runId, leaseToken, attestationId,
+      captureArtifactId: artifactId, state: "pending", expiresAtEpoch: 2_000 };
+    const ports = fake({ [attemptKey]: attempt });
+    const status = { kind: "mutation-status", candidateId, runId, leaseToken,
+      taskArn, operationKind: "create-provider-inputs", operationId: attestationId,
+      attestationId, captureArtifactId: artifactId, artifactId,
+      objectKey: `candidates/${candidateId}/runs/${runId}/provider-inputs/${artifactId}`,
+      contentSha256: createHash("sha256").update("fictional signed capture").digest("hex") };
+    const send = (operation: unknown) => handleAwsOwnerMaterialBrokerLambda(
+      { ...readEvent, body: JSON.stringify(operation) }, config, ports as never, 1_999);
+    expect(JSON.parse((await send(status)).body)).toEqual({ result: { applied: true } });
+    expect(JSON.parse((await send({ ...status, contentSha256: "0".repeat(64) })).body))
+      .toEqual({ result: { applied: false } });
+    expect((await send({ ...status, operationId: artifactId })).statusCode).toBe(403);
+    expect((await send({ ...status, objectKey: "wrong" })).statusCode).toBe(403);
+    expect(ports.vault.readProviderInputs).toHaveBeenCalledTimes(2);
+    const reserveStatus = { ...status, operationKind: "reserve-attempt" };
+    delete (reserveStatus as Partial<typeof status>).artifactId;
+    delete (reserveStatus as Partial<typeof status>).objectKey;
+    delete (reserveStatus as Partial<typeof status>).contentSha256;
+    expect(JSON.parse((await send(reserveStatus)).body)).toEqual({ result: { applied: true } });
+    const committed = fake({
+      [attemptKey]: { ...attempt, state: "committed" },
+      [`PROVIDER_INPUTS_CURRENT#${runId}`]: { attestationId },
+      [`PROVIDER_INPUTS#${runId}#${attestationId}`]: { state: "attested",
+        candidateId, runId, leaseToken, attestationId, captureArtifactId: artifactId,
+        materialsSha256: "f".repeat(64), jobKey, leadId },
+    });
+    const commitStatus = { ...reserveStatus, operationKind: "commit-materials",
+      materialsSha256: "f".repeat(64) };
+    const commitRequest = { ...readEvent, body: JSON.stringify(commitStatus) };
+    expect(JSON.parse((await handleAwsOwnerMaterialBrokerLambda(commitRequest, config,
+      committed as never, 1_999)).body)).toEqual({ result: { applied: true } });
+    expect(JSON.parse((await handleAwsOwnerMaterialBrokerLambda({ ...commitRequest,
+      body: JSON.stringify({ ...commitStatus, materialsSha256: "0".repeat(64) }) },
+    config, committed as never, 1_999)).body)).toEqual({ result: { applied: false } });
   });
 
   it("rejects old authorization, route confusion, and revocation before secret access", async () => {

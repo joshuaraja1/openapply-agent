@@ -70,4 +70,41 @@ describe("brokered owner material data client", () => {
     await expect(invokeOwnerMaterialBroker(config, scope, { kind: "load-run" },
       { credentials, fetcher: redirected as typeof fetch })).rejects.toThrow();
   });
+
+  it("reconciles lost mutation responses without repeating a write", async () => {
+    const mutations: string[] = [];
+    const status: Record<string, unknown>[] = [];
+    const invoke: typeof invokeOwnerMaterialBroker = vi.fn(async (_config, _scope, operation) => {
+      if (operation.kind === "mutation-status") {
+        status.push(operation);
+        return { applied: true };
+      }
+      mutations.push(String(operation.kind));
+      throw new Error("response lost after write");
+    });
+    const ports = createBrokeredOwnerMaterialDataPorts(config, scope, invoke);
+    const record = { candidateId, runId, leaseToken, attestationId,
+      jobKey: `JOB#${"b".repeat(64)}`, leadId: attestationId } as never;
+    await ports.reserveProviderAttempt(record, artifactId);
+    await ports.putProviderInputs(candidateId, runId, artifactId,
+      Buffer.from("signed fixture"), attestationId);
+    await ports.commitProviderMaterials(record, artifactId, "c".repeat(64));
+    expect(mutations).toEqual(["reserve-attempt", "create-provider-inputs",
+      "commit-materials"]);
+    expect(status).toHaveLength(3);
+    expect(status.every(value => value.operationId === attestationId
+      && value.attestationId === attestationId
+      && value.captureArtifactId === artifactId)).toBe(true);
+    expect(status[1]).toMatchObject({
+      objectKey: `candidates/${candidateId}/runs/${runId}/provider-inputs/${artifactId}`,
+      contentSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    const denied: typeof invokeOwnerMaterialBroker = vi.fn(async (_config, _scope, operation) => {
+      if (operation.kind === "mutation-status") return { applied: false };
+      throw new Error("response lost");
+    });
+    await expect(createBrokeredOwnerMaterialDataPorts(config, scope, denied)
+      .reserveProviderAttempt(record, artifactId)).rejects.toThrow("response lost");
+    expect(denied).toHaveBeenCalledTimes(2);
+  });
 });

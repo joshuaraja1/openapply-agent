@@ -1,6 +1,7 @@
 /** High-level tenant-bound material operations. The owner task never receives
  * shared DynamoDB, S3, or KMS credentials. */
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import { createHash } from "node:crypto";
 import { KMSClient } from "@aws-sdk/client-kms";
 import { S3Client } from "@aws-sdk/client-s3";
 import { DynamoDBDocumentClient, GetCommand } from "@aws-sdk/lib-dynamodb";
@@ -20,7 +21,8 @@ import type { OfficialLeadRow } from "./official-lead-sync.js";
 
 export interface OwnerMaterialBrokerDataPorts {
   db: Pick<DynamoDBDocumentClient, "send">;
-  vault: Pick<CandidateVault, "read" | "putProviderInputs" | "putVerifiedJobPdf">;
+  vault: Pick<CandidateVault, "read" | "putProviderInputs" | "putVerifiedJobPdf"
+    | "readProviderInputs" | "readVerifiedJobPdf">;
   ledger: Pick<DynamoFactBackedManifestLedger,
     "loadCurrentRun" | "reserveProviderAttempt" | "commitProviderMaterials">;
   hasActivePaidAccess(subjectId: string, nowEpoch: number): Promise<boolean>;
@@ -71,6 +73,57 @@ export async function handleAwsOwnerMaterialBrokerData(event: OwnerMaterialBroke
             return { encoding: "base64", bytes: bytes.toString("base64") };
           } finally { bytes.fill(0); }
         }
+        case "mutation-status": {
+          const key = providerAttemptKey(operation.candidateId, operation.runId,
+            operation.attestationId);
+          const attempt = (await ports.db.send(new GetCommand({ TableName: config.ledgerTable,
+            Key: key, ConsistentRead: true }))).Item;
+          const matching = attempt && ["pending", "committed"].includes(attempt.state)
+            && attempt.candidateId === operation.candidateId
+            && attempt.runId === operation.runId
+            && attempt.leaseToken === operation.leaseToken
+            && attempt.attestationId === operation.attestationId
+            && attempt.captureArtifactId === operation.captureArtifactId
+            && Number.isSafeInteger(attempt.expiresAtEpoch)
+            && (attempt.state === "committed" || attempt.expiresAtEpoch > nowEpoch);
+          if (!matching) return { applied: false };
+          if (operation.operationKind === "reserve-attempt") return { applied: true };
+          if (operation.operationKind === "commit-materials") {
+            if (attempt.state !== "committed") return { applied: false };
+            const [current, row] = await Promise.all([
+              ports.db.send(new GetCommand({ TableName: config.ledgerTable,
+                Key: { pk: key.pk, sk: `PROVIDER_INPUTS_CURRENT#${operation.runId}` },
+                ConsistentRead: true })),
+              ports.db.send(new GetCommand({ TableName: config.ledgerTable,
+                Key: { pk: key.pk,
+                  sk: `PROVIDER_INPUTS#${operation.runId}#${operation.attestationId}` },
+                ConsistentRead: true })),
+            ]);
+            return { applied: current.Item?.attestationId === operation.attestationId
+              && row.Item?.state === "attested"
+              && row.Item.candidateId === operation.candidateId
+              && row.Item.runId === operation.runId
+              && row.Item.leaseToken === operation.leaseToken
+              && row.Item.attestationId === operation.attestationId
+              && row.Item.captureArtifactId === operation.captureArtifactId
+              && row.Item.materialsSha256 === operation.materialsSha256
+              && row.Item.jobKey === binding.jobKey && row.Item.leadId === binding.leadId };
+          }
+          if (operation.operationKind === "create-provider-inputs"
+            ? attempt.captureArtifactId !== operation.artifactId
+            : attempt.fileArtifactId !== operation.artifactId) return { applied: false };
+          let bytes: Buffer;
+          try {
+            bytes = operation.operationKind === "create-provider-inputs"
+              ? await ports.vault.readProviderInputs(operation.candidateId,
+                operation.runId, operation.artifactId!)
+              : await ports.vault.readVerifiedJobPdf(operation.candidateId,
+                operation.runId, operation.artifactId!, operation.contentSha256!);
+          } catch { return { applied: false }; }
+          try { return { applied: createHash("sha256").update(bytes).digest("hex")
+            === operation.contentSha256 }; }
+          finally { bytes.fill(0); }
+        }
         case "reserve-attempt":
           await ports.ledger.reserveProviderAttempt(operation.record as unknown as VerifiedProviderMaterials,
             operation.captureArtifactId);
@@ -89,6 +142,7 @@ export async function handleAwsOwnerMaterialBrokerData(event: OwnerMaterialBroke
           if (attempt?.state !== "pending" || attempt.candidateId !== operation.candidateId
             || attempt.runId !== operation.runId || attempt.attestationId !== operation.attestationId
             || attempt.leaseToken !== operation.leaseToken
+            || !Number.isSafeInteger(attempt.expiresAtEpoch)
             || attempt.expiresAtEpoch <= nowEpoch
             || (operation.kind === "create-provider-inputs"
               ? attempt.captureArtifactId !== operation.artifactId
