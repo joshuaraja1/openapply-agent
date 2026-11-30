@@ -59,6 +59,12 @@ describe("AWS saved-job journal", () => {
     }
     expect(officialLeadSnapshotHash({ ...lead, verifiedAtEpoch: lead.verifiedAtEpoch + 1 }))
       .not.toBe(saved.leadSnapshotHash);
+    const expandedProvenance = { ...lead.provenance, extraFutureField: "changed" };
+    expect(officialLeadSnapshotHash({ ...lead, provenance: expandedProvenance }))
+      .not.toBe(saved.leadSnapshotHash);
+    expect(officialLeadSnapshotHash({ ...lead, job: {
+      requisitionId: lead.job.requisitionId, employerId: lead.job.employerId,
+      provider: lead.job.provider } })).toBe(saved.leadSnapshotHash);
     const changed = { ...lead, provenance: { ...lead.provenance,
       title: "Different role", location: "Chicago", descriptionText: "Changed requirements." } };
     const send = vi.fn(async (command: unknown): Promise<Record<string, unknown>> => {
