@@ -15,4 +15,10 @@ The archive was generated twice from the merged Git commit in separate temporary
 
 CodeBuild's pre-build phase succeeded after downloading and checking the source archive SHA-256 and `SOURCE_REVISION` marker. Build and post-build phases succeeded; the ECR repository reported the digest above for the full commit tag. Task definitions must use the digest URI, never the mutable tag.
 
-**Not established:** No ECS task definition was changed, no owner-material browser task was launched, no Fargate task-replacement drill ran, and no employer application was submitted. The build project's caller-side override permissions still need the policy review tracked in #474. The next gate is a separately reviewed digest-pinned task definition and fictional cloud restart drill.
+## Loopback-only Fargate diagnostic on the new digest
+
+The existing browser smoke stack was updated through a change set that replaced only its two diagnostic task definitions with revisions pinned to the new digest. The fictional task definition `openapply-staging-browser-fictional-acceptance:2` has no task role, no public IP, `OPENAPPLY_SUBMISSION_MODE=disabled`, and an opt-in fictional mode. Its read-only preflight passed before the one-off drill.
+
+Task `818874683c7b42d0b3ba2fc4a92ef27f` ran on 2026-11-30, stopped with exit code 0, and left the browser cluster at zero running, zero pending tasks, and zero services. The CloudWatch stream `fictional-acceptance/fictional-acceptance/818874683c7b42d0b3ba2fc4a92ef27f` reports A parked for a simulated human challenge while B completed, then one loopback fake Submit and an exact fixture receipt for each application after worker subprocess restarts. No employer endpoint or real applicant data was used.
+
+**Not established:** The drill restarted worker processes inside one Fargate task with task-local SQLite. It did not replace the Fargate task, exercise shared DynamoDB/S3 state for the material path, launch an owner-material task, or send an employer application. The build project's caller-side override permissions still need the policy review tracked in #474. The next gate is a separately reviewed digest-pinned owner-material task definition and cross-task restart drill.
