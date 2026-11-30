@@ -109,16 +109,17 @@ export async function executeRunStateRequest(input: unknown, capability: string,
   const dispatch = new DynamoApplicationDispatchStore(db, config.ledgerTable);
   const billing = new DynamoCandidatePlanStatus(db, config.entitlementTable);
   const run = await admission.loadIdentity(scope.candidateId, scope.runId);
-  const realSubmissionAuthorized = async () => {
+  const realSubmissionReview = async () => {
     const reviewed = config.reviewedGreenhouseTaskArn;
     if (!reviewed || !config.reviewedOperatorIds?.length || task.Item?.realSubmission !== true
       || task.Item?.taskDefinitionArn !== reviewed
       || run.job.provider.toLowerCase() !== "greenhouse"
-      || !await admission.hasCurrentConsent(scope.candidateId, scope.runId)) return false;
+      || !await admission.hasCurrentConsent(scope.candidateId, scope.runId)) return null;
     requireHostedAccess(run.subjectId, await billing.loadEntitlements(run.subjectId));
     return new DynamoRealSubmissionPermit(db, config.ledgerTable, config.reviewedOperatorIds)
-      .allows(scope.candidateId, scope.runId, run.job, run.consentVersion, reviewed, nowEpoch);
+      .readApproved(scope.candidateId, scope.runId, run.job, run.consentVersion, reviewed, nowEpoch);
   };
+  const realSubmissionAuthorized = async () => (await realSubmissionReview()) !== null;
   if ("job" in command && officialJobKey(command.job) !== officialJobKey(run.job)) {
     throw new Error("Run job scope mismatch");
   }
@@ -220,14 +221,15 @@ export async function executeRunStateRequest(input: unknown, capability: string,
       requireHostedAccess(run.subjectId, await billing.loadEntitlements(run.subjectId));
       return journal.beginSubmission(scope.candidateId, command.leaseToken,
         scope.runId, command.consentVersion, command.job);
-    case "beginSubmissionWithMaterials":
-      if (!await realSubmissionAuthorized()
-        || command.consentVersion !== run.consentVersion) {
+    case "beginSubmissionWithMaterials": {
+      const review = await realSubmissionReview();
+      if (!review || command.consentVersion !== run.consentVersion) {
         throw new Error("Real submission permit unavailable");
       }
       requireHostedAccess(run.subjectId, await billing.loadEntitlements(run.subjectId));
       return journal.beginSubmissionWithMaterials(scope.candidateId, command.leaseToken,
-        scope.runId, command.consentVersion, command.job, command.binding);
+        scope.runId, command.consentVersion, command.job, command.binding, review);
+    }
     case "markUncertain":
       await journal.markUncertain(scope.candidateId, command.leaseToken, command.job); return null;
     case "confirmAfterVerification":

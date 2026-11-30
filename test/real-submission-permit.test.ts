@@ -52,6 +52,11 @@ describe("one-run real submission permit", () => {
   it("accepts only the exact reviewed task, job, candidate, and current version", async () => {
     const permits = store();
     expect(await permits.allows(candidateId, runId, job, 1, taskArn, now)).toBe(true);
+    expect(await permits.readApproved(candidateId, runId, job, 1, taskArn, now))
+      .toMatchObject({ reviewedPostingUrl, reviewedLeadFingerprint,
+        taskDefinitionArn: taskArn, approvedBy: reviewer,
+        sourceKey: lead.sourceKey, provenance: lead.provenance,
+        verifiedAtEpoch: lead.verifiedAtEpoch });
     expect(await permits.allows(candidateId, runId, { ...job, requisitionId: "110" },
       1, taskArn, now)).toBe(false);
     expect(await permits.allows(candidateId, runId, job, 2, taskArn, now)).toBe(false);

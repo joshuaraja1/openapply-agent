@@ -23,6 +23,16 @@ export interface CommittedProviderMaterialBinding {
   materialsSha256: string; postUrl: string; expiresAtEpoch: number;
 }
 
+/** Obtained by the trusted broker from strongly read permit and lead rows.
+ * Browser-supplied material metadata must never supply this review snapshot. */
+export interface TrustedRealSubmissionReview {
+  reviewedPostingUrl: string; reviewedLeadFingerprint: string;
+  taskDefinitionArn: string; approvedBy: string;
+  approvedAtEpoch: number; permitExpiresAtEpoch: number;
+  sourceKey: string; provenance: Record<string, unknown>;
+  verifiedAtEpoch: number;
+}
+
 function consentEpoch(version: number): number {
   if (!Number.isSafeInteger(version) || version < 1) throw new Error("Consent version must be a positive integer");
   return version;
@@ -192,16 +202,18 @@ export class DurableApplicationJournal {
    * owner materials. A stale/read-only pointer cannot authorize Submit. */
   async beginSubmissionWithMaterials(candidateId: string, token: string, runId: string,
     consentVersion: number, job: OfficialJobIdentity,
-    binding: CommittedProviderMaterialBinding): Promise<string | null> {
+    binding: CommittedProviderMaterialBinding,
+    review: TrustedRealSubmissionReview): Promise<string | null> {
     if (job.provider.toLowerCase() !== "greenhouse") {
       throw new Error("Provider material intent requires reviewed Greenhouse job");
     }
-    return this.reserveSubmitIntent(candidateId, token, runId, consentVersion, job, binding);
+    return this.reserveSubmitIntent(candidateId, token, runId, consentVersion, job, binding, review);
   }
 
   private async reserveSubmitIntent(candidateId: string, token: string, runId: string,
     consentVersion: number, job: OfficialJobIdentity,
-    binding?: CommittedProviderMaterialBinding): Promise<string | null> {
+    binding?: CommittedProviderMaterialBinding,
+    review?: TrustedRealSubmissionReview): Promise<string | null> {
     const pk = this.candidateKey(candidateId);
     uuid.parse(token);
     const canonicalRunId = uuid.parse(runId).toLowerCase();
@@ -215,6 +227,18 @@ export class DurableApplicationJournal {
       || !Number.isSafeInteger(binding.expiresAtEpoch)
       || binding.expiresAtEpoch <= now)) {
       throw new Error("Committed provider materials are unavailable");
+    }
+    if (binding && (!review || !/^https:\/\//.test(review.reviewedPostingUrl)
+      || !/^[a-f0-9]{64}$/.test(review.reviewedLeadFingerprint)
+      || !/^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task-definition\//.test(review.taskDefinitionArn)
+      || !/^arn:aws[a-z-]*:(?:iam|sts)::\d{12}:/.test(review.approvedBy)
+      || !/^SOURCE#[a-f0-9]{64}$/.test(review.sourceKey)
+      || !Number.isSafeInteger(review.approvedAtEpoch)
+      || !Number.isSafeInteger(review.permitExpiresAtEpoch)
+      || !Number.isSafeInteger(review.verifiedAtEpoch)
+      || !review.provenance || typeof review.provenance !== "object"
+      || Array.isArray(review.provenance))) {
+      throw new Error("Trusted real submission review is unavailable");
     }
     const receiptArtifactId = randomUUID();
     try {
@@ -234,6 +258,19 @@ export class DurableApplicationJournal {
         } },
         ...(binding ? [
           { ConditionCheck: { TableName: this.tableName,
+            Key: { pk, sk: `TASK#${canonicalRunId}` },
+            ConditionExpression: "candidateId=:candidate AND runId=:run AND #state=:started AND realSubmission=:real AND taskDefinitionArn=:task",
+            ExpressionAttributeNames: { "#state": "state" },
+            ExpressionAttributeValues: { ":candidate": uuid.parse(candidateId).toLowerCase(),
+              ":run": canonicalRunId, ":started": "started", ":real": true,
+              ":task": review!.taskDefinitionArn } } },
+          { ConditionCheck: { TableName: this.tableName,
+            Key: { pk, sk: `DISPATCH#${canonicalRunId}` },
+            ConditionExpression: "candidateId=:candidate AND runId=:run AND #state=:launched",
+            ExpressionAttributeNames: { "#state": "state" },
+            ExpressionAttributeValues: { ":candidate": uuid.parse(candidateId).toLowerCase(),
+              ":run": canonicalRunId, ":launched": "launched" } } },
+          { ConditionCheck: { TableName: this.tableName,
             Key: { pk, sk: `RUN#${canonicalRunId}` },
             ConditionExpression: "candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND consentVersion=:version",
             ExpressionAttributeValues: { ":candidate": uuid.parse(candidateId).toLowerCase(),
@@ -241,26 +278,34 @@ export class DurableApplicationJournal {
               ":lead": binding.leadId, ":version": epoch } } },
           { ConditionCheck: { TableName: this.tableName,
             Key: { pk, sk: `REAL_SUBMISSION_PERMIT#${canonicalRunId}` },
-            ConditionExpression: "#state=:approved AND candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND consentVersion=:version AND approvedAtEpoch<=:now AND expiresAtEpoch>:now",
+            ConditionExpression: "#state=:approved AND candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND consentVersion=:version AND reviewedPostingUrl=:url AND reviewedLeadFingerprint=:fingerprint AND taskDefinitionArn=:task AND approvedBy=:reviewer AND approvedAtEpoch=:approvedAt AND expiresAtEpoch=:permitExpiry AND approvedAtEpoch<=:now AND expiresAtEpoch>:now",
             ExpressionAttributeNames: { "#state": "state" },
             ExpressionAttributeValues: { ":approved": "approved",
               ":candidate": uuid.parse(candidateId).toLowerCase(), ":run": canonicalRunId,
               ":job": officialJobKey(job), ":lead": binding.leadId,
-              ":version": epoch, ":now": now } } },
+              ":version": epoch, ":url": review!.reviewedPostingUrl,
+              ":fingerprint": review!.reviewedLeadFingerprint,
+              ":task": review!.taskDefinitionArn, ":reviewer": review!.approvedBy,
+              ":approvedAt": review!.approvedAtEpoch,
+              ":permitExpiry": review!.permitExpiresAtEpoch, ":now": now } } },
           { ConditionCheck: { TableName: this.tableName,
             Key: { pk, sk: `REVIEWED_FORM_ACTION#${canonicalRunId}` },
-            ConditionExpression: "#state=:reviewed AND candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND ownerToken=:token AND consentVersion=:version AND postUrl=:post AND reviewedAtEpoch<=:now AND expiresAtEpoch>:now",
+            ConditionExpression: "#state=:reviewed AND candidateId=:candidate AND runId=:run AND jobKey=:job AND leadId=:lead AND ownerToken=:token AND consentVersion=:version AND postUrl=:post AND reviewedLeadFingerprint=:fingerprint AND taskDefinitionArn=:task AND reviewedAtEpoch<=:now AND expiresAtEpoch>:now",
             ExpressionAttributeNames: { "#state": "state" },
             ExpressionAttributeValues: { ":reviewed": "reviewed",
               ":candidate": uuid.parse(candidateId).toLowerCase(), ":run": canonicalRunId,
               ":job": officialJobKey(job), ":lead": binding.leadId, ":token": token,
-              ":version": epoch, ":post": binding.postUrl, ":now": now } } },
+              ":version": epoch, ":post": binding.postUrl,
+              ":fingerprint": review!.reviewedLeadFingerprint,
+              ":task": review!.taskDefinitionArn, ":now": now } } },
           { ConditionCheck: { TableName: this.tableName,
             Key: { pk: `LEAD#${binding.leadId}`, sk: "VERIFIED" },
-            ConditionExpression: "#status=:open AND leadId=:lead AND jobKey=:job AND expiresAt>:now AND attribute_not_exists(embeddedApplicationUrl)",
+            ConditionExpression: "#status=:open AND leadId=:lead AND jobKey=:job AND canonicalUrl=:url AND sourceKey=:source AND provenance=:provenance AND verifiedAtEpoch=:verified AND expiresAt>:now AND attribute_not_exists(embeddedApplicationUrl)",
             ExpressionAttributeNames: { "#status": "status" },
             ExpressionAttributeValues: { ":open": "open", ":lead": binding.leadId,
-              ":job": officialJobKey(job), ":now": now } } },
+              ":job": officialJobKey(job), ":url": review!.reviewedPostingUrl,
+              ":source": review!.sourceKey, ":provenance": review!.provenance,
+              ":verified": review!.verifiedAtEpoch, ":now": now } } },
           { ConditionCheck: { TableName: this.tableName,
             Key: { pk, sk: `PROVIDER_INPUTS_CURRENT#${canonicalRunId}` },
             ConditionExpression: "attestationId=:attestation AND formFingerprint=:form",
