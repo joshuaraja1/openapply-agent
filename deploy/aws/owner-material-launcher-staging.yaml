@@ -184,7 +184,6 @@ Resources:
           OWNER_MATERIAL_REVIEWER_PUBLIC_KEYS_BASE64: !Ref OwnerMaterialReviewerPublicKeysBase64
           OWNER_MATERIAL_ARTIFACT_BUCKET: !Ref OwnerMaterialArtifactBucket
           OWNER_MATERIAL_ARTIFACT_KMS_KEY_ARN: !Ref OwnerMaterialArtifactKmsKeyArn
-          AWS_REGION: !Ref 'AWS::Region'
 
   OwnerMaterialSweepRule:
     Type: AWS::Events::Rule

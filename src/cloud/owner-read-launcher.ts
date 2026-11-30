@@ -94,6 +94,8 @@ function validated(config: OwnerReadLaunchConfig, scope: OwnerReadLaunchScope,
     || !new RegExp(`^[a-z0-9]{10}-${config.privateEndpointId}\\.execute-api\\.${config.region}\\.amazonaws\\.com$`).test(endpoint.hostname)
     || endpoint.pathname !== "/staging" || endpoint.search || endpoint.hash
     || (config.containerName === "owner-read" && material !== undefined)
+    || (config.containerName === "owner-material"
+      && !config.clusterArn.endsWith(":cluster/openapply-staging-owner-material"))
     || (config.containerName === "owner-material" && (!material || !broker
       || broker.protocol !== "https:" || broker.port || broker.username || broker.password
       || !new RegExp(`^[a-z0-9]{10}-${material.privateBrokerEndpointId}\\.execute-api\\.${config.region}\\.amazonaws\\.com$`).test(broker.hostname)

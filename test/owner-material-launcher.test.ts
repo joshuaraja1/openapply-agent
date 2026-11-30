@@ -16,7 +16,7 @@ const scope: OwnerReadLaunchScope = {
 };
 const config: OwnerReadLaunchConfig = {
   enabled: true, ledgerTable: "openapply-staging-run-ledger",
-  clusterArn: "arn:aws:ecs:us-east-1:123456789012:cluster/reviewed",
+  clusterArn: "arn:aws:ecs:us-east-1:123456789012:cluster/openapply-staging-owner-material",
   taskDefinitionArn: "arn:aws:ecs:us-east-1:123456789012:task-definition/owner-material:2",
   taskRoleArn: "arn:aws:iam::123456789012:role/owner-material",
   browserTaskDefinitionArn: "arn:aws:ecs:us-east-1:123456789012:task-definition/browser:5",
@@ -115,6 +115,7 @@ describe("disabled owner material launcher boundary", () => {
     const store = new DynamoOwnerReadLaunchStore({ send: vi.fn() } as never,
       "openapply-staging-run-ledger", "provider-material");
     for (const input of [{ ...config, enabled: false },
+      { ...config, clusterArn: "arn:aws:ecs:us-east-1:123456789012:cluster/openapply-staging-browser" },
       { ...config, material: { ...config.material!, privateBrokerBaseUrl: config.privateReadBaseUrl } }]) {
       await expect(launchOwnerReadTask(scope, input, { store,
         ecs: ecs as never, authorize: async () => true })).rejects.toThrow();
@@ -126,7 +127,7 @@ describe("disabled owner material launcher boundary", () => {
 
   it("can stop the exact old task after public-key rotation", async () => {
     const { createHash } = await import("node:crypto");
-    const taskArn = `arn:aws:ecs:us-east-1:123456789012:task/reviewed/${"a".repeat(32)}`;
+    const taskArn = `arn:aws:ecs:us-east-1:123456789012:task/openapply-staging-owner-material/${"a".repeat(32)}`;
     const row = { pk: `CANDIDATE#${scope.candidateId}`, sk: `OWNER_TASK#${scope.runId}`,
       candidateId: scope.candidateId, runId: scope.runId, purpose: "provider-material",
       leaseToken: scope.leaseToken, jobKey: scope.jobKey, leadId: scope.leadId,

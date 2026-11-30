@@ -52,6 +52,8 @@ describe("disabled owner-material broker infrastructure skeleton", () => {
   });
 
   it("uses private IAM API routes with no body tracing and no public task IP", () => {
+    expect(resource("MaterialCluster")).toContain("ClusterName: openapply-staging-owner-material");
+    expect(template).toContain("MATERIAL_CLUSTER_ARN: !GetAtt MaterialCluster.Arn");
     expect(resource("PrivateApi")).toContain("Types: [PRIVATE]");
     expect(resource("PrivateApi")).toContain("VpcEndpointIds: [!Ref PrivateApiEndpoint]");
     expect(resource("PrivateApiEndpoint")).toContain("PrivateDnsEnabled: false");

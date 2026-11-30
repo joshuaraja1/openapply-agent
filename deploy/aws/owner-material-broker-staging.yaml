@@ -21,7 +21,6 @@ Parameters:
   ReviewedReadApiId: { Type: String, Default: '' }
   ReviewedReadEndpointId: { Type: String, Default: '' }
   ReviewedReadEndpointSecurityGroupId: { Type: String, Default: '' }
-  ReviewedClusterArn: { Type: String, Default: '' }
   RunLedgerTableName:
     Type: String
     Default: openapply-staging-run-ledger
@@ -92,6 +91,12 @@ Rules:
         AssertDescription: Reviewed Lambda code object version is required.
 
 Resources:
+  MaterialCluster:
+    Type: AWS::ECS::Cluster
+    Condition: Enabled
+    Properties:
+      ClusterName: openapply-staging-owner-material
+
   MaterialLogGroup:
     Type: AWS::Logs::LogGroup
     Condition: Enabled
@@ -406,7 +411,7 @@ Resources:
           OPENAPPLY_OWNER_MATERIAL_BROKER_ENABLED: '1'
           MATERIAL_TASK_ROLE_ARN: !GetAtt MaterialTaskRole.Arn
           MATERIAL_TASK_DEFINITION_ARN: !Ref MaterialTask
-          MATERIAL_CLUSTER_ARN: !Ref ReviewedClusterArn
+          MATERIAL_CLUSTER_ARN: !GetAtt MaterialCluster.Arn
           PRIVATE_EXECUTE_API_VPCE_ID: !Ref PrivateApiEndpoint
 
   PrivateApi:
@@ -530,6 +535,9 @@ Resources:
             ThrottlingRateLimit: 1, MetricsEnabled: true, DataTraceEnabled: false }
 
 Outputs:
+  MaterialClusterArn:
+    Condition: Enabled
+    Value: !GetAtt MaterialCluster.Arn
   MaterialTaskDefinitionArn:
     Condition: Enabled
     Value: !Ref MaterialTask
