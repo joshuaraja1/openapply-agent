@@ -19,8 +19,9 @@ const postingUrl = "https://job-boards.greenhouse.io/fictional/jobs/1234";
 const taskDefinitionArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-reviewed:3";
 const reviewer = "arn:aws:iam::123456789012:user/reviewer";
 const pk = `CANDIDATE#${candidateId}`;
-const lead = { pk: `LEAD#${leadId}`, sk: "VERIFIED", jobKey,
+const lead = { pk: `LEAD#${leadId}`, sk: "VERIFIED", leadId, jobKey,
   status: "open", canonicalUrl: postingUrl, expiresAt: now + 400,
+  verifiedAtEpoch: (now - 100) * 1000,
   sourceKey: `SOURCE#${"a".repeat(64)}`,
   provenance: { kind: "official-ats-api", provider: "greenhouse",
     sourceUrl: postingUrl, title: "Fictional engineer", company: "Fictional",
