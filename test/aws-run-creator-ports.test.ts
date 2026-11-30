@@ -158,6 +158,7 @@ describe("Dynamo trusted run creator", () => {
       ExpressionAttributeValues: { ":blocked": "blocked", ":newRun": runId,
         ":reason": "pre_intent_crash" } });
     expect(items[3]?.Update?.ConditionExpression).toContain("#state=:reconcile");
+    expect(items[3]?.Update?.ConditionExpression).toContain("#state=:queued");
     expect(items[4]?.ConditionCheck?.Key).toEqual({ pk, sk: `RUN#${crashedRunId}` });
     expect(items[5]?.ConditionCheck?.Key).toEqual({ pk, sk: `CONSENT#${crashedRunId}` });
     expect(items[6]?.ConditionCheck?.Key).toEqual({ pk, sk: `TASK#${crashedRunId}` });
@@ -174,6 +175,36 @@ describe("Dynamo trusted run creator", () => {
       state: "granted", version: 1 });
     expect(items.find(item => item.Put?.Item?.sk === `PROVIDER_INPUTS_CURRENT#${crashedRunId}`))
       .toBeUndefined();
+  });
+  it("terminalizes a redelivered queued source only after the old task stops", async () => {
+    const crashedRunId = "00000000-0000-4000-8000-000000000009";
+    let taskState: "started" | "stopped" = "started";
+    const commands: TransactWriteCommand[] = [];
+    const { port } = fixture(async command => {
+      if (command instanceof TransactWriteCommand) {
+        commands.push(command);
+        const items = command.input.TransactItems ?? [];
+        const dispatch = items.find(item => item.Update?.Key?.sk === `DISPATCH#${crashedRunId}`)?.Update;
+        const task = items.find(item => item.ConditionCheck?.Key?.sk === `TASK#${crashedRunId}`)
+          ?.ConditionCheck;
+        expect(dispatch?.ConditionExpression).toContain("#state=:queued");
+        expect(dispatch?.UpdateExpression).toContain("REMOVE gsi1pk, gsi1sk");
+        expect(task?.ConditionExpression).toContain("#state=:stopped");
+        if (taskState !== "stopped") throw Object.assign(new Error(), {
+          name: "TransactionCanceledException",
+          CancellationReasons: [{ Code: "ConditionalCheckFailed" }],
+        });
+        return {};
+      }
+      return { Item: undefined };
+    });
+    const from = { crashedRunId, profileArtifactId: artifactId };
+    await expect(port.createOrGet(record, lead, 1795651200, undefined, from))
+      .rejects.toThrow("Verified application inputs unavailable");
+    taskState = "stopped";
+    expect(await port.createOrGet(record, lead, 1795651200, undefined, from))
+      .toBe("created");
+    expect(commands).toHaveLength(2);
   });
   it("rejects a competing crash-recovery run ID after the first link", async () => {
     const crashedRunId = "00000000-0000-4000-8000-000000000009";
