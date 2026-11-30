@@ -86,7 +86,8 @@ export interface CloudRunPorts {
    * pending task returns null and the queue retries without a Submit intent. */
   providerMaterials?: {
     ensureReady(candidateId: string, runId: string, leaseToken: string,
-      job: OfficialJobIdentity): Promise<CommittedProviderMaterialBinding | null>;
+      job: OfficialJobIdentity,
+      stillAuthorized: () => Promise<boolean>): Promise<CommittedProviderMaterialBinding | null>;
   };
   /** A blocked pre-submit form is encrypted and made terminal in the durable
    * dispatch ledger before the queue message can be acknowledged. */
@@ -230,7 +231,13 @@ export async function handleQueuedApplication(
         catch { return "retry"; }
         const materialBinding = ports.providerMaterials
           ? await ports.providerMaterials.ensureReady(run.candidateId, run.runId,
-            token, record.job) : null;
+        token, record.job, async () => {
+          await renewLease();
+          if (leaseLost) return false;
+          try { return await ports.authorization.hasCurrentConsent(run.candidateId,
+            run.runId) && await hasHostedAccess(record.subjectId, ports.billing); }
+          catch { return false; }
+        }) : null;
         await renewLease();
         if (leaseLost) return "retry";
         if (ports.providerMaterials && !materialBinding) return "retry";
