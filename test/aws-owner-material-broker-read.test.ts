@@ -49,8 +49,6 @@ const rows: Record<string, unknown> = {
     jobKey, leadId, consentVersion: 1, ownerToken: leaseToken,
     taskDefinitionArn: browserDefinitionArn, expiresAtEpoch: 2_000,
     postUrl: `${postingUrl}/apply`, reviewedLeadFingerprint: leadFingerprint },
-  [jobKey]: { state: "submit_intent", runId, ownerToken: leaseToken,
-    consentVersion: 1, receiptArtifactId: "66666666-6666-4666-8666-666666666666" },
   VERIFIED: lead,
 };
 const event = { httpMethod: "POST", pathParameters: { candidateId, runId },

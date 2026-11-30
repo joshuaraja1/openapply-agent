@@ -24,7 +24,7 @@ export interface OwnerMaterialBrokerDataPorts {
   vault: Pick<CandidateVault, "read" | "putProviderInputs" | "putVerifiedJobPdf"
     | "readProviderInputs" | "readVerifiedJobPdf">;
   ledger: Pick<DynamoFactBackedManifestLedger,
-    "loadCurrentRun" | "reserveProviderAttempt" | "commitProviderMaterials">;
+    "loadPreIntentMaterialRun" | "reserveProviderAttempt" | "commitProviderMaterials">;
   hasActivePaidAccess(subjectId: string, nowEpoch: number): Promise<boolean>;
   close?(): void;
 }
@@ -46,12 +46,12 @@ export async function handleAwsOwnerMaterialBrokerData(event: OwnerMaterialBroke
     execute: async (operation, binding) => {
       switch (operation.kind) {
         case "load-run": {
-          const run = await ports.ledger.loadCurrentRun(operation.candidateId, operation.runId);
+          const run = await ports.ledger.loadPreIntentMaterialRun(operation.candidateId, operation.runId);
           if (!run || run.leaseToken !== operation.leaseToken) throw new Error("Run changed");
           return run;
         }
         case "read-lead": {
-          const run = await ports.ledger.loadCurrentRun(operation.candidateId, operation.runId);
+          const run = await ports.ledger.loadPreIntentMaterialRun(operation.candidateId, operation.runId);
           if (!run || run.leaseToken !== operation.leaseToken) throw new Error("Run changed");
           const lead = (await ports.db.send(new GetCommand({ TableName: config.ledgerTable,
             Key: { pk: `LEAD#${run.leadId}`, sk: "VERIFIED" },

@@ -25,7 +25,7 @@ describe("brokered owner material data client", () => {
       return { candidateId, runId, leaseToken, leadId: attestationId };
     });
     const ports = createBrokeredOwnerMaterialDataPorts(config, scope, invoke);
-    expect((await ports.loadCurrentRun(candidateId, runId))?.leaseToken).toBe(leaseToken);
+    expect((await ports.loadPreIntentMaterialRun(candidateId, runId))?.leaseToken).toBe(leaseToken);
     const profile = await ports.readApprovedProfile(candidateId, artifactId);
     expect(profile.toString()).toBe("fictional profile");
     profile.fill(0);
@@ -43,7 +43,7 @@ describe("brokered owner material data client", () => {
       encryptionContext: { application: "openapply", version: "1",
         candidateId, artifactId, purpose: "provider-inputs" } });
     expect(invoke).toHaveBeenCalledWith(config, scope, expect.anything());
-    await expect(ports.loadCurrentRun("99999999-9999-4999-8999-999999999999", runId))
+    await expect(ports.loadPreIntentMaterialRun("99999999-9999-4999-8999-999999999999", runId))
       .rejects.toThrow();
     expect(invoke).toHaveBeenCalledTimes(5);
   });

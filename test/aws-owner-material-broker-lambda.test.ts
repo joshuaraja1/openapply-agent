@@ -80,8 +80,6 @@ const rows: Record<string, unknown> = {
     jobKey, leadId, consentVersion: 1, ownerToken: leaseToken,
     taskDefinitionArn: browserDefinition, expiresAtEpoch: 2_000,
     postUrl: `${postingUrl}/apply`, reviewedLeadFingerprint: fingerprint },
-  [jobKey]: { state: "submit_intent", runId, ownerToken: leaseToken,
-    consentVersion: 1, receiptArtifactId: "66666666-6666-4666-8666-666666666666" },
   VERIFIED: lead,
 };
 function fake(overrides: Record<string, unknown> = {}) {
@@ -101,7 +99,7 @@ function fake(overrides: Record<string, unknown> = {}) {
       _artifactId: string, _bytes: Buffer) => {}),
     putVerifiedJobPdf: vi.fn(async (_candidateId: string, _runId: string,
       _artifactId: string, _bytes: Buffer) => {}) },
-  ledger: { loadCurrentRun: vi.fn(async () => run),
+  ledger: { loadPreIntentMaterialRun: vi.fn(async () => run),
     reserveProviderAttempt: vi.fn(async () => {}),
     commitProviderMaterials: vi.fn(async () => {}) },
   hasActivePaidAccess: vi.fn(async () => true),

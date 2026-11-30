@@ -157,12 +157,7 @@ function checks(table: string, scope: OwnerReadLaunchScope, config: OwnerReadLau
         ":approved": "approved", ":job": scope.jobKey, ":lead": scope.leadId,
         ":version": scope.consentVersion, ":definition": config.browserTaskDefinitionArn,
         ":now": nowEpoch }),
-    config.containerName === "owner-material"
-      ? check(scope.jobKey,
-        "#state=:intent AND runId=:run AND ownerToken=:lease AND consentVersion=:version AND attribute_exists(receiptArtifactId) AND attribute_not_exists(receiptSha256) AND (attribute_not_exists(exactJobConfirmed) OR exactJobConfirmed=:false)",
-        { ":intent": "submit_intent", ":run": scope.runId, ":lease": scope.leaseToken,
-          ":version": scope.consentVersion, ":false": false })
-      : check(scope.jobKey, "attribute_not_exists(pk)"),
+    check(scope.jobKey, "attribute_not_exists(pk)"),
   ].map(item => ({ ConditionCheck: {
     ...item.ConditionCheck, ...(item.ConditionCheck.ConditionExpression.includes("#state")
       ? { ExpressionAttributeNames: { "#state": "state" } } : {}),

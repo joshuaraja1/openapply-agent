@@ -13,7 +13,7 @@ import { assertProviderCaptureBinding, canonicalProviderCapture,
   providerCapturePayloadSchema, type ProviderCapturePayload,
   type SignedProviderCapture }
   from "../cloud/provider-material-attestation.js";
-import type { FactBackedRun } from "../cloud/fact-backed-form-manifest.js";
+import type { PreIntentMaterialRun } from "../cloud/fact-backed-form-manifest.js";
 import { readPrivateGreenhousePosting, type PrivateGreenhouseReadConfig,
   type PrivateGreenhouseReadScope, type PrivateGreenhouseReadPorts }
   from "../cloud/signed-private-greenhouse-read-client.js";
@@ -25,7 +25,7 @@ export interface OwnerFetchedResponse {
   status: number; url: string; headers: Record<string, string>; body: Buffer;
 }
 
-function exactEmbedUrl(raw: string, run: FactBackedRun): boolean {
+function exactEmbedUrl(raw: string, run: PreIntentMaterialRun): boolean {
   if (!isExactGreenhouseEmbed(raw, { boardToken: run.job.employerId,
     requisitionId: run.job.requisitionId })) return false;
   const url = new URL(raw);
@@ -33,7 +33,7 @@ function exactEmbedUrl(raw: string, run: FactBackedRun): boolean {
     && [...url.searchParams.keys()].sort().join(",") === "for,token";
 }
 
-function exactEmbed(frame: Frame, run: FactBackedRun): boolean {
+function exactEmbed(frame: Frame, run: PreIntentMaterialRun): boolean {
   return exactEmbedUrl(frame.url(), run);
 }
 
@@ -78,7 +78,7 @@ async function noBrowserSession(page: Page): Promise<boolean> {
  * context with GET/HEAD-only routing before navigation. This function does
  * not navigate, submit, or issue a permit. It is not wired to Fargate. */
 async function captureLoadedTrustedGreenhouseOwner(input: {
-  page: Page; run: FactBackedRun; postingUrl: string;
+  page: Page; run: PreIntentMaterialRun; postingUrl: string;
   attestedBy: string; ownerPrivateKeyPem?: string;
   signCapture?: (payload: ProviderCapturePayload) => Promise<string>;
   pdfFilename?: string; nowEpoch?: number;
@@ -158,7 +158,7 @@ async function captureLoadedTrustedGreenhouseOwner(input: {
 /** Creates a unique private browser profile for this run, installs context
  * request gates before navigation, then destroys the entire profile. */
 export async function captureTrustedGreenhouseOwner(input: {
-  privateRoot: string; run: FactBackedRun; postingUrl: string;
+  privateRoot: string; run: PreIntentMaterialRun; postingUrl: string;
   attestedBy: string; ownerPrivateKeyPem?: string;
   signCapture?: (payload: ProviderCapturePayload) => Promise<string>;
   pdfFilename?: string; nowEpoch?: number;
@@ -173,7 +173,7 @@ export async function captureTrustedGreenhouseOwner(input: {
 }): Promise<SignedProviderCapture> {
   // Copy the entire trusted binding before the first await. A caller may still
   // own and mutate its run object while navigation or form capture is pending.
-  const run: FactBackedRun = Object.freeze({ ...input.run,
+  const run: PreIntentMaterialRun = Object.freeze({ ...input.run,
     job: Object.freeze({ ...input.run.job }) });
   const postingUrl = input.postingUrl;
   const privateRoot = input.privateRoot;
