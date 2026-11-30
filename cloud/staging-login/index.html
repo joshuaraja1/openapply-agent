@@ -3,27 +3,59 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#2458b1">
+  <meta name="theme-color" content="#132525">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/openapply-icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-  <title>OpenApply staging sign-in</title>
+  <title>OpenApply · Your job search</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/login.js"></script>
 </head>
 <body>
-  <main>
-    <p class="eyebrow">OpenApply staging</p>
-    <h1>Job seeker sign-in</h1>
-    <p id="status" role="status" aria-live="polite">Checking setup…</p>
-    <div class="actions">
-      <button id="sign-in" hidden>Sign in or create account</button>
-      <button id="sign-out" hidden>Sign out</button>
+  <a class="skip-link" href="#workspace-content" hidden>Skip to workspace</a>
+  <main class="app-frame">
+    <header class="masthead">
+      <div class="brand" aria-label="OpenApply">
+        <span class="brand-mark" aria-hidden="true">O<span>↗</span></span>
+        <span class="brand-name">OpenApply<span class="brand-period">.</span></span>
+      </div>
+      <div class="session-controls">
+        <p id="status" role="status" aria-live="polite">Checking setup…</p>
+        <div class="actions session-actions">
+          <button id="sign-in" hidden>Sign in or create account</button>
+          <button id="sign-out" class="secondary" hidden>Sign out</button>
+        </div>
+      </div>
+    </header>
+    <div id="welcome" class="welcome">
+      <div class="welcome-copy">
+        <p class="eyebrow">Your search, in motion</p>
+        <h1>Make room for the work that matters.</h1>
+        <p class="welcome-description">Keep your profile, jobs, and application progress in one private place. OpenApply’s browser work runs in the cloud.</p>
+        <p class="welcome-aside">Private staging preview · Your device does not run the application agent.</p>
+      </div>
+      <div class="welcome-art" aria-hidden="true"><span>01</span><i></i><span>02</span><i></i><span>03</span></div>
     </div>
     <div class="actions" id="checkout-actions" hidden>
       <button data-plan="monthly">Test $39 monthly checkout</button>
       <button data-plan="semester">Test $129 semester checkout</button>
     </div>
+    <div id="workspace" class="workspace" hidden>
+      <aside class="workspace-sidebar">
+        <p class="eyebrow">Your workspace</p>
+        <nav id="workspace-nav" aria-label="Workspace sections"></nav>
+        <div class="sidebar-note">
+          <span class="status-dot" aria-hidden="true"></span>
+          <p>Cloud workspace<br><small>Private staging preview</small></p>
+        </div>
+      </aside>
+      <div id="workspace-content" class="workspace-content" tabindex="-1">
+        <div class="workspace-intro">
+          <p class="eyebrow">Application workspace</p>
+          <h1>Your next role starts here.</h1>
+          <p>Your reviewed profile guides job matching. An application is marked submitted only after an employer receipt is verified.</p>
+        </div>
+        <p id="workspace-empty" class="empty-workspace" hidden>Features for this staging account are being prepared.</p>
     <section id="candidate-setup" hidden aria-labelledby="setup-heading">
       <h2 id="setup-heading">Your profile</h2>
       <p class="note">Enter the facts the application agent may use. Your PDFs stay private; their text is not turned into claims without your review.</p>
@@ -155,7 +187,9 @@
         <button id="deletion-refresh" type="button" class="secondary">Refresh status</button>
       </div>
     </section>
-    <p class="note">Private test environment. Checkout uses Stripe test mode; no real card is charged.</p>
+      </div>
+    </div>
+    <footer class="site-footer">Private test environment <span aria-hidden="true">·</span> Checkout uses Stripe test mode; no real card is charged.</footer>
   </main>
 </body>
 </html>

@@ -24,6 +24,13 @@ The Worker rewrites `/auth/callback` and sets security headers itself. Use its
 returned origin for Cognito's `AppOrigin` parameter and the build variable
 `OPENAPPLY_STAGING_ORIGIN`. Verify the exact callback over HTTPS first.
 
+After sign-in, the online dashboard shell lists only sections enabled by the
+existing build and Worker flags. It uses anchors to move between live sections;
+it does not cache applicant data, run Chromium, or start a local agent. The
+installable web app connects to the hosted Cloudflare and AWS services, so job
+seekers never install Docker. This shell is a staging UI, not proof that real
+employer submissions or production login have been validated.
+
 After Cognito deploys, rebuild with its public outputs in these environment
 variables and redeploy the same directory:
 

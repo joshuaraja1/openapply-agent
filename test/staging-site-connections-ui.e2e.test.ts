@@ -8,7 +8,8 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("staging site connect
     try {
       const page = await browser.newPage();
       const html = (await readFile("cloud/staging-login/index.html", "utf8"))
-        .replace('<script type="module" src="/login.js"></script>', "");
+        .replace('<script type="module" src="/login.js"></script>', "")
+        .replace('id="workspace" class="workspace" hidden', 'id="workspace" class="workspace"');
       const source = await readFile("cloud/staging-login/site-connections.js", "utf8");
       await page.setContent(html);
       await page.evaluate(() => {
