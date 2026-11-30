@@ -32,6 +32,8 @@ describe("disabled owner-material broker infrastructure skeleton", () => {
     expect(taskPolicy).toContain("Action: execute-api:Invoke");
     expect(taskPolicy).toContain("/staging/POST/owner-material/sign/*/*");
     expect(taskPolicy).toContain("/staging/POST/owner-material/operation/*/*");
+    expect(taskPolicy).toContain("${ReviewedReadApiId}/staging/GET/greenhouse/*/*");
+    expect(taskPolicy).toContain("${ReviewedReadApiId}/staging/HEAD/greenhouse/*/*");
     expect(brokerRole).toContain("Resource: !Ref SigningSecretArn");
     expect(brokerRole).toContain("Resource: !Ref ArtifactKmsKeyArn");
     expect(brokerRole).toContain("/${RunLedgerTableName}");
@@ -57,6 +59,12 @@ describe("disabled owner-material broker infrastructure skeleton", () => {
       .toContain("DestinationPrefixListId: !Ref S3PrefixListId");
     expect(resource("MaterialTaskToApiEgress"))
       .toContain("GroupId: !GetAtt MaterialTaskSecurityGroup.GroupId");
+    expect(resource("MaterialTaskToReadApiEgress"))
+      .toContain("DestinationSecurityGroupId: !Ref ReviewedReadEndpointSecurityGroupId");
+    expect(resource("ReadApiFromMaterialTask"))
+      .toContain("SourceSecurityGroupId: !GetAtt MaterialTaskSecurityGroup.GroupId");
+    expect(resource("MaterialTask")).toContain("OPENAPPLY_PRIVATE_BROKER_BASE_URL");
+    expect(resource("MaterialTask")).toContain("OPENAPPLY_PRIVATE_READ_BASE_URL");
     expect(template).not.toContain("AssignPublicIp: ENABLED");
   });
 });

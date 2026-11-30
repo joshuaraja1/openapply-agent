@@ -2,8 +2,9 @@
 
 `deploy/aws/owner-material-broker-staging.yaml` is disabled by default.
 CloudFormation validation succeeds, but the stack has **not** been created.
-Its material ECS task role can invoke only two methods on a private,
-AWS_IAM-protected API. It has no direct DynamoDB, S3, KMS, or Secrets Manager
+Its material ECS task role can invoke only the two material-broker POST methods
+and the exact Greenhouse-read GET/HEAD methods on two distinct private,
+AWS_IAM-protected APIs. It has no direct DynamoDB, S3, KMS, or Secrets Manager
 permission. A separate Lambda broker role is limited to the staging ledger
 and entitlement tables, exact artifact bucket prefixes, exact KMS key ARN,
 and one signing secret ARN. The task accepts only an image digest; the ECR
@@ -14,7 +15,8 @@ CloudFormation does not compare its bytes with a supplied digest. A reviewed
 build attestation and out-of-band SHA-256 comparison are required before an
 activation change set. The task is an isolated non-root Fargate process
 with a read-only root and private scratch volume. A dedicated task security
-group has explicit outbound 443 grants to the private broker API endpoint,
+group has separate explicit outbound 443 grants to the material broker API endpoint
+and caller-supplied Greenhouse read endpoint security group,
 existing private ECR API/DKR and CloudWatch Logs endpoint security group,
 and the regional S3 prefix list for ECR layers. The referenced bootstrap
 endpoint security group must be the private endpoint group, and the task
@@ -32,6 +34,16 @@ network test establishes them without public NAT. API Gateway
 request/response body tracing is disabled. The `/sign/{candidateId}/{runId}`
 contract must return one bounded Ed25519 signature only. No private route is
 permitted to return a reusable signing key or its PEM encoding.
+
+The material task requires **two different private API URLs and VPC endpoint
+IDs**. The template supplies `OPENAPPLY_PRIVATE_READ_*` from the reviewed
+Greenhouse reader parameters and `OPENAPPLY_PRIVATE_BROKER_*` from its own
+broker resources. The reader's existing VPC endpoint policy, API resource
+policy, and Lambda identity checks currently authorize only the earlier
+reviewed owner-read task. The new material-task IAM and security-group rules
+therefore do not establish working read connectivity. A separately reviewed,
+exact material-task authorization change and a cloud connectivity test are
+required before activation. The template remains disabled and unprovisioned.
 
 `handleAwsOwnerMaterialBrokerRead` is a narrow, real AWS adapter wrapper for
 the first operation: an exact approved-profile read. It strongly loads the

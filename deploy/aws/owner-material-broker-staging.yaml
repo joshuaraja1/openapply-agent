@@ -16,6 +16,9 @@ Parameters:
   S3PrefixListId: { Type: String, Default: '' }
   BrokerSubnetId: { Type: String, Default: '' }
   BrokerSecurityGroupId: { Type: String, Default: '' }
+  ReviewedReadApiId: { Type: String, Default: '' }
+  ReviewedReadEndpointId: { Type: String, Default: '' }
+  ReviewedReadEndpointSecurityGroupId: { Type: String, Default: '' }
   ReviewedClusterArn: { Type: String, Default: '' }
   RunLedgerTableName:
     Type: String
@@ -52,6 +55,12 @@ Rules:
         AssertDescription: Private broker security group is required.
       - Assert: !Not [!Equals [!Ref ReviewedClusterArn, '']]
         AssertDescription: Exact owner cluster is required.
+      - Assert: !Not [!Equals [!Ref ReviewedReadApiId, '']]
+        AssertDescription: Exact Greenhouse read API is required.
+      - Assert: !Not [!Equals [!Ref ReviewedReadEndpointId, '']]
+        AssertDescription: Exact Greenhouse read VPC endpoint is required.
+      - Assert: !Not [!Equals [!Ref ReviewedReadEndpointSecurityGroupId, '']]
+        AssertDescription: Greenhouse read endpoint security group is required.
       - Assert: !Not [!Equals [!Ref EntitlementTableName, '']]
         AssertDescription: Entitlement table is required.
       - Assert: !Not [!Equals [!Ref ArtifactBucketName, '']]
@@ -130,6 +139,8 @@ Resources:
             Resource:
               - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateApi}/staging/POST/owner-material/sign/*/*'
               - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateApi}/staging/POST/owner-material/operation/*/*'
+              - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ReviewedReadApiId}/staging/GET/greenhouse/*/*'
+              - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ReviewedReadApiId}/staging/HEAD/greenhouse/*/*'
 
   MaterialTask:
     Type: AWS::ECS::TaskDefinition
@@ -162,6 +173,10 @@ Resources:
             - { Name: OPENAPPLY_SUBMISSION_MODE, Value: disabled }
             - { Name: AWS_REGION, Value: !Ref 'AWS::Region' }
             - { Name: OPENAPPLY_PRIVATE_WORK_ROOT, Value: /work }
+            - { Name: OPENAPPLY_PRIVATE_BROKER_BASE_URL, Value: !Sub 'https://${PrivateApi}-${PrivateApiEndpoint}.execute-api.${AWS::Region}.amazonaws.com/staging' }
+            - { Name: OPENAPPLY_PRIVATE_BROKER_ENDPOINT_ID, Value: !Ref PrivateApiEndpoint }
+            - { Name: OPENAPPLY_PRIVATE_READ_BASE_URL, Value: !Sub 'https://${ReviewedReadApiId}-${ReviewedReadEndpointId}.execute-api.${AWS::Region}.amazonaws.com/staging' }
+            - { Name: OPENAPPLY_PRIVATE_READ_ENDPOINT_ID, Value: !Ref ReviewedReadEndpointId }
           LogConfiguration:
             LogDriver: awslogs
             Options:
@@ -173,7 +188,7 @@ Resources:
     Type: AWS::EC2::SecurityGroup
     Condition: Enabled
     Properties:
-      GroupDescription: Owner material task; outbound only to private API and ECR/Logs/S3 endpoints
+      GroupDescription: Owner material task; outbound only to exact broker/read APIs and ECR/Logs/S3 endpoints
       VpcId: !Ref VpcId
       SecurityGroupEgress:
         - { IpProtocol: '-1', CidrIp: 127.0.0.1/32 }
@@ -231,6 +246,26 @@ Resources:
       FromPort: 443
       ToPort: 443
       DestinationSecurityGroupId: !GetAtt ApiEndpointSecurityGroup.GroupId
+
+  MaterialTaskToReadApiEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: Enabled
+    Properties:
+      GroupId: !GetAtt MaterialTaskSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      DestinationSecurityGroupId: !Ref ReviewedReadEndpointSecurityGroupId
+
+  ReadApiFromMaterialTask:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: Enabled
+    Properties:
+      GroupId: !Ref ReviewedReadEndpointSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      SourceSecurityGroupId: !GetAtt MaterialTaskSecurityGroup.GroupId
 
   PrivateApiEndpoint:
     Type: AWS::EC2::VPCEndpoint
