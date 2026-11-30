@@ -78,7 +78,9 @@ export class DynamoTrustedRunCreator {
     const key = { pk: `CANDIDATE#${id}`, sk: `RUN#${run}` };
     const raw = (await this.db.send(new GetCommand({ TableName: this.table,
       Key: key, ConsistentRead: true }))).Item;
-    const parsed = runSchema.parse(raw);
+    const result = runSchema.safeParse(raw);
+    if (!result.success) throw new RunInputsUnavailableError("Crashed run unavailable");
+    const parsed = result.data;
     if (parsed.pk !== key.pk || parsed.sk !== key.sk
       || parsed.candidateId !== id || parsed.runId !== run
       || parsed.jobKey !== officialJobKey(parsed.job)) {

@@ -15,6 +15,7 @@ export default {
         || url.pathname === '/api/candidates/deletion-status';
       const runCreation = url.pathname === '/api/applications/runs';
       const reviewedRetry = url.pathname === '/api/applications/reviewed-retry';
+      const preintentRecovery = url.pathname === '/api/applications/preintent-recovery';
       const handoffs = url.pathname === '/api/applications/handoffs';
       const board = url.pathname === '/api/applications/board';
       const questionApprovals = url.pathname === '/api/applications/question-approvals';
@@ -35,6 +36,7 @@ export default {
       }
       if ((runCreation && env.APPLICATION_RUN_CREATION_ENABLED !== 'true')
         || (reviewedRetry && env.APPLICATION_REVIEWED_RETRY_ENABLED !== 'true')
+        || (preintentRecovery && env.APPLICATION_PREINTENT_RECOVERY_ENABLED !== 'true')
         || (handoffs && env.APPLICATION_HANDOFF_REVIEW_ENABLED !== 'true')
         || (board && env.APPLICATION_BOARD_ENABLED !== 'true')
         || (questionApprovals && env.QUESTION_APPROVAL_ENABLED !== 'true')
@@ -43,7 +45,8 @@ export default {
       }
       const readOnly = jobs || handoffs || board || siteConnections
         || (questionApprovals && request.method === 'GET');
-      if ((!onboarding && !plan && !deletion && !runCreation && !reviewedRetry && !handoffs && !board
+      if ((!onboarding && !plan && !deletion && !runCreation && !reviewedRetry
+        && !preintentRecovery && !handoffs && !board
         && !questionApprovals && !enqueue && !jobs && !siteConnections && !siteConnectionAction
         && url.pathname !== '/api/billing/checkout')
         || (questionApprovals ? !['GET', 'POST'].includes(request.method)
@@ -108,7 +111,7 @@ export default {
           if (done) break;
           size += value.byteLength;
           if (size > (onboarding ? 7_500_000 : questionApprovals ? 4096
-            : siteConnectionAction ? 512 : runCreation || reviewedRetry ? 2048 : 1024)) {
+            : siteConnectionAction ? 512 : runCreation || reviewedRetry || preintentRecovery ? 2048 : 1024)) {
             await reader.cancel();
             return new Response('Request too large', { status: 413, headers: securityHeaders });
           }

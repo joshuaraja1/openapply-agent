@@ -226,6 +226,32 @@ describe('staging login Worker', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it('keeps pre-intent crash recovery disabled until explicitly configured', async () => {
+    const url = 'https://test.workers.dev/api/applications/preintent-recovery';
+    const headers = { origin: 'https://test.workers.dev', authorization: 'Bearer a.b.c',
+      'content-type': 'application/json' };
+    const upstream = vi.fn(async (_url: URL, _options: RequestInit) =>
+      new Response('{"runId":"new"}', { status: 201 }));
+    vi.stubGlobal('fetch', upstream);
+    try {
+      const disabled = await worker.fetch(new Request(url, { method: 'POST', headers,
+        body: '{}' }), { ...assets(), AWS_API_ORIGIN: 'https://aws-api.example.com' });
+      expect(disabled.status).toBe(404);
+      expect(upstream).not.toHaveBeenCalled();
+      const env = { ...assets(), AWS_API_ORIGIN: 'https://aws-api.example.com',
+        APPLICATION_PREINTENT_RECOVERY_ENABLED: 'true' };
+      const enabled = await worker.fetch(new Request(url, { method: 'POST', headers: {
+        ...headers, cookie: 'private=1' }, body: '{}' }), env);
+      expect(enabled.status).toBe(201);
+      expect(String(upstream.mock.calls[0]?.[0])).toBe(
+        'https://aws-api.example.com/api/applications/preintent-recovery');
+      expect((upstream.mock.calls[0]?.[1] as RequestInit).headers).not.toHaveProperty('cookie');
+      expect((await worker.fetch(new Request(url, { method: 'POST', headers,
+        body: 'x'.repeat(2049) }), env)).status).toBe(413);
+      expect(upstream).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('forwards only a bounded authenticated checkout request to configured AWS API', async () => {
     const env = { ...assets(), AWS_API_ORIGIN: 'https://aws-api.example.com' };
     const upstream = vi.fn(async (_url: URL, _options: RequestInit) => new Response('{"checkoutUrl":"https://checkout.stripe.com/test"}',

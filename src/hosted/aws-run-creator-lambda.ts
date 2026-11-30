@@ -6,6 +6,7 @@ import { DynamoBillingStore } from "./stripe-billing-store.js";
 import { createOidcSubjectVerifier } from "./checkout-http.js";
 import { handleApplicationRunHttp } from "./application-run-http.js";
 import { handleReviewedRetryHttp } from "./reviewed-retry-http.js";
+import { handlePreIntentCrashRecoveryHttp } from "./preintent-crash-recovery-http.js";
 import { DynamoHostedRunAdmission } from "../cloud/aws-enqueue-ports.js";
 import { DynamoApplicationDispatchStore } from "../cloud/aws-durable-dispatch.js";
 import { DynamoFargateLaunchStore } from "../cloud/fargate-launcher.js";
@@ -76,6 +77,22 @@ function runtime() {
       createOrGet: (record, lead, now, reviewedFrom) => runCreator.createOrGet(record, lead, now, reviewedFrom),
     },
   });
+  const recovery = (request: Request) => handlePreIntentCrashRecoveryHttp(request, {
+    appOrigin, issuer, verifySubject, ports: { billing,
+      loadCrashedRun: (candidateId, runId) => runCreator.loadCrashedRun(candidateId, runId),
+      readSubmission: (candidateId, job) => journal.readSubmission(candidateId, job),
+      verifyLiveLead: async (leadId, job, now) => {
+        const row = (await db.send(new GetCommand({ TableName: ledgerTable,
+          Key: { pk: `LEAD#${leadId}`, sk: "VERIFIED" }, ConsistentRead: true }))).Item;
+        if (!row) throw new Error("Official job changed");
+        return verifyTaskTimeOfficialLead(row as OfficialLeadRow, job, now);
+      },
+      loadProfile: (candidateId, artifactId) => runCreator.loadProfile(candidateId, artifactId),
+      profileObjectExists: (candidateId, artifactId) => runCreator.profileObjectExists(candidateId, artifactId),
+      createOrGet: (record, lead, now, crashFrom) => runCreator.createOrGet(record,
+        lead, now, undefined, crashFrom),
+    },
+  });
   const handoffs = (request: Request) => handleApplicationHandoffsHttp(request, {
     appOrigin, issuer, verifySubject,
     async list(candidateId) {
@@ -110,9 +127,12 @@ function runtime() {
     appOrigin, issuer, verifySubject,
     list: (candidateId, subjectId, cursor) => boardStore.list(candidateId, subjectId, cursor),
   });
-  return { handleRequest: (request: Request) => {
+  return { handleRequest: async (request: Request) => {
     const path = new URL(request.url).pathname;
     return path === "/api/applications/reviewed-retry" ? retry(request)
+      : path === "/api/applications/preintent-recovery"
+        ? process.env.PREINTENT_RECOVERY_ENABLED === "true" ? recovery(request)
+          : new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } })
       : path === "/api/applications/handoffs" ? handoffs(request)
         : path === "/api/applications/board" ? board(request) : createRun(request);
   },

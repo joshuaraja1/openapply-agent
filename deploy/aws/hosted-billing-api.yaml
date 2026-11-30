@@ -49,6 +49,10 @@ Parameters:
     Type: String
     AllowedValues: ['true', 'false']
     Default: 'false'
+  EnablePreIntentRecovery:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
   RunCreatorCodeKey:
     Type: String
     Default: disabled/not-configured.zip
@@ -73,6 +77,7 @@ Conditions:
   HostedEnqueueEnabled: !Equals [!Ref EnableApplicationEnqueue, 'true']
   FargateLauncherEnabled: !Not [!Equals [!Ref FargateLauncherArn, '']]
   HostedRunCreationEnabled: !Equals [!Ref EnableApplicationRunCreation, 'true']
+  PreIntentRecoveryEnabled: !Equals [!Ref EnablePreIntentRecovery, 'true']
 
 Rules:
   FargateLauncherConfiguration:
@@ -96,6 +101,11 @@ Rules:
         AssertDescription: Run creation requires its separate Lambda package.
       - Assert: !Not [!Equals [!Ref PrivateArtifactBucketName, '']]
         AssertDescription: Run creation requires a private artifact bucket.
+  PreIntentRecoveryConfiguration:
+    RuleCondition: !Equals [!Ref EnablePreIntentRecovery, 'true']
+    Assertions:
+      - Assert: !Equals [!Ref EnableApplicationRunCreation, 'true']
+        AssertDescription: Pre-intent recovery requires authenticated hosted run creation.
   DistinctStripeSecrets:
     Assertions:
       - Assert: !Not [!Equals [!Ref StripeApiSecretArn, !Ref StripeReplaySecretArn]]
@@ -148,6 +158,7 @@ Resources:
       Environment:
         Variables:
           RUN_CREATION_ENABLED: 'true'
+          PREINTENT_RECOVERY_ENABLED: !Ref EnablePreIntentRecovery
           APP_ORIGIN: !Ref AppOrigin
           COGNITO_ISSUER: !Ref CognitoIssuer
           COGNITO_CLIENT_ID: !Ref CognitoClientId
@@ -196,6 +207,22 @@ Resources:
     Properties:
       ApiId: !Ref BillingHttpApi
       RouteKey: 'OPTIONS /api/applications/reviewed-retry'
+      Target: !Sub 'integrations/${RunCreatorIntegration}'
+
+  PreIntentRecoveryRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: PreIntentRecoveryEnabled
+    Properties:
+      ApiId: !Ref BillingHttpApi
+      RouteKey: 'POST /api/applications/preintent-recovery'
+      Target: !Sub 'integrations/${RunCreatorIntegration}'
+
+  PreIntentRecoveryPreflightRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: PreIntentRecoveryEnabled
+    Properties:
+      ApiId: !Ref BillingHttpApi
+      RouteKey: 'OPTIONS /api/applications/preintent-recovery'
       Target: !Sub 'integrations/${RunCreatorIntegration}'
 
   ApplicationHandoffsRoute:
@@ -265,6 +292,24 @@ Resources:
       FunctionName: !Ref RunCreatorFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${BillingHttpApi}/*/OPTIONS/api/applications/reviewed-retry'
+
+  PreIntentRecoveryPermission:
+    Type: AWS::Lambda::Permission
+    Condition: PreIntentRecoveryEnabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref RunCreatorFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${BillingHttpApi}/*/POST/api/applications/preintent-recovery'
+
+  PreIntentRecoveryPreflightPermission:
+    Type: AWS::Lambda::Permission
+    Condition: PreIntentRecoveryEnabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref RunCreatorFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${BillingHttpApi}/*/OPTIONS/api/applications/preintent-recovery'
 
   ApplicationHandoffsPermission:
     Type: AWS::Lambda::Permission
