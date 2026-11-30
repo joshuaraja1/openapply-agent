@@ -16,7 +16,8 @@ function resource(name: string): string {
 describe("disabled owner-material broker infrastructure skeleton", () => {
   it("defaults off and requires immutable image and versioned code parameters", () => {
     expect(template).toContain("EnableOwnerMaterialBroker:\n    Type: String\n    Default: 'false'");
-    expect(template).toContain("openapply-staging-browser@sha256:[a-f0-9]{64}");
+    expect(template).toContain("AllowedPattern: '^$|^sha256:[a-f0-9]{64}$'");
+    expect(resource("MaterialTask")).toContain("${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/openapply-staging-browser@${ReviewedImageDigest}");
     expect(template).toContain("LambdaCodeObjectVersion");
     expect(template).not.toContain("ReviewedLambdaZipSha256");
     expect(template).toContain("RuleCondition: !Equals [!Ref EnableOwnerMaterialBroker, 'true']");

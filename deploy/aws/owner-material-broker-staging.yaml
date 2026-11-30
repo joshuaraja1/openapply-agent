@@ -6,10 +6,10 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
-  ReviewedImageUri:
+  ReviewedImageDigest:
     Type: String
     Default: ''
-    AllowedPattern: '^$|^[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/openapply-staging-browser@sha256:[a-f0-9]{64}$'
+    AllowedPattern: '^$|^sha256:[a-f0-9]{64}$'
   VpcId: { Type: String, Default: '' }
   TaskSubnetId: { Type: String, Default: '' }
   BootstrapEndpointSecurityGroupId: { Type: String, Default: '' }
@@ -36,7 +36,7 @@ Rules:
   EnabledConfiguration:
     RuleCondition: !Equals [!Ref EnableOwnerMaterialBroker, 'true']
     Assertions:
-      - Assert: !Not [!Equals [!Ref ReviewedImageUri, '']]
+      - Assert: !Not [!Equals [!Ref ReviewedImageDigest, '']]
         AssertDescription: An immutable reviewed image is required.
       - Assert: !Not [!Equals [!Ref VpcId, '']]
         AssertDescription: Dedicated owner VPC is required.
@@ -147,7 +147,7 @@ Resources:
         - Name: work
       ContainerDefinitions:
         - Name: owner-material
-          Image: !Ref ReviewedImageUri
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/openapply-staging-browser@${ReviewedImageDigest}'
           Essential: true
           User: '10001:10001'
           ReadonlyRootFilesystem: true

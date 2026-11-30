@@ -6,9 +6,10 @@ Its material ECS task role can invoke only two methods on a private,
 AWS_IAM-protected API. It has no direct DynamoDB, S3, KMS, or Secrets Manager
 permission. A separate Lambda broker role is limited to the staging ledger
 and entitlement tables, exact artifact bucket prefixes, exact KMS key ARN,
-and one signing secret ARN. The task image parameter is constrained to the
-same `openapply-staging-browser` ECR repository granted to the execution
-role. The Lambda code parameter pins an S3 object **version**, but
+and one signing secret ARN. The task accepts only an image digest; the ECR
+account, region, and `openapply-staging-browser` repository are derived from
+the stack, matching the execution role's pull grant. The Lambda code
+parameter pins an S3 object **version**, but
 CloudFormation does not compare its bytes with a supplied digest. A reviewed
 build attestation and out-of-band SHA-256 comparison are required before an
 activation change set. The task is an isolated non-root Fargate process
