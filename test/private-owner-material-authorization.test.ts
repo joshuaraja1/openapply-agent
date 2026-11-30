@@ -10,6 +10,9 @@ const taskId = "a".repeat(32);
 const roleArn = "arn:aws:iam::123456789012:role/openapply-owner-material";
 const signingSecretArn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:openapply/staging/owner-material/key-a1b2c3";
 const taskArn = `arn:aws:ecs:us-east-1:123456789012:task/reviewed/${taskId}`;
+const browserDefinitionArn = "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-browser:3";
+const leadId = "55555555-5555-4555-8555-555555555555";
+const jobKey = `JOB#${"a".repeat(64)}`;
 const config = {
   ledgerTable: "openapply-staging-run-ledger", reviewedTaskRoleArn: roleArn,
   reviewedTaskDefinitionArn:
@@ -29,14 +32,18 @@ const event = {
 };
 const active = { candidateId, runId, leaseToken, taskArn,
   state: "started", purpose: "provider-material", taskDefinitionArn: config.reviewedTaskDefinitionArn,
-  taskRoleArn: roleArn, expiresAt: 2_000 };
+  taskRoleArn: roleArn, expiresAt: 2_000, jobKey, leadId, consentVersion: 1 };
 const rows: Record<string, unknown> = {
   [`OWNER_TASK#${runId}`]: active,
   LEASE: { ownerToken: leaseToken, runId, expiresAt: 2_000 },
-  [`RUN#${runId}`]: { candidateId, runId, consentVersion: 1 },
+  [`RUN#${runId}`]: { candidateId, runId, consentVersion: 1, jobKey, leadId },
   [`CONSENT#${runId}`]: { runId, version: 1, state: "granted", scope: "apply-one-job" },
   [`REAL_SUBMISSION_PERMIT#${runId}`]: { candidateId, runId, consentVersion: 1,
-    state: "approved", expiresAtEpoch: 2_000 },
+    state: "approved", expiresAtEpoch: 2_000, jobKey, leadId,
+    taskDefinitionArn: browserDefinitionArn },
+  [`TASK#${runId}`]: { candidateId, runId, state: "started", realSubmission: true,
+    taskDefinitionArn: browserDefinitionArn },
+  [jobKey]: { state: "submit_intent", runId, ownerToken: leaseToken },
 };
 
 function dbWith(overrides: Record<string, unknown> = {}) {
@@ -89,6 +96,25 @@ describe("private owner material authorization", () => {
       config, readSigningSecret, 1_999);
     expect(rotated.statusCode).toBe(403);
     expect(deleted.statusCode).toBe(403);
+    expect(readSigningSecret).not.toHaveBeenCalled();
+  });
+
+  it("denies changed permit identity and an exact-job confirmed receipt", async () => {
+    const readSigningSecret = vi.fn(async () => "PRIVATE KEY");
+    const mismatchedPermit = await handleOwnerMaterialAuthorization(event,
+      dbWith({ [`REAL_SUBMISSION_PERMIT#${runId}`]: { ...rows[`REAL_SUBMISSION_PERMIT#${runId}`] as object,
+        jobKey: `JOB#${"b".repeat(64)}` } }) as never,
+      config, readSigningSecret, 1_999);
+    const wrongBrowserTask = await handleOwnerMaterialAuthorization(event,
+      dbWith({ [`TASK#${runId}`]: { ...rows[`TASK#${runId}`] as object,
+        taskDefinitionArn: config.reviewedTaskDefinitionArn } }) as never,
+      config, readSigningSecret, 1_999);
+    const confirmed = await handleOwnerMaterialAuthorization(event,
+      dbWith({ [jobKey]: { ...rows[jobKey] as object, state: "confirmed",
+        receiptSha256: "c".repeat(64), exactJobConfirmed: true } }) as never,
+      config, readSigningSecret, 1_999);
+    expect([mismatchedPermit.statusCode, wrongBrowserTask.statusCode,
+      confirmed.statusCode]).toEqual([403, 403, 403]);
     expect(readSigningSecret).not.toHaveBeenCalled();
   });
 

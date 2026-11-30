@@ -17,7 +17,9 @@ const roleArn = z.string().regex(/^arn:aws[a-z-]*:iam::\d{12}:role\/[A-Za-z0-9+=
 const row = z.object({ candidateId: uuid, runId: uuid,
   state: z.literal("started"), purpose: z.literal("provider-material"),
   leaseToken: uuid, taskArn, taskDefinitionArn: definitionArn,
-  taskRoleArn: roleArn, expiresAt: z.number().int().positive() });
+  taskRoleArn: roleArn, expiresAt: z.number().int().positive(),
+  jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/), leadId: uuid,
+  consentVersion: z.number().int().positive() });
 
 export interface MaterialAuthorizationScope {
   candidateId: string; runId: string; leaseToken: string; taskArn: string;
@@ -147,12 +149,14 @@ export async function handleOwnerMaterialAuthorization(event: MaterialAuthorizat
     const pk = `CANDIDATE#${candidateId.data}`;
     const read = async (sk: string) => (await db.send(new GetCommand({
       TableName: config.ledgerTable, Key: { pk, sk }, ConsistentRead: true }))).Item;
-    const [taskRaw, deleted, lease, run, consent, permit] = await Promise.all([
+    const [taskRaw, deleted, lease, run, consent, permit, browserTask] = await Promise.all([
       read(`OWNER_TASK#${runId.data}`), read("DELETED"), read("LEASE"),
       read(`RUN#${runId.data}`), read(`CONSENT#${runId.data}`),
-      read(`REAL_SUBMISSION_PERMIT#${runId.data}`),
+      read(`REAL_SUBMISSION_PERMIT#${runId.data}`), read(`TASK#${runId.data}`),
     ]);
     const task = row.safeParse(taskRaw);
+    const intent = run?.jobKey && /^JOB#[a-f0-9]{64}$/.test(run.jobKey)
+      ? await read(run.jobKey) : null;
     if (!task.success || task.data.candidateId !== candidateId.data
       || task.data.runId !== runId.data || task.data.leaseToken !== leaseToken.data
       || task.data.taskArn !== authenticatedTaskArn
@@ -162,12 +166,23 @@ export async function handleOwnerMaterialAuthorization(event: MaterialAuthorizat
       || !Number.isSafeInteger(lease?.expiresAt) || lease.expiresAt <= nowEpoch
       || run?.candidateId !== candidateId.data || run?.runId !== runId.data
       || !Number.isSafeInteger(run?.consentVersion) || run.consentVersion < 1
+      || run.jobKey !== task.data.jobKey || run.leadId !== task.data.leadId
+      || run.consentVersion !== task.data.consentVersion
       || consent?.runId !== runId.data || consent.version !== run.consentVersion
       || consent.state !== "granted" || consent.scope !== "apply-one-job"
       || permit?.candidateId !== candidateId.data || permit.runId !== runId.data
       || permit.state !== "approved" || permit.consentVersion !== run.consentVersion
+      || permit.jobKey !== run.jobKey || permit.leadId !== run.leadId
+      || browserTask?.candidateId !== candidateId.data
+      || browserTask.runId !== runId.data || browserTask.state !== "started"
+      || browserTask.realSubmission !== true
+      || browserTask.taskDefinitionArn !== permit.taskDefinitionArn
+      || browserTask.taskDefinitionArn === task.data.taskDefinitionArn
       || !Number.isSafeInteger(permit.expiresAtEpoch)
-      || permit.expiresAtEpoch <= nowEpoch)
+      || permit.expiresAtEpoch <= nowEpoch
+      || intent?.state !== "submit_intent" || intent.runId !== runId.data
+      || intent.ownerToken !== leaseToken.data
+      || intent.receiptSha256 !== undefined || intent.exactJobConfirmed === true)
       return denied;
     const signingKey = await readSigningSecret(config.signingSecretArn);
     if (!signingKey || Buffer.byteLength(signingKey, "utf8") > 16_384) return denied;
