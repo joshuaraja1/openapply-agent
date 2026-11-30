@@ -14,7 +14,7 @@ const roleArn = z.string().regex(
 const clusterArn = z.string().regex(
   /^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:cluster\/[A-Za-z0-9_-]+$/);
 const taskRow = z.object({ candidateId: uuid, runId: uuid,
-  state: z.literal("started"), purpose: z.literal("provider-read"),
+  state: z.literal("started"), purpose: z.enum(["provider-read", "provider-material"]),
   taskArn, taskDefinitionArn, taskRoleArn: roleArn,
   expiresAt: z.number().int().positive() });
 const browserTaskRow = z.object({ candidateId: uuid, runId: uuid,
@@ -39,6 +39,8 @@ export interface PrivateReadConfig {
   reviewedTaskDefinitionArn: string;
   reviewedClusterArn: string;
   privateVpceId: string;
+  materialTaskRoleArn?: string;
+  materialTaskDefinitionArn?: string;
 }
 
 function taskIdFromIamIdentity(raw: unknown, reviewedTaskRoleArn: string): string | null {
@@ -68,9 +70,21 @@ async function authenticatePrivateTaskCaller(event: PrivateReadEvent,
     || !taskDefinitionArn.safeParse(config.reviewedTaskDefinitionArn).success
     || !clusterArn.safeParse(config.reviewedClusterArn).success
     || !config.ledgerTable.trim()) return null;
-  const callerTaskId = taskIdFromIamIdentity(event.requestContext?.identity?.userArn,
-    config.reviewedTaskRoleArn);
+  const materialEnabled = kind === "owner-read"
+    && !!config.materialTaskRoleArn && !!config.materialTaskDefinitionArn
+    && roleArn.safeParse(config.materialTaskRoleArn).success
+    && taskDefinitionArn.safeParse(config.materialTaskDefinitionArn).success;
+  const materialTaskId = materialEnabled
+    ? taskIdFromIamIdentity(event.requestContext?.identity?.userArn,
+      config.materialTaskRoleArn!) : null;
+  const callerTaskId = materialTaskId ?? taskIdFromIamIdentity(
+    event.requestContext?.identity?.userArn, config.reviewedTaskRoleArn);
   if (!callerTaskId) return null;
+  const expectedDefinition = materialTaskId
+    ? config.materialTaskDefinitionArn : config.reviewedTaskDefinitionArn;
+  const expectedRole = materialTaskId
+    ? config.materialTaskRoleArn : config.reviewedTaskRoleArn;
+  const expectedPurpose = materialTaskId ? "provider-material" : "provider-read";
   const expectedTaskArn = config.reviewedClusterArn.replace(":cluster/", ":task/")
     + `/${callerTaskId}`;
   try {
@@ -81,9 +95,10 @@ async function authenticatePrivateTaskCaller(event: PrivateReadEvent,
     const task = (kind === "owner-read" ? taskRow : browserTaskRow).safeParse(raw);
     if (!task.success || task.data.candidateId !== candidateId.data
       || task.data.runId !== runId.data
-      || task.data.taskDefinitionArn !== config.reviewedTaskDefinitionArn
+      || task.data.taskDefinitionArn !== expectedDefinition
       || (kind === "owner-read" && "taskRoleArn" in task.data
-        && task.data.taskRoleArn !== config.reviewedTaskRoleArn)
+        && (task.data.taskRoleArn !== expectedRole
+          || task.data.purpose !== expectedPurpose))
       || task.data.taskArn !== expectedTaskArn) return null;
     return { candidateId: task.data.candidateId, runId: task.data.runId,
       taskDefinitionArn: task.data.taskDefinitionArn, taskArn: task.data.taskArn };
