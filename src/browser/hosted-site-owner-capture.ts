@@ -22,6 +22,7 @@ export async function captureHostedSiteOwner(input: {
   owner: OwnerBinding;
   privateKey: KeyObject;
   requireConsentedOwner(): Promise<SiteConnectIntent>;
+  assertAuthenticated(): Promise<void>;
   context: Pick<BrowserContext, "storageState">;
   browser: Pick<AgentBrowser, "currentUrl" | "snapshot">;
   draft: {
@@ -52,6 +53,7 @@ export async function captureHostedSiteOwner(input: {
   }
 
   await checkConsent();
+  await input.assertAuthenticated();
   const edited = await input.browser.snapshot();
   const draftCheckpoint = await captureHostedDraftCheckpoint({
     context: input.context, baseline: draft.baseline, edited, approvedNames: draft.approvedNames,
@@ -59,6 +61,7 @@ export async function captureHostedSiteOwner(input: {
     now: now(),
   });
   await checkConsent();
+  await input.assertAuthenticated();
   if (input.browser.currentUrl() !== draft.expectedFormUrl) {
     throw new Error("Draft moved away from the authorized form");
   }

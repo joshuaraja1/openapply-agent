@@ -2,6 +2,7 @@ import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { createPrivateSiteBrowserServer } from "../cloud/private-site-browser-relay.js";
 import { generateSiteBrowserCertificate } from "../cloud/site-browser-certificate.js";
 import { createSiteBrowserOwnerRelay } from "./site-browser-owner-relay.js";
+import { captureHostedSiteOwner } from "./hosted-site-owner-capture.js";
 
 type OwnerOptions = Parameters<typeof createSiteBrowserOwnerRelay>[0];
 
@@ -17,6 +18,7 @@ export async function startPrivateSiteBrowserOwner(options: OwnerOptions & {
     capturePublicKey: string; captureNonce: string }): Promise<void>;
   closeBrowser(): Promise<void>;
   captureFixtureDraft?(): Promise<string>;
+  captureDraft?: Omit<Parameters<typeof captureHostedSiteOwner>[0], "owner" | "privateKey">;
 }) {
   const lifetime = options.expiresAtEpoch * 1000 - Date.now();
   if (!Number.isSafeInteger(lifetime) || lifetime <= 0 || lifetime > 600_000
@@ -24,12 +26,13 @@ export async function startPrivateSiteBrowserOwner(options: OwnerOptions & {
     throw new Error("Private browser owner configuration is invalid");
   }
   const owner = createSiteBrowserOwnerRelay(options);
+  const expected = Object.freeze({ ...options.scope });
+  const matchesScope = (scope: OwnerOptions["scope"]) => scope.siteHost === expected.siteHost
+    && scope.ownerTaskArn === expected.ownerTaskArn && scope.candidateId === expected.candidateId
+    && scope.handoffId === expected.handoffId;
   const { captureFixtureDraft } = options;
   const fixtureDraft = captureFixtureDraft && (async (scope: OwnerOptions["scope"]) => {
-    const expected = options.scope;
-    if (expected.siteHost !== "site-browser-fixture.example.test"
-      || scope.siteHost !== expected.siteHost || scope.ownerTaskArn !== expected.ownerTaskArn
-      || scope.candidateId !== expected.candidateId || scope.handoffId !== expected.handoffId) {
+    if (expected.siteHost !== "site-browser-fixture.example.test" || !matchesScope(scope)) {
       throw new Error("Fictional draft is outside the task scope");
     }
     await options.requirePending(expected);
@@ -40,6 +43,23 @@ export async function startPrivateSiteBrowserOwner(options: OwnerOptions & {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const capturePublicKey = publicKey.export({ format: "der", type: "spki" }).toString("base64url");
   const captureNonce = randomBytes(32).toString("hex");
+  const { captureDraft } = options;
+  const capture = captureDraft && (async (scope: OwnerOptions["scope"]) => {
+    if (!matchesScope(scope)) throw new Error("Site capture is outside the task scope");
+    return captureHostedSiteOwner({ ...captureDraft,
+      async requireConsentedOwner() {
+        const intent = await captureDraft.requireConsentedOwner();
+        if (intent.state === "consented" && intent.candidateId === expected.candidateId
+          && intent.handoffId === expected.handoffId && intent.siteHost === expected.siteHost
+          && intent.ownerTaskArn === expected.ownerTaskArn && intent.capturePublicKey === capturePublicKey
+          && intent.captureNonce === captureNonce && intent.expiresAtEpoch > Math.floor(Date.now() / 1000)) {
+          await owner.freeze();
+        }
+        return intent;
+      },
+      owner: { ...expected, capturePublicKey, captureNonce }, privateKey,
+    });
+  });
   let server: ReturnType<typeof createPrivateSiteBrowserServer> | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let closing: Promise<void> | undefined;
@@ -62,7 +82,8 @@ export async function startPrivateSiteBrowserOwner(options: OwnerOptions & {
     try {
       server = createPrivateSiteBrowserServer({
         tls: { key, cert, ca: options.brokerCertificate },
-        brokerFingerprint: options.brokerFingerprint, owner: { ...owner, ...(fixtureDraft ? { fixtureDraft } : {}) },
+        brokerFingerprint: options.brokerFingerprint,
+        owner: { ...owner, ...(fixtureDraft ? { fixtureDraft } : {}), ...(capture ? { capture } : {}) },
       });
     } finally { key.fill(0); }
     const relay = server;

@@ -150,6 +150,10 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")("read-only hosted hand
         expect((await send("owner.valid.token", { kind: "text", text: "Late edit" })).status).toBe(404);
         const captureInput = {
           owner: scope, privateKey, requireConsentedOwner: async () => intent,
+          assertAuthenticated: async () => {
+            if (!(await owner.context.cookies(formUrl)).some(cookie => cookie.name === "session"
+              && cookie.value === "fictional-owner")) throw new Error("Fixture sign-in is unavailable");
+          },
           context: owner.context, browser, draft: { baseline, approvedNames: ["answer"],
             expectedFormUrl: formUrl, binding: { runId, job, resumeSha256: "a".repeat(64) } },
         };

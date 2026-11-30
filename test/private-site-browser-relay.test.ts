@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { generateKeyPairSync, X509Certificate } from "node:crypto";
+import { generateKeyPairSync, sign, X509Certificate } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -13,6 +13,8 @@ import { generateSiteBrowserCertificate, inspectSiteBrowserCertificate, siteBrow
   from "../src/cloud/site-browser-certificate.js";
 import { createPrivateSiteBrowserClient, createPrivateSiteBrowserServer }
   from "../src/cloud/private-site-browser-relay.js";
+import { siteCaptureMessage } from "../src/cloud/site-capture-attestation.js";
+import type { HostedHandoffState } from "../src/cloud/hosted-handoff-state.js";
 
 it.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
   "delivers a frame and input through mutual TLS and rejects changed peer pins", async () => {
@@ -33,7 +35,23 @@ it.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
         handoffId: "00000000-0000-4000-8000-000000000002",
         ownerTaskArn: "arn:aws:ecs:us-east-1:123456789012:task/fixture/" + "1".repeat(32), siteHost: "jobs.example.test" };
       const frame = Buffer.from([255, 216, 255, 217]);
-      const owner = { screen: vi.fn(async () => frame), input: vi.fn(async () => {}) };
+      const captureKeys = generateKeyPairSync("ed25519");
+      const capturePublicKey = captureKeys.publicKey.export({ format: "der", type: "spki" }).toString("base64url");
+      const captureNonce = "2".repeat(64);
+      const draftCheckpoint: HostedHandoffState = {
+        version: 1, candidateId: scope.candidateId, runId: "00000000-0000-4000-8000-000000000003",
+        job: { provider: "greenhouse", employerId: "acme", requisitionId: "123" },
+        formUrl: "https://jobs.example.test/jobs/123", resumeSha256: "a".repeat(64),
+        formManifestHash: "b".repeat(64), capturedAt: new Date().toISOString(), blockerCodes: ["user-draft"],
+        textEdits: [{ htmlName: "answer", value: "Fictional edit" }], browserState: { cookies: [], origins: [] },
+      };
+      const message = siteCaptureMessage({ ...scope, taskArn: scope.ownerTaskArn, nonce: captureNonce,
+        capturedAt: draftCheckpoint.capturedAt, browserState: draftCheckpoint.browserState });
+      const siteCapture = { taskArn: scope.ownerTaskArn, capturedAt: draftCheckpoint.capturedAt,
+        browserState: draftCheckpoint.browserState,
+        signature: sign(null, message, captureKeys.privateKey).toString("base64url") };
+      const owner = { screen: vi.fn(async () => frame), input: vi.fn(async () => {}),
+        capture: vi.fn(async () => ({ siteCapture, draftCheckpoint })) };
       const server = createPrivateSiteBrowserServer({ tls: { ...task, ca: broker.cert },
         brokerFingerprint: broker.fingerprint, owner });
       try {
@@ -52,6 +70,14 @@ it.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
         await expect(client.screen(scope)).resolves.toEqual(frame);
         await client.input(scope, { kind: "text", text: "Fictional unsaved text" });
         expect(owner.input).toHaveBeenCalledWith(scope, { kind: "text", text: "Fictional unsaved text" });
+        const expected = { runId: draftCheckpoint.runId, job: draftCheckpoint.job,
+          formUrl: draftCheckpoint.formUrl, resumeSha256: draftCheckpoint.resumeSha256,
+          publicKey: capturePublicKey, nonce: captureNonce };
+        await expect(client.capture(scope, expected)).resolves.toEqual({ siteCapture, draftCheckpoint });
+        await expect(client.capture(scope, { ...expected, formUrl: expected.formUrl + "4" }))
+          .rejects.toThrow("does not match");
+        await expect(client.capture(scope, { ...expected, nonce: "3".repeat(64) }))
+          .rejects.toThrow("proof is invalid");
         pinned = broker.fingerprint;
         await expect(client.screen(scope)).rejects.toThrow("Browser certificate changed");
         pinned = task.fingerprint;
@@ -61,9 +87,6 @@ it.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
         let intent: SiteConnectIntent = { ...scope, pk: `CANDIDATE#${scope.candidateId}`,
           sk: `CONNECT#${scope.handoffId}`, state: "pending", createdAtEpoch: now, expiresAtEpoch: now + 600,
           ttlEpoch: now + 86400, ownerRelayFingerprint: task.fingerprint, ownerRelayCertificate: task.cert };
-        const captureKeys = generateKeyPairSync("ed25519");
-        const capturePublicKey = captureKeys.publicKey.export({ format: "der", type: "spki" }).toString("base64url");
-        const captureNonce = "2".repeat(64);
         const { ownerTaskArn: _owner, ownerRelayFingerprint: _fingerprint,
           ownerRelayCertificate: _certificate, ...unbound } = intent;
         const taskRoleArn = "arn:aws:iam::123456789012:role/openapply-site-browser";
@@ -104,6 +127,11 @@ it.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
         const result = await screen();
         expect(result.status).toBe(200);
         expect(Buffer.from(await result.arrayBuffer())).toEqual(frame);
+        await expect(handle.captureConsentedDraft(scope, expected)).rejects.toThrow("consent is unavailable");
+        intent = { ...intent, state: "consented", capturePublicKey, captureNonce };
+        await expect(handle.captureConsentedDraft(scope, expected)).resolves.toEqual({ siteCapture, draftCheckpoint });
+        expect((await screen()).status).toBe(404);
+        intent = { ...intent, state: "pending" };
         intent = { ...intent, ownerRelayFingerprint: broker.fingerprint };
         expect((await screen()).status).toBe(503);
         expect(owner.screen).toHaveBeenCalledTimes(2);

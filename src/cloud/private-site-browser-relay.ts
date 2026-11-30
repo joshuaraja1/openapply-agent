@@ -1,20 +1,33 @@
 import { createServer, request, type ServerOptions } from "node:https";
 import { checkServerIdentity, type ConnectionOptions, type TLSSocket } from "node:tls";
 import { isIPv4 } from "node:net";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { siteBrowserInput, type SiteBrowserInput, type SiteBrowserRelayScope }
   from "../hosted/site-browser-relay-http.js";
+import { decodeHostedHandoff, encodeHostedHandoff, type HostedHandoffState } from "./hosted-handoff-state.js";
+import { verifySiteCaptureProof, type SiteCaptureProof } from "./site-capture-attestation.js";
 
 const scopeSchema = z.strictObject({ candidateId: z.uuid(), handoffId: z.uuid(),
   ownerTaskArn: z.string().max(256), siteHost: z.string().max(253) });
 const commandSchema = z.discriminatedUnion("operation", [
   z.strictObject({ operation: z.literal("fixture-draft"), scope: scopeSchema }),
+  z.strictObject({ operation: z.literal("capture"), scope: scopeSchema }),
   z.strictObject({ operation: z.literal("screen"), scope: scopeSchema }),
   z.strictObject({ operation: z.literal("input"), scope: scopeSchema, command: siteBrowserInput }),
 ]);
 type RequestCommand = z.infer<typeof commandSchema>;
 const maxCommandBytes = 12 * 1024;
 const maxFrameBytes = 1024 * 1024;
+const maxCaptureBytes = 768 * 1024;
+const captureEnvelope = z.strictObject({
+  siteCapture: z.strictObject({ taskArn: z.string().max(256), capturedAt: z.string().max(32),
+    signature: z.string().length(86), browserState: z.strictObject({
+      cookies: z.array(z.unknown()).max(200), origins: z.array(z.unknown()).max(5),
+    }) }),
+  draftCheckpoint: z.string().max(684_000),
+});
+type CapturedDraft = { siteCapture: SiteCaptureProof; draftCheckpoint: HostedHandoffState };
 const relayPath = "/private/site-browser";
 const fingerprintPattern = /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/;
 
@@ -35,10 +48,11 @@ export function createPrivateSiteBrowserClient(options: {
   tls: Pick<ConnectionOptions, "key" | "cert" | "ca">;
   serverName: string;
   port: number;
-  resolvePeer(scope: SiteBrowserRelayScope): Promise<{ address: string; fingerprint: string; certificate?: string }>;
+  resolvePeer(scope: SiteBrowserRelayScope, purpose: "interactive" | "capture"):
+    Promise<{ address: string; fingerprint: string; certificate?: string }>;
 }) {
   async function send(command: RequestCommand): Promise<Buffer> {
-    const peer = await options.resolvePeer(command.scope);
+    const peer = await options.resolvePeer(command.scope, command.operation === "capture" ? "capture" : "interactive");
     if (!isIPv4(peer.address) || !fingerprintPattern.test(peer.fingerprint)) {
       throw new Error("Private browser TLS peer is unavailable");
     }
@@ -65,6 +79,9 @@ export function createPrivateSiteBrowserClient(options: {
           } else if (command.operation === "fixture-draft" && response.statusCode === 200
             && response.headers["content-type"] === "application/json") {
             void readBounded(response, 8192).then(resolve, reject);
+          } else if (command.operation === "capture" && response.statusCode === 200
+            && response.headers["content-type"] === "application/json") {
+            void readBounded(response, maxCaptureBytes).then(resolve, reject);
           } else {
             response.destroy();
             reject(new Error("Private browser response is unavailable"));
@@ -76,6 +93,30 @@ export function createPrivateSiteBrowserClient(options: {
     } finally { payload.fill(0); }
   }
   return {
+    async capture(scope: SiteBrowserRelayScope, expected: {
+      runId: string; job: HostedHandoffState["job"]; formUrl: string; resumeSha256: string;
+      publicKey: string; nonce: string;
+    }): Promise<CapturedDraft> {
+      const bytes = await send({ operation: "capture", scope });
+      try {
+        const response = captureEnvelope.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+        const { siteCapture } = response;
+        verifySiteCaptureProof(siteCapture, { ...scope, taskArn: scope.ownerTaskArn,
+          publicKey: expected.publicKey, nonce: expected.nonce });
+        const draftBytes = Buffer.from(response.draftCheckpoint, "base64url");
+        try {
+          const draftCheckpoint = decodeHostedHandoff(draftBytes, {
+            candidateId: scope.candidateId, runId: expected.runId, job: expected.job, employerHost: scope.siteHost,
+          });
+          if (draftCheckpoint.formUrl !== expected.formUrl || draftCheckpoint.resumeSha256 !== expected.resumeSha256
+            || draftCheckpoint.capturedAt !== siteCapture.capturedAt
+            || !isDeepStrictEqual(draftCheckpoint.browserState, siteCapture.browserState)) {
+            throw new Error("Captured form does not match the approved draft");
+          }
+          return { siteCapture, draftCheckpoint };
+        } finally { draftBytes.fill(0); }
+      } finally { bytes.fill(0); }
+    },
     async fixtureDraft(scope: SiteBrowserRelayScope): Promise<string> {
       const bytes = await send({ operation: "fixture-draft", scope });
       try { return z.strictObject({ value: z.string().max(1024) }).parse(JSON.parse(bytes.toString("utf8"))).value; }
@@ -96,6 +137,7 @@ export function createPrivateSiteBrowserServer(config: {
   owner: {
     screen(scope: SiteBrowserRelayScope): Promise<Uint8Array>;
     fixtureDraft?(scope: SiteBrowserRelayScope): Promise<string>;
+    capture?(scope: SiteBrowserRelayScope): Promise<CapturedDraft>;
     input(scope: SiteBrowserRelayScope, command: SiteBrowserInput): Promise<void>;
   };
 }) {
@@ -129,6 +171,22 @@ export function createPrivateSiteBrowserServer(config: {
         const value = await config.owner.fixtureDraft?.(parsed.scope);
         if (typeof value !== "string" || value.length > 1024) throw new Error("Fixture draft is unavailable");
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ value }));
+        return;
+      }
+      if (parsed.operation === "capture") {
+        const capture = await config.owner.capture?.(parsed.scope);
+        if (!capture) throw new Error("Site capture is unavailable");
+        const draft = encodeHostedHandoff(capture.draftCheckpoint);
+        try {
+          const payload = Buffer.from(JSON.stringify({ siteCapture: capture.siteCapture,
+            draftCheckpoint: draft.toString("base64url") }), "utf8");
+          if (payload.byteLength > maxCaptureBytes) {
+            payload.fill(0);
+            throw new Error("Site capture is oversized");
+          }
+          res.once("close", () => payload.fill(0));
+          res.writeHead(200, { "content-type": "application/json" }).end(payload);
+        } finally { draft.fill(0); }
         return;
       }
       const image = await config.owner.screen(parsed.scope);
