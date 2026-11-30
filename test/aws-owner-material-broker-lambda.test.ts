@@ -40,7 +40,8 @@ const config = { region: "us-east-1", ledgerTable: "openapply-staging-run-ledger
   clusterArn: "arn:aws:ecs:us-east-1:123456789012:cluster/reviewed",
   reviewedClusterArn: "arn:aws:ecs:us-east-1:123456789012:cluster/reviewed",
   privateVpceId: "vpce-a1b2c3", signingSecretArn: secretArn,
-  attestedBy: "owner-1", ownerPublicKeyPem: publicPem };
+  attestedBy: "owner-1", ownerPublicKeyPem: publicPem,
+  reviewerPublicKeys: new Map([["reviewer-1", publicPem]]) };
 const question = { name: "first_name", id: "first_name", kind: "text" as const,
   inputType: "text", multiple: false, accept: null, group: null,
   label: "First name", question: "First name", required: true,
@@ -80,10 +81,22 @@ const rows: Record<string, unknown> = {
 };
 function fake(overrides: Record<string, unknown> = {}) {
   const plaintext = Buffer.from("fictional approved profile");
+  const run = { candidateId, runId, profileArtifactId: artifactId,
+    jobKey, leadId, leaseToken, consentVersion: 1,
+    subjectId: "fictional-subject", receiptArtifactId:
+      "66666666-6666-4666-8666-666666666666", job,
+    postUrl: `${postingUrl}/apply` };
   return { db: { send: vi.fn(async (command: GetCommand) => ({
     Item: { ...rows, ...overrides }[String(command.input.Key?.sk)],
   })) }, plaintext,
-  readProfile: vi.fn(async () => plaintext),
+  vault: { read: vi.fn(async () => plaintext),
+    putProviderInputs: vi.fn(async (_candidateId: string, _runId: string,
+      _artifactId: string, _bytes: Buffer) => {}),
+    putVerifiedJobPdf: vi.fn(async (_candidateId: string, _runId: string,
+      _artifactId: string, _bytes: Buffer) => {}) },
+  ledger: { loadCurrentRun: vi.fn(async () => run),
+    reserveProviderAttempt: vi.fn(async () => {}),
+    commitProviderMaterials: vi.fn(async () => {}) },
   hasActivePaidAccess: vi.fn(async () => true),
   readSigningSecret: vi.fn(async () => privatePem) };
 }
@@ -130,6 +143,61 @@ describe("disabled owner material Lambda route dispatch", () => {
     expect(ports.readSigningSecret).not.toHaveBeenCalled();
   });
 
+  it("loads the run and exact lead, then reserves and conditionally commits through the ledger", async () => {
+    const ports = fake();
+    const request = (operation: Record<string, unknown>) => ({ ...readEvent,
+      body: JSON.stringify({ candidateId, runId, leaseToken, taskArn, ...operation }) });
+    expect((await handleAwsOwnerMaterialBrokerLambda(request({ kind: "load-run" }),
+      config, ports as never, 1_999)).statusCode).toBe(200);
+    const leadResult = await handleAwsOwnerMaterialBrokerLambda(request({ kind: "read-lead" }),
+      config, ports as never, 1_999);
+    expect(JSON.parse(leadResult.body).result.leadId).toBe(leadId);
+    const record = { attestationId: "77777777-7777-4777-8777-777777777777",
+      candidateId, runId, leaseToken, jobKey, leadId };
+    const reserved = await handleAwsOwnerMaterialBrokerLambda(request({
+      kind: "reserve-attempt", record, captureArtifactId: artifactId }),
+    config, ports as never, 1_999);
+    expect(reserved.statusCode).toBe(200);
+    expect(ports.ledger.reserveProviderAttempt)
+      .toHaveBeenCalledWith(record, artifactId);
+    const committed = await handleAwsOwnerMaterialBrokerLambda(request({
+      kind: "commit-materials", record, captureArtifactId: artifactId,
+      materialsSha256: "c".repeat(64) }), config, ports as never, 1_999);
+    expect(committed.statusCode).toBe(200);
+    expect(ports.ledger.commitProviderMaterials)
+      .toHaveBeenCalledWith(record, artifactId, "c".repeat(64));
+    const changed = await handleAwsOwnerMaterialBrokerLambda(request({
+      kind: "reserve-attempt", record: { ...record,
+        leaseToken: "88888888-8888-4888-8888-888888888888" },
+      captureArtifactId: artifactId }), config, ports as never, 1_999);
+    expect(changed.statusCode).toBe(403);
+    expect(ports.ledger.reserveProviderAttempt).toHaveBeenCalledTimes(1);
+  });
+
+  it("creates encrypted inputs only after a matching pending attempt", async () => {
+    const attestationId = "77777777-7777-4777-8777-777777777777";
+    const attemptKey = `PROVIDER_INPUTS_ATTEMPT#${runId}#${attestationId}`;
+    const attempt = { candidateId, runId, leaseToken, attestationId,
+      captureArtifactId: artifactId, state: "pending", expiresAtEpoch: 2_000 };
+    const ports = fake({ [attemptKey]: attempt });
+    const operation = { kind: "create-provider-inputs", candidateId, runId,
+      leaseToken, taskArn, attestationId, artifactId,
+      objectKey: `candidates/${candidateId}/runs/${runId}/provider-inputs/${artifactId}`,
+      encryptionContext: { application: "openapply", version: "1",
+        candidateId, artifactId, purpose: "provider-inputs" },
+      bytesBase64: Buffer.from("fictional signed capture").toString("base64") };
+    const request = { ...readEvent, body: JSON.stringify(operation) };
+    expect((await handleAwsOwnerMaterialBrokerLambda(request, config,
+      ports as never, 1_999)).statusCode).toBe(200);
+    expect(ports.vault.putProviderInputs).toHaveBeenCalledOnce();
+    const supplied = ports.vault.putProviderInputs.mock.calls[0]?.[3] as Buffer;
+    expect(supplied.every(byte => byte === 0)).toBe(true);
+    const expired = fake({ [attemptKey]: { ...attempt, expiresAtEpoch: 1_999 } });
+    expect((await handleAwsOwnerMaterialBrokerLambda(request, config,
+      expired as never, 1_999)).statusCode).toBe(403);
+    expect(expired.vault.putProviderInputs).not.toHaveBeenCalled();
+  });
+
   it("rejects old authorization, route confusion, and revocation before secret access", async () => {
     const cases = [
       { ...signEvent, path: signEvent.path.replace("/sign/", "/authorize/") },
@@ -160,7 +228,9 @@ describe("disabled owner material Lambda route dispatch", () => {
       MATERIAL_CLUSTER_ARN: config.clusterArn,
       PRIVATE_EXECUTE_API_VPCE_ID: config.privateVpceId,
       SIGNING_SECRET_ARN: secretArn, OWNER_ATTESTER_ID: "owner-1",
-      OWNER_PUBLIC_KEY_PEM_BASE64: Buffer.from(publicPem).toString("base64") };
+      OWNER_PUBLIC_KEY_PEM_BASE64: Buffer.from(publicPem).toString("base64"),
+      REVIEWER_PUBLIC_KEYS_BASE64: Buffer.from(JSON.stringify({
+        "reviewer-1": publicPem })).toString("base64") };
     expect(ownerMaterialLambdaConfig(env).ownerPublicKeyPem).toBe(publicPem);
     expect(() => ownerMaterialLambdaConfig({ ...env,
       OPENAPPLY_OWNER_MATERIAL_BROKER_ENABLED: "0" })).toThrow();

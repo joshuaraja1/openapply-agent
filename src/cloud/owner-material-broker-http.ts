@@ -6,7 +6,7 @@ import { authorizeOwnerMaterialOperation, type OwnerMaterialBrokerBinding,
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const roleArn = /^arn:(aws[a-z-]*):iam::(\d{12}):role\/([A-Za-z0-9+=,.@_-]+)$/;
-const MAX_REQUEST_BYTES = 8_192;
+const MAX_REQUEST_BYTES = 3_000_000;
 
 export interface OwnerMaterialBrokerEvent {
   httpMethod?: unknown;
@@ -27,7 +27,8 @@ export interface OwnerMaterialBrokerHttpPorts {
   loadCurrentBinding(candidateId: string, runId: string,
     authenticatedTaskArn: string): Promise<OwnerMaterialBrokerBinding | null>;
   /** Implements only named, tenant-scoped operations; never a generic AWS proxy. */
-  execute(operation: Readonly<OwnerMaterialBrokerOperation>): Promise<unknown>;
+  execute(operation: Readonly<OwnerMaterialBrokerOperation>,
+    binding: Readonly<OwnerMaterialBrokerBinding>): Promise<unknown>;
 }
 
 export interface OwnerMaterialBrokerResponse {
@@ -74,7 +75,7 @@ export async function handleOwnerMaterialBrokerOperation(event: OwnerMaterialBro
       || operation.candidateId !== candidateId.data
       || operation.runId !== runId.data) return response(403);
     const allowed = authorizeOwnerMaterialOperation(binding, operation, nowEpoch);
-    const result = await ports.execute(allowed);
+    const result = await ports.execute(allowed, binding);
     const encoded = JSON.stringify({ result });
     if (Buffer.byteLength(encoded, "utf8") > 1_048_576) return response(502);
     return response(200, encoded);

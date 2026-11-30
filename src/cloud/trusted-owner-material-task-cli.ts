@@ -12,6 +12,8 @@ import { validatePrivateGreenhouseReadConfig }
   from "./signed-private-greenhouse-read-client.js";
 import { signOwnerMaterialCapture }
   from "./private-owner-material-authorization.js";
+import { createBrokeredOwnerMaterialDataPorts }
+  from "./signed-owner-material-broker-client.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const definitionArnPattern = /^arn:(aws[a-z-]*):ecs:([a-z0-9-]+):(\d{12}):task-definition\/([A-Za-z0-9_-]+):(\d+)$/;
@@ -60,7 +62,8 @@ export interface TrustedOwnerMaterialTaskEnvironment {
   metadataTaskUrl: string;
   expectedTaskDefinitionArn: string;
   expectedClusterArn: string;
-  config: Omit<AwsTrustedOwnerMaterialConfig, "ownerPrivateKeyPem" | "signCapture">;
+  config: Omit<AwsTrustedOwnerMaterialConfig,
+    "ownerPrivateKeyPem" | "signCapture" | "brokeredData">;
 }
 
 export function trustedOwnerMaterialEnvironment(env: NodeJS.ProcessEnv):
@@ -151,6 +154,9 @@ export async function runTrustedOwnerMaterialTask(
     expectedClusterArn: input.expectedClusterArn,
     metadataTaskUrl: input.metadataTaskUrl }, ports.metadataFetch);
   const config: AwsTrustedOwnerMaterialConfig = { ...input.config,
+    brokeredData: createBrokeredOwnerMaterialDataPorts(input.config.privateRead!,
+      { candidateId: input.candidateId, runId: input.runId,
+        leaseToken: input.leaseToken, taskArn }),
     signCapture: payload => (ports.signCapture ?? signOwnerMaterialCapture)(
       input.config.privateBroker!, { candidateId: input.candidateId, runId: input.runId,
         leaseToken: input.leaseToken, taskArn,

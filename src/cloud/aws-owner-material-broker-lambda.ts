@@ -5,8 +5,10 @@ import { SecretsManagerClient, GetSecretValueCommand }
 import { createPublicKey } from "node:crypto";
 import { z } from "zod";
 import { createAwsOwnerMaterialBrokerReadPorts,
-  handleAwsOwnerMaterialBrokerRead, type OwnerMaterialBrokerReadConfig,
-  type OwnerMaterialBrokerReadPorts } from "./aws-owner-material-broker-read.js";
+  type OwnerMaterialBrokerReadConfig } from "./aws-owner-material-broker-read.js";
+import { createAwsOwnerMaterialBrokerDataPorts,
+  handleAwsOwnerMaterialBrokerData, type OwnerMaterialBrokerDataPorts }
+  from "./aws-owner-material-broker-data.js";
 import { handleOwnerMaterialSign, type MaterialSigningConfig }
   from "./private-owner-material-authorization.js";
 
@@ -17,9 +19,11 @@ const allowedTable = z.literal("openapply-staging-run-ledger");
 const requestPath = /^\/owner-material\/(sign|operation)\/([0-9a-f-]{36})\/([0-9a-f-]{36})$/;
 
 export interface OwnerMaterialLambdaConfig extends OwnerMaterialBrokerReadConfig,
-  MaterialSigningConfig {}
+  MaterialSigningConfig {
+  reviewerPublicKeys: ReadonlyMap<string, string>;
+}
 
-export interface OwnerMaterialLambdaPorts extends OwnerMaterialBrokerReadPorts {
+export interface OwnerMaterialLambdaPorts extends OwnerMaterialBrokerDataPorts {
   readSigningSecret(arn: string): Promise<string>;
   close?(): void;
 }
@@ -57,7 +61,7 @@ export async function handleAwsOwnerMaterialBrokerLambda(event: OwnerMaterialLam
     return handleOwnerMaterialSign(event, ports.db, config,
       ports.readSigningSecret, ports.hasActivePaidAccess, nowEpoch);
   }
-  return handleAwsOwnerMaterialBrokerRead(event, config, ports, nowEpoch);
+  return handleAwsOwnerMaterialBrokerData(event, config, ports, nowEpoch);
 }
 
 /** Fail closed when the disabled template has no exact configuration. */
@@ -66,6 +70,15 @@ export function ownerMaterialLambdaConfig(env: NodeJS.ProcessEnv): OwnerMaterial
     throw new Error("Owner material broker is disabled");
   const publicPem = Buffer.from(env.OWNER_PUBLIC_KEY_PEM_BASE64 ?? "", "base64")
     .toString("utf8");
+  let reviewerPublicKeys: Map<string, string>;
+  try {
+    const raw: unknown = JSON.parse(Buffer.from(env.REVIEWER_PUBLIC_KEYS_BASE64 ?? "",
+      "base64").toString("utf8"));
+    const parsed = z.record(attester, z.string().min(1)).parse(raw);
+    reviewerPublicKeys = new Map(Object.entries(parsed));
+    if (!reviewerPublicKeys.size || [...reviewerPublicKeys.values()].some(pem =>
+      createPublicKey(pem).asymmetricKeyType !== "ed25519")) throw new Error();
+  } catch { throw new Error("Reviewer public keys are unavailable"); }
   const config = {
     region: z.string().regex(/^[a-z]{2}-[a-z]+-\d$/).parse(env.AWS_REGION),
     ledgerTable: allowedTable.parse(env.RUN_LEDGER_TABLE_NAME),
@@ -82,7 +95,8 @@ export function ownerMaterialLambdaConfig(env: NodeJS.ProcessEnv): OwnerMaterial
   };
   if (createPublicKey(publicPem).asymmetricKeyType !== "ed25519")
     throw new Error("Owner material public key is unavailable");
-  return { ...config, reviewedTaskRoleArn: config.taskRoleArn,
+  return { ...config, reviewerPublicKeys,
+    reviewedTaskRoleArn: config.taskRoleArn,
     reviewedTaskDefinitionArn: config.taskDefinitionArn,
     reviewedClusterArn: config.clusterArn };
 }
@@ -92,8 +106,11 @@ export function ownerMaterialLambdaConfig(env: NodeJS.ProcessEnv): OwnerMaterial
 export async function handler(event: OwnerMaterialLambdaEvent) {
   const config = ownerMaterialLambdaConfig(process.env);
   const base = createAwsOwnerMaterialBrokerReadPorts(config);
+  const data = createAwsOwnerMaterialBrokerDataPorts(config, config.reviewerPublicKeys,
+    new Map([[config.attestedBy, config.ownerPublicKeyPem]]),
+    base.hasActivePaidAccess);
   const secrets = new SecretsManagerClient({ region: config.region });
-  const ports: OwnerMaterialLambdaPorts = { ...base,
+  const ports: OwnerMaterialLambdaPorts = { ...data,
     readSigningSecret: async secretArn => {
       if (secretArn !== config.signingSecretArn)
         throw new Error("Owner signing identity unavailable");
@@ -105,5 +122,5 @@ export async function handler(event: OwnerMaterialLambdaEvent) {
     },
   };
   try { return await handleAwsOwnerMaterialBrokerLambda(event, config, ports); }
-  finally { base.close(); secrets.destroy(); }
+  finally { data.close?.(); base.close(); secrets.destroy(); }
 }
