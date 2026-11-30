@@ -6,12 +6,21 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
+  EnableMaterialOwnerRead:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
   VpcId: { Type: String, Default: '' }
   ReviewedTaskSubnetId: { Type: String, Default: '' }
   ReviewedTaskSecurityGroupId: { Type: String, Default: '' }
   GatewayNatSubnetId: { Type: String, Default: '' }
   ReviewedTaskRoleArn: { Type: String, Default: '' }
   ReviewedTaskDefinitionArn: { Type: String, Default: '' }
+  MaterialTaskRoleArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]+$'
+  MaterialTaskDefinitionArn: { Type: String, Default: '' }
   ReviewedClusterArn: { Type: String, Default: '' }
   ReviewedOperatorIds: { Type: String, Default: '' }
   RunLedgerTableName:
@@ -26,6 +35,9 @@ Parameters:
 
 Conditions:
   Enabled: !Equals [!Ref EnableTrustedRead, 'true']
+  MaterialReadEnabled: !And
+    - !Condition Enabled
+    - !Equals [!Ref EnableMaterialOwnerRead, 'true']
 
 Rules:
   EnabledConfiguration:
@@ -57,6 +69,13 @@ Rules:
         AssertDescription: Reviewed Lambda artifact version is required.
       - Assert: !Not [!Equals [!Ref ReviewedLambdaZipSha256, '']]
         AssertDescription: Reviewed Lambda ZIP digest is required.
+  MaterialConfiguration:
+    RuleCondition: !Equals [!Ref EnableMaterialOwnerRead, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref MaterialTaskRoleArn, '']]
+        AssertDescription: Exact material task role is required.
+      - Assert: !Not [!Equals [!Ref MaterialTaskDefinitionArn, '']]
+        AssertDescription: Exact material task definition is required.
 
 Resources:
   ApiEndpointSecurityGroup:
@@ -100,6 +119,11 @@ Resources:
             Principal: { AWS: !Ref ReviewedTaskRoleArn }
             Action: execute-api:Invoke
             Resource: '*'
+          - !If
+            - MaterialReadEnabled
+            - { Effect: Allow, Principal: { AWS: !Ref MaterialTaskRoleArn },
+                Action: execute-api:Invoke, Resource: '*' }
+            - !Ref 'AWS::NoValue'
 
   ReadLambdaSecurityGroup:
     Type: AWS::EC2::SecurityGroup
@@ -172,6 +196,9 @@ Resources:
           REVIEWED_CLUSTER_ARN: !Ref ReviewedClusterArn
           PRIVATE_EXECUTE_API_VPCE_ID: !Ref PrivateApiEndpoint
           REVIEWED_OPERATOR_IDS: !Ref ReviewedOperatorIds
+          MATERIAL_OWNER_READ_ENABLED: !If [MaterialReadEnabled, '1', '0']
+          MATERIAL_TASK_ROLE_ARN: !If [MaterialReadEnabled, !Ref MaterialTaskRoleArn, '']
+          MATERIAL_TASK_DEFINITION_ARN: !If [MaterialReadEnabled, !Ref MaterialTaskDefinitionArn, '']
 
   PrivateApi:
     Type: AWS::ApiGateway::RestApi
@@ -191,6 +218,16 @@ Resources:
             Condition:
               StringEquals:
                 aws:SourceVpce: !Ref PrivateApiEndpoint
+          - !If
+            - MaterialReadEnabled
+            - Effect: Allow
+              Principal: { AWS: !Ref MaterialTaskRoleArn }
+              Action: execute-api:Invoke
+              Resource: execute-api:/*
+              Condition:
+                StringEquals:
+                  aws:SourceVpce: !Ref PrivateApiEndpoint
+            - !Ref 'AWS::NoValue'
 
   GreenhouseResource:
     Type: AWS::ApiGateway::Resource
@@ -222,7 +259,7 @@ Resources:
       ResourceId: !Ref RunResource
       HttpMethod: GET
       AuthorizationType: AWS_IAM
-      RequestParameters: { method.request.querystring.leaseToken: true }
+      RequestParameters: { method.request.header.x-openapply-lease-token: true }
       Integration:
         Type: AWS_PROXY
         IntegrationHttpMethod: POST
@@ -235,7 +272,7 @@ Resources:
       ResourceId: !Ref RunResource
       HttpMethod: HEAD
       AuthorizationType: AWS_IAM
-      RequestParameters: { method.request.querystring.leaseToken: true }
+      RequestParameters: { method.request.header.x-openapply-lease-token: true }
       Integration:
         Type: AWS_PROXY
         IntegrationHttpMethod: POST
@@ -266,10 +303,32 @@ Resources:
               - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateApi}/staging/GET/greenhouse/*/*'
               - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateApi}/staging/HEAD/greenhouse/*/*'
 
-  ReadDeployment:
+  MaterialReadInvokePolicy:
+    Type: AWS::IAM::Policy
+    Condition: MaterialReadEnabled
+    Properties:
+      PolicyName: InvokeExactPrivateGreenhouseMaterialRead
+      Roles:
+        - !Select [1, !Split ['/', !Ref MaterialTaskRoleArn]]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: execute-api:Invoke
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateApi}/staging/GET/greenhouse/*/*'
+              - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateApi}/staging/HEAD/greenhouse/*/*'
+
+  ReadDeploymentLeaseHeaderV2:
     Type: AWS::ApiGateway::Deployment
     Condition: Enabled
     DependsOn: [ReadGet, ReadHead]
+    Properties:
+      RestApiId: !Ref PrivateApi
+  ReadDeploymentMaterialV1:
+    Type: AWS::ApiGateway::Deployment
+    Condition: MaterialReadEnabled
+    DependsOn: [PrivateApi, ReadGet, ReadHead]
     Properties:
       RestApiId: !Ref PrivateApi
   ReadStage:
@@ -278,7 +337,8 @@ Resources:
     Properties:
       StageName: staging
       RestApiId: !Ref PrivateApi
-      DeploymentId: !Ref ReadDeployment
+      DeploymentId: !If [MaterialReadEnabled, !Ref ReadDeploymentMaterialV1,
+        !Ref ReadDeploymentLeaseHeaderV2]
       MethodSettings:
         - { ResourcePath: '/*', HttpMethod: '*', ThrottlingBurstLimit: 2, ThrottlingRateLimit: 1,
             MetricsEnabled: true }

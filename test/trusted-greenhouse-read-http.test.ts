@@ -56,6 +56,34 @@ describe("private Greenhouse read adapter", () => {
         realSubmission: true } }) } as unknown as typeof db, config)).toBeNull();
   });
 
+  it("accepts only an explicitly enabled exact material task role, definition and row", async () => {
+    const materialRole = "arn:aws:iam::123456789012:role/openapply-material-task";
+    const materialDefinition = taskDefinitionArn.replace("openapply-reviewed:7",
+      "openapply-material:9");
+    const materialConfig = { ...config, materialTaskRoleArn: materialRole,
+      materialTaskDefinitionArn: materialDefinition };
+    const materialEvent = { ...event, requestContext: { identity: {
+      vpceId: config.privateVpceId,
+      userArn: `arn:aws:sts::123456789012:assumed-role/openapply-material-task/${taskId}`,
+    } } };
+    const materialRow = { ...task, purpose: "provider-material",
+      taskRoleArn: materialRole, taskDefinitionArn: materialDefinition };
+    const materialDb = { send: async () => ({ Item: materialRow }) } as unknown as typeof db;
+    expect(await authenticatePrivateReadCaller(materialEvent, candidateId, runId,
+      materialDb, config)).toBeNull();
+    expect(await authenticatePrivateReadCaller(materialEvent, candidateId, runId,
+      materialDb, materialConfig)).toEqual({ candidateId, runId, taskArn,
+      taskDefinitionArn: materialDefinition });
+    for (const changed of [
+      { ...materialRow, purpose: "provider-read" },
+      { ...materialRow, taskDefinitionArn },
+      { ...materialRow, taskRoleArn: roleArn },
+      { ...materialRow, expiresAt: 0 },
+    ]) expect(await authenticatePrivateReadCaller(materialEvent, candidateId, runId,
+      { send: async () => ({ Item: changed }) } as unknown as typeof db,
+      materialConfig)).toBeNull();
+  });
+
   it.each([
     ["wrong endpoint", { ...event, requestContext: { identity: { ...event.requestContext?.identity,
       vpceId: "vpce-bad" } } }, task],

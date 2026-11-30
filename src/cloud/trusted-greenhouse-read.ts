@@ -24,7 +24,7 @@ const runRow = z.object({ candidateId: uuid, runId: uuid, subjectId: z.string().
 const taskRow = z.object({ candidateId: uuid, runId: uuid, state: z.literal("started"),
   realSubmission: z.literal(true), taskDefinitionArn: taskArn, taskArn: taskInstanceArn });
 const ownerTaskRow = z.object({ candidateId: uuid, runId: uuid,
-  state: z.literal("started"), purpose: z.literal("provider-read"),
+  state: z.literal("started"), purpose: z.enum(["provider-read", "provider-material"]),
   leaseToken: uuid, jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/),
   leadId: uuid, consentVersion: z.number().int().positive(),
   taskDefinitionArn: taskArn, taskRoleArn, taskArn: taskInstanceArn,
@@ -82,11 +82,14 @@ export class DynamoTrustedGreenhouseReadBinding {
     private readonly ledgerTable: string, private readonly entitlementTable: string,
     private readonly reviewedOwnerTaskArn: string, private readonly reviewedOwnerRoleArn: string,
     private readonly reviewerIds: readonly string[],
-    private readonly now: () => number = Date.now) {
+    private readonly now: () => number = Date.now,
+    private readonly materialOwner?: { taskDefinitionArn: string; taskRoleArn: string }) {
     if (ledgerTable !== "openapply-staging-run-ledger" || !entitlementTable.trim()
       || !taskArn.safeParse(reviewedOwnerTaskArn).success
       || !taskRoleArn.safeParse(reviewedOwnerRoleArn).success || reviewerIds.length < 1
-      || reviewerIds.some(id => !reviewerArn.safeParse(id).success)) {
+      || reviewerIds.some(id => !reviewerArn.safeParse(id).success)
+      || (materialOwner && (!taskArn.safeParse(materialOwner.taskDefinitionArn).success
+        || !taskRoleArn.safeParse(materialOwner.taskRoleArn).success))) {
       throw new Error("Trusted read binding unavailable");
     }
   }
@@ -129,18 +132,21 @@ export class DynamoTrustedGreenhouseReadBinding {
       || !lease.success || !permit.success || !lead.success) return null;
     const p = permit.data;
     const l = lead.data;
-    if (task.data.candidateId !== candidateId || task.data.runId !== runId
+    const expectedOwner = ownerTask.success && ownerTask.data.purpose === "provider-material"
+      ? this.materialOwner : { taskDefinitionArn: this.reviewedOwnerTaskArn,
+        taskRoleArn: this.reviewedOwnerRoleArn };
+    if (!expectedOwner || task.data.candidateId !== candidateId || task.data.runId !== runId
       || ownerTask.data.candidateId !== candidateId
       || ownerTask.data.runId !== runId
-      || ownerTask.data.taskDefinitionArn !== this.reviewedOwnerTaskArn
-      || ownerTask.data.taskRoleArn !== this.reviewedOwnerRoleArn
+      || ownerTask.data.taskDefinitionArn !== expectedOwner.taskDefinitionArn
+      || ownerTask.data.taskRoleArn !== expectedOwner.taskRoleArn
       || ownerTask.data.taskArn !== callerTaskArn
       || ownerTask.data.expiresAt <= nowEpoch
       || ownerTask.data.leaseToken !== leaseToken
       || ownerTask.data.jobKey !== identity.jobKey
       || ownerTask.data.leadId !== identity.leadId
       || ownerTask.data.consentVersion !== identity.consentVersion
-      || task.data.taskDefinitionArn === this.reviewedOwnerTaskArn
+      || task.data.taskDefinitionArn === expectedOwner.taskDefinitionArn
       || task.data.taskArn === callerTaskArn
       || consent.data.runId !== runId || consent.data.version !== identity.consentVersion
       || dispatch.data.candidateId !== candidateId || dispatch.data.runId !== runId
@@ -170,7 +176,7 @@ export class DynamoTrustedGreenhouseReadBinding {
         `ENTITLEMENT#${access.kind}#${access.sourceId}`);
       if (selected.length !== 1 || selected[0]?.pk !== `SUBJECT#${identity.subjectId}`) return null;
       return { candidateId, runId, subjectId: identity.subjectId, leaseToken,
-        taskDefinitionArn: this.reviewedOwnerTaskArn, taskArn: callerTaskArn,
+        taskDefinitionArn: expectedOwner.taskDefinitionArn, taskArn: callerTaskArn,
         jobKey: identity.jobKey,
         leadId: identity.leadId, postingUrl: l.canonicalUrl,
         reviewedLeadFingerprint: p.reviewedLeadFingerprint,

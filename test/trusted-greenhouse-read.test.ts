@@ -83,6 +83,30 @@ function ledgerFixture() {
 }
 
 describe("trusted Greenhouse posting read binding", () => {
+  it("binds a separately allowed provider-material task without changing the exact job", async () => {
+    const f = ledgerFixture();
+    const materialDefinition = ownerTaskDefinitionArn.replace("owner-read:2", "owner-material:9");
+    const materialRole = ownerTaskRoleArn.replace("owner-read", "owner-material");
+    f.patch(pk, `OWNER_TASK#${runId}`, { purpose: "provider-material",
+      taskDefinitionArn: materialDefinition, taskRoleArn: materialRole });
+    const reader = new DynamoTrustedGreenhouseReadBinding(
+      { send: f.send } as unknown as DynamoDBDocumentClient,
+      "openapply-staging-run-ledger", "openapply-staging-entitlements",
+      ownerTaskDefinitionArn, ownerTaskRoleArn, [reviewer], () => nowEpoch * 1000,
+      { taskDefinitionArn: materialDefinition, taskRoleArn: materialRole });
+    await expect(reader.load(candidateId, runId, leaseToken, ownerTaskInstanceArn))
+      .resolves.toMatchObject({ taskDefinitionArn: materialDefinition,
+        taskArn: ownerTaskInstanceArn, jobKey, leadId, leaseToken });
+    const oldReader = new DynamoTrustedGreenhouseReadBinding(
+      { send: f.send } as unknown as DynamoDBDocumentClient,
+      "openapply-staging-run-ledger", "openapply-staging-entitlements",
+      ownerTaskDefinitionArn, ownerTaskRoleArn, [reviewer], () => nowEpoch * 1000);
+    await expect(oldReader.load(candidateId, runId, leaseToken, ownerTaskInstanceArn))
+      .resolves.toBeNull();
+    f.patch(pk, "LEASE", { ownerToken: runId });
+    await expect(reader.load(candidateId, runId, leaseToken, ownerTaskInstanceArn))
+      .resolves.toBeNull();
+  });
   it("binds the reviewed task, exact official job, permit, lease and paid row", async () => {
     const f = ledgerFixture();
     await expect(f.load()).resolves.toMatchObject({ candidateId, runId, leaseToken,
