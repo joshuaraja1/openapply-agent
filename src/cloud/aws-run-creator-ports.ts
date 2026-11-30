@@ -21,6 +21,7 @@ const runSchema = z.object({ pk: z.string(), sk: z.string().startsWith("RUN#"),
   candidateId: uuid, runId: uuid, subjectId: z.string(), leadId: uuid,
   job: leadSchema.shape.job, jobKey: z.string(), profileArtifactId: uuid,
   reviewedFromRunId: uuid.optional(),
+  recoveredFromRunId: uuid.optional(),
   consentVersion: z.literal(1), policyVersion: z.literal("v1"), createdAt: z.string() });
 const consentSchema = z.object({ pk: z.string(), sk: z.string().startsWith("CONSENT#"),
   runId: uuid, version: z.literal(1), state: z.literal("granted"),
@@ -68,6 +69,24 @@ export class DynamoTrustedRunCreator {
     return row;
   }
 
+  async loadCrashedRun(candidateId: string, runId: string): Promise<{
+    candidateId: string; runId: string; subjectId: string; leadId: string;
+    profileArtifactId: string; job: VerifiedOfficialLead["job"];
+  }> {
+    const id = uuid.parse(candidateId).toLowerCase();
+    const run = uuid.parse(runId).toLowerCase();
+    const key = { pk: `CANDIDATE#${id}`, sk: `RUN#${run}` };
+    const raw = (await this.db.send(new GetCommand({ TableName: this.table,
+      Key: key, ConsistentRead: true }))).Item;
+    const parsed = runSchema.parse(raw);
+    if (parsed.pk !== key.pk || parsed.sk !== key.sk
+      || parsed.candidateId !== id || parsed.runId !== run
+      || parsed.jobKey !== officialJobKey(parsed.job)) {
+      throw new RunInputsUnavailableError("Crashed run unavailable");
+    }
+    return parsed;
+  }
+
   async profileObjectExists(candidateId: string, artifactId: string): Promise<boolean> {
     try {
       const result = await this.s3.send(new HeadObjectCommand({ Bucket: this.bucket,
@@ -82,7 +101,9 @@ export class DynamoTrustedRunCreator {
 
   async createOrGet(record: TrustedRunRecord, lead: VerifiedOfficialLead,
     nowEpoch: number, reviewedFrom?: { blockedRunId: string;
-      oldProfileArtifactId: string }): Promise<"created" | "existing"> {
+      oldProfileArtifactId: string }, crashFrom?: { crashedRunId: string;
+      profileArtifactId: string }): Promise<"created" | "existing"> {
+    if (reviewedFrom && crashFrom) throw new Error("Conflicting retry sources");
     const pk = `CANDIDATE#${uuid.parse(record.candidateId).toLowerCase()}`;
     const runKey = { pk, sk: `RUN#${record.runId}` };
     const consentKey = { pk, sk: runConsentKey(record.runId) };
@@ -128,8 +149,59 @@ export class DynamoTrustedRunCreator {
             Key: { pk, sk: "ACTIVE_TASK" },
             ConditionExpression: "attribute_not_exists(pk)" } },
         ] : []),
+        ...(crashFrom ? [
+          { Update: { TableName: this.table,
+            Key: { pk, sk: `DISPATCH#${uuid.parse(crashFrom.crashedRunId)}` },
+            UpdateExpression: "SET #state=:blocked, recoveryRunId=:newRun, recoveryReason=:reason REMOVE gsi1pk, gsi1sk",
+            ConditionExpression: "(#state=:launched OR #state=:queued OR #state=:reconcile) AND candidateId=:candidate AND runId=:oldRun AND attribute_not_exists(recoveryRunId)",
+            ExpressionAttributeNames: { "#state": "state" },
+            ExpressionAttributeValues: { ":blocked": "blocked", ":launched": "launched",
+              ":queued": "queued", ":reconcile": "needs_reconciliation",
+              ":oldRun": crashFrom.crashedRunId,
+              ":candidate": record.candidateId,
+              ":newRun": record.runId,
+              ":reason": "pre_intent_crash" } } },
+          { ConditionCheck: { TableName: this.table,
+            Key: { pk, sk: `RUN#${uuid.parse(crashFrom.crashedRunId)}` },
+            ConditionExpression: "candidateId=:candidate AND runId=:oldRun AND subjectId=:subject AND leadId=:lead AND profileArtifactId=:profile AND jobKey=:jobKey AND job=:job AND consentVersion=:version",
+            ExpressionAttributeValues: { ":candidate": record.candidateId,
+              ":oldRun": crashFrom.crashedRunId, ":subject": record.subjectId,
+              ":lead": record.leadId, ":profile": crashFrom.profileArtifactId,
+              ":jobKey": record.jobKey, ":job": record.job, ":version": 1 } } },
+          { ConditionCheck: { TableName: this.table,
+            Key: { pk, sk: runConsentKey(crashFrom.crashedRunId) },
+            ConditionExpression: "#state=:granted AND version=:version AND runId=:oldRun",
+            ExpressionAttributeNames: { "#state": "state" },
+            ExpressionAttributeValues: { ":granted": "granted", ":version": 1,
+              ":oldRun": crashFrom.crashedRunId } } },
+          { ConditionCheck: { TableName: this.table,
+            Key: { pk, sk: `TASK#${uuid.parse(crashFrom.crashedRunId)}` },
+            ConditionExpression: "#state=:stopped AND runId=:oldRun AND candidateId=:candidate AND realSubmission=:real",
+            ExpressionAttributeNames: { "#state": "state" },
+            ExpressionAttributeValues: { ":stopped": "stopped",
+              ":oldRun": crashFrom.crashedRunId, ":candidate": record.candidateId,
+              ":real": true } } },
+          { ConditionCheck: { TableName: this.table,
+            Key: { pk, sk: `OWNER_TASK#${uuid.parse(crashFrom.crashedRunId)}` },
+            ConditionExpression: "attribute_not_exists(pk) OR (#state=:stopped AND purpose=:purpose AND runId=:oldRun AND candidateId=:candidate)",
+            ExpressionAttributeNames: { "#state": "state" },
+            ExpressionAttributeValues: { ":stopped": "stopped",
+              ":purpose": "provider-material", ":oldRun": crashFrom.crashedRunId,
+              ":candidate": record.candidateId } } },
+          { ConditionCheck: { TableName: this.table,
+            Key: { pk, sk: "LEASE" },
+            ConditionExpression: "attribute_not_exists(pk) OR expiresAt<=:now",
+            ExpressionAttributeValues: { ":now": nowEpoch } } },
+          { ConditionCheck: { TableName: this.table,
+            Key: { pk, sk: officialJobKey(record.job) },
+            ConditionExpression: "attribute_not_exists(pk)" } },
+          { ConditionCheck: { TableName: this.table,
+            Key: { pk, sk: "ACTIVE_TASK" },
+            ConditionExpression: "attribute_not_exists(pk)" } },
+        ] : []),
         { Put: { TableName: this.table, Item: { ...runKey, ...record,
-          ...(reviewedFrom ? { reviewedFromRunId: uuid.parse(reviewedFrom.blockedRunId) } : {}) },
+          ...(reviewedFrom ? { reviewedFromRunId: uuid.parse(reviewedFrom.blockedRunId) } : {}),
+          ...(crashFrom ? { recoveredFromRunId: uuid.parse(crashFrom.crashedRunId) } : {}) },
           ConditionExpression: "attribute_not_exists(pk)" } },
         { Put: { TableName: this.table,
           Item: { ...consentKey, runId: record.runId, version: 1, state: "granted",
@@ -148,8 +220,8 @@ export class DynamoTrustedRunCreator {
         this.db.send(new GetCommand({ TableName: this.table, Key: consentKey, ConsistentRead: true })),
         this.db.send(new GetCommand({ TableName: this.table,
           Key: { pk, sk: "DELETED" }, ConsistentRead: true })),
-        reviewedFrom ? this.db.send(new GetCommand({ TableName: this.table,
-          Key: { pk, sk: `DISPATCH#${uuid.parse(reviewedFrom.blockedRunId)}` },
+        reviewedFrom || crashFrom ? this.db.send(new GetCommand({ TableName: this.table,
+          Key: { pk, sk: `DISPATCH#${uuid.parse(reviewedFrom?.blockedRunId ?? crashFrom!.crashedRunId)}` },
           ConsistentRead: true })) : Promise.resolve(undefined),
       ]);
       if (deleted.Item) throw new RunInputsUnavailableError("Candidate deleted");
@@ -157,7 +229,9 @@ export class DynamoTrustedRunCreator {
       const grant = consentSchema.safeParse(consent.Item);
       const same = existing.success && grant.success
         && (!reviewedFrom || priorReview?.Item?.reviewedRetryRunId === record.runId)
+        && (!crashFrom || priorReview?.Item?.recoveryRunId === record.runId)
         && existing.data.reviewedFromRunId === reviewedFrom?.blockedRunId
+        && existing.data.recoveredFromRunId === crashFrom?.crashedRunId
         && existing.data.pk === runKey.pk && existing.data.sk === runKey.sk
         && grant.data.pk === consentKey.pk && grant.data.sk === consentKey.sk
         && grant.data.runId === record.runId

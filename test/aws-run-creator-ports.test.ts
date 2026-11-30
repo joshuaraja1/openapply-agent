@@ -145,4 +145,89 @@ describe("Dynamo trusted run creator", () => {
       .rejects.toThrow();
     expect(linkedRun).toBe(runId);
   });
+
+  it("atomically fences a pre-intent crash and links a fresh run without copying materials", async () => {
+    const commands: (GetCommand | TransactWriteCommand)[] = [];
+    const { port } = fixture(async command => { commands.push(command); return {}; });
+    const crashedRunId = "00000000-0000-4000-8000-000000000009";
+    await port.createOrGet(record, lead, 1795651200, undefined,
+      { crashedRunId, profileArtifactId: artifactId });
+    const items = (commands[0] as TransactWriteCommand).input.TransactItems!;
+    expect(items).toHaveLength(13);
+    expect(items[3]?.Update).toMatchObject({ Key: { pk, sk: `DISPATCH#${crashedRunId}` },
+      ExpressionAttributeValues: { ":blocked": "blocked", ":newRun": runId,
+        ":reason": "pre_intent_crash" } });
+    expect(items[3]?.Update?.ConditionExpression).toContain("#state=:reconcile");
+    expect(items[3]?.Update?.ConditionExpression).toContain("#state=:queued");
+    expect(items[4]?.ConditionCheck?.Key).toEqual({ pk, sk: `RUN#${crashedRunId}` });
+    expect(items[5]?.ConditionCheck?.Key).toEqual({ pk, sk: `CONSENT#${crashedRunId}` });
+    expect(items[6]?.ConditionCheck?.Key).toEqual({ pk, sk: `TASK#${crashedRunId}` });
+    expect(items[6]?.ConditionCheck?.ExpressionAttributeValues?.[":stopped"])
+      .toBe("stopped");
+    expect(items[7]?.ConditionCheck?.Key).toEqual({ pk, sk: `OWNER_TASK#${crashedRunId}` });
+    expect(items[7]?.ConditionCheck?.ConditionExpression).toContain("#state=:stopped");
+    expect(items[8]?.ConditionCheck?.ConditionExpression).toContain("expiresAt<=:now");
+    expect(items[9]?.ConditionCheck?.Key).toEqual({ pk, sk: officialJobKey(job) });
+    expect(items[10]?.ConditionCheck?.Key).toEqual({ pk, sk: "ACTIVE_TASK" });
+    expect(items[11]?.Put?.Item).toMatchObject({ sk: `RUN#${runId}`,
+      recoveredFromRunId: crashedRunId, profileArtifactId: artifactId });
+    expect(items[12]?.Put?.Item).toMatchObject({ sk: `CONSENT#${runId}`,
+      state: "granted", version: 1 });
+    expect(items.find(item => item.Put?.Item?.sk === `PROVIDER_INPUTS_CURRENT#${crashedRunId}`))
+      .toBeUndefined();
+  });
+  it("terminalizes a redelivered queued source only after the old task stops", async () => {
+    const crashedRunId = "00000000-0000-4000-8000-000000000009";
+    let taskState: "started" | "stopped" = "started";
+    const commands: TransactWriteCommand[] = [];
+    const { port } = fixture(async command => {
+      if (command instanceof TransactWriteCommand) {
+        commands.push(command);
+        const items = command.input.TransactItems ?? [];
+        const dispatch = items.find(item => item.Update?.Key?.sk === `DISPATCH#${crashedRunId}`)?.Update;
+        const task = items.find(item => item.ConditionCheck?.Key?.sk === `TASK#${crashedRunId}`)
+          ?.ConditionCheck;
+        expect(dispatch?.ConditionExpression).toContain("#state=:queued");
+        expect(dispatch?.UpdateExpression).toContain("REMOVE gsi1pk, gsi1sk");
+        expect(task?.ConditionExpression).toContain("#state=:stopped");
+        if (taskState !== "stopped") throw Object.assign(new Error(), {
+          name: "TransactionCanceledException",
+          CancellationReasons: [{ Code: "ConditionalCheckFailed" }],
+        });
+        return {};
+      }
+      return { Item: undefined };
+    });
+    const from = { crashedRunId, profileArtifactId: artifactId };
+    await expect(port.createOrGet(record, lead, 1795651200, undefined, from))
+      .rejects.toThrow("Verified application inputs unavailable");
+    taskState = "stopped";
+    expect(await port.createOrGet(record, lead, 1795651200, undefined, from))
+      .toBe("created");
+    expect(commands).toHaveLength(2);
+  });
+  it("rejects a competing crash-recovery run ID after the first link", async () => {
+    const crashedRunId = "00000000-0000-4000-8000-000000000009";
+    let linkedRun: string | undefined;
+    const { port } = fixture(async command => {
+      if (command instanceof TransactWriteCommand) {
+        const proposed = command.input.TransactItems?.[3]?.Update
+          ?.ExpressionAttributeValues?.[":newRun"] as string;
+        if (linkedRun && linkedRun !== proposed) throw Object.assign(new Error(), {
+          name: "TransactionCanceledException",
+          CancellationReasons: [{ Code: "ConditionalCheckFailed" }],
+        });
+        linkedRun = proposed;
+        return {};
+      }
+      return { Item: command.input.Key?.sk === `DISPATCH#${crashedRunId}`
+        ? { recoveryRunId: linkedRun } : undefined };
+    });
+    const from = { crashedRunId, profileArtifactId: artifactId };
+    expect(await port.createOrGet(record, lead, 1795651200, undefined, from)).toBe("created");
+    await expect(port.createOrGet({ ...record,
+      runId: "00000000-0000-4000-8000-00000000000a" }, lead, 1795651200,
+    undefined, from)).rejects.toThrow();
+    expect(linkedRun).toBe(runId);
+  });
 });
