@@ -52,6 +52,13 @@ export class DynamoApplicationDispatchStore {
     return row;
   }
 
+  async isPaused(candidateId: string): Promise<boolean> {
+    const pk = `CANDIDATE#${uuid.parse(candidateId)}`;
+    const result = await this.db.send(new GetCommand({ TableName: this.table,
+      Key: { pk, sk: "DISPATCH_CONTROL" }, ConsistentRead: true }));
+    return result.Item !== undefined && result.Item.paused !== false;
+  }
+
   /** Opaque checkpoint metadata for an authenticated review flow. Never
    * return browser state or form answers through the control plane. */
   async readNeedsHumanPointer(candidateId: string, runId: string): Promise<{
@@ -357,6 +364,7 @@ export class DynamoApplicationDispatchStore {
 export async function dispatchOnePendingApplication(ports: {
   store: Pick<DynamoApplicationDispatchStore, "listPendingWindow" | "markQueued"
     | "markLaunched" | "markBlocked" | "markNeedsReconciliation">;
+  isPaused?(candidateId: string): Promise<boolean>;
   authorize(candidateId: string, runId: string): Promise<boolean>;
   hasAnotherActiveTask(candidateId: string, runId: string): Promise<boolean>;
   launch(candidateId: string, runId: string): Promise<"started" | "capacity_busy" | "already_stopped">;
@@ -368,6 +376,7 @@ export async function dispatchOnePendingApplication(ports: {
   for (const row of pending) {
     // The GSI is eventually consistent; a stale row is harmless to skip.
     if (row.state !== "pending_queue" && row.state !== "queued") continue;
+    if (await ports.isPaused?.(row.candidateId)) continue;
     if (!await ports.authorize(row.candidateId, row.runId)) {
       await ports.store.markBlocked(row.candidateId, row.runId);
       return "blocked";

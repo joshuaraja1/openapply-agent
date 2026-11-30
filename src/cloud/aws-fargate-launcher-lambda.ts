@@ -151,9 +151,11 @@ async function sweepHandler(config: FargateLaunchConfig) {
     const eligible = authorization(db, config.ledgerTable);
     const authorizeLaunch = queuedAuthorization(db, config.ledgerTable, eligible);
     const dispatch: string[] = [];
+    const dispatchStore = new DynamoApplicationDispatchStore(db, config.ledgerTable);
     for (let index = 0; index < (config.maxConcurrentTasks ?? 1); index++) {
       const outcome = await dispatchOnePendingApplication({
-        store: new DynamoApplicationDispatchStore(db, config.ledgerTable),
+        store: dispatchStore,
+        isPaused: candidateId => dispatchStore.isPaused(candidateId),
         authorize: eligible,
         hasAnotherActiveTask: (candidateId, runId) => store.hasAnotherActiveTask(candidateId, runId),
         launch: async (candidateId, runId) => {

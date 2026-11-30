@@ -50,7 +50,9 @@ class LedgerMemory {
       if (action.ConditionCheck) {
         const { Key, ConditionExpression, ExpressionAttributeValues: values } = action.ConditionCheck;
         const item = this.items.get(this.key(Key?.pk, Key?.sk));
-        if (ConditionExpression === "attribute_not_exists(pk)") {
+        if (Key?.sk === "DISPATCH_CONTROL") {
+          if (item && item.paused !== values?.[":resumed"]) conflict();
+        } else if (ConditionExpression === "attribute_not_exists(pk)") {
           if (item) conflict();
         } else if (String(Key?.sk).startsWith("PROVIDER_INPUTS_CURRENT#")) {
           if (!item || item.attestationId !== values?.[":attestation"]
@@ -332,6 +334,21 @@ describe("durable cloud application journal", () => {
     expect(await journal.beginSubmission(candidateId, first, firstRun, 1, job)).toBeNull();
     expect(await journal.submissionStatus(upper, job)).toBe("needs_reconciliation");
     expect(db.items.has(db.key(`CANDIDATE#${upper}`, officialJobKey(job)))).toBe(false);
+  });
+
+  it("blocks new submit intent while paused and preserves duplicate protection after resume", async () => {
+    const db = new LedgerMemory();
+    const journal = db.journal();
+    const token = (await journal.acquireLease(candidateId, firstRun))!;
+    expect(await journal.grantConsent(candidateId, firstRun, 1)).toBe(true);
+    const control = db.key(`CANDIDATE#${candidateId}`, "DISPATCH_CONTROL");
+    db.items.set(control, { paused: true });
+    expect(await journal.beginSubmission(candidateId, token, firstRun, 1, job)).toBeNull();
+    expect(await journal.submissionStatus(candidateId, job)).toBe("not_started");
+    db.items.set(control, { paused: false });
+    const restarted = db.journal();
+    expect(await restarted.beginSubmission(candidateId, token, firstRun, 1, job)).toBeTruthy();
+    expect(await restarted.beginSubmission(candidateId, token, firstRun, 1, job)).toBeNull();
   });
 
   it("keeps intent after a crash, including a new run ID, and never grants another click", async () => {
