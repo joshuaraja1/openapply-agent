@@ -1,0 +1,33 @@
+# Disabled staging owner-material broker skeleton
+
+`deploy/aws/owner-material-broker-staging.yaml` is disabled by default.
+CloudFormation validation succeeds, but the stack has **not** been created.
+Its material ECS task role can invoke only two methods on a private,
+AWS_IAM-protected API. It has no direct DynamoDB, S3, KMS, or Secrets Manager
+permission. A separate Lambda broker role is limited to the staging ledger
+and entitlement tables, exact artifact bucket prefixes, exact KMS key ARN,
+and one signing secret ARN. The task is an isolated non-root Fargate process
+with a read-only root and private scratch volume. The template grants no
+`RunTask` or `PassRole`; a separately reviewed launcher must pin the task
+definition revision and roles. Its network subnets, endpoint policy, logging,
+and code artifact must be reviewed before any stack creation. API Gateway
+request/response body tracing is disabled because the authorization response
+may contain key material in the current disabled design.
+
+`handleAwsOwnerMaterialBrokerRead` is a narrow, real AWS adapter wrapper for
+the first operation: an exact approved-profile read. It strongly loads the
+owner task, deletion, lease, run, consent, permit, browser task, reviewed
+action, official lead, and unconfirmed submit intent; it also requires paid
+access. It uses the existing candidate vault to decrypt the approved profile
+and zeroes its plaintext buffer after a bounded response. Fake AWS adapter
+tests cover a valid read, lease rotation, deletion, wrong profile, and
+disabled write operation. The request boundary in PR #440 derives ECS task
+identity from API Gateway IAM context and rejects malformed operation JSON.
+
+The template's Lambda ZIP and `index.handler` are deliberately absent. This
+code is **not an AWS deployment**. The owner task CLI in PR #439 still uses
+direct AWS SDK ports and a reusable signing key; it cannot safely run under
+this restricted task role. Before enabling, connect it to brokered data
+operations, put each attestation signature behind a broker recheck without
+returning a reusable key, add short task-stop and egress controls, and run a
+staging crash/deletion drill. No employer POST or real candidate data was used.
