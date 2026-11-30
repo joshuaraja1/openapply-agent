@@ -56,8 +56,21 @@ export async function authorizeOwnerMaterialBeforeSecret(
     await response.body?.cancel().catch(() => {});
     throw new Error("Trusted owner pre-secret authorization was rejected");
   }
-  const body = await response.arrayBuffer();
-  if (!body.byteLength || body.byteLength > 16_384)
+  const reader = response.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    if (!reader) throw new Error("Trusted owner signing secret is unavailable");
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      total += part.value.byteLength;
+      if (total > 16_384) throw new Error("Trusted owner signing secret is unavailable");
+      chunks.push(part.value);
+    }
+  } finally { await reader?.cancel().catch(() => {}); }
+  const body = Buffer.concat(chunks, total);
+  if (!body.byteLength)
     throw new Error("Trusted owner signing secret is unavailable");
   return new TextDecoder("utf-8", { fatal: true }).decode(body);
 }
@@ -79,6 +92,12 @@ export interface MaterialAuthorizationConfig {
   signingSecretArn: string;
 }
 
+function singleHeader(headers: Record<string, unknown> | null | undefined,
+  name: string): unknown {
+  const values = Object.entries(headers ?? {}).filter(([key]) => key.toLowerCase() === name);
+  return values.length === 1 ? values[0]?.[1] : undefined;
+}
+
 /** Only the exact started OWNER_TASK row authorizes a pre-secret read. The
  * decision is short lived; the material service rechecks the lease at issue. */
 export async function handleOwnerMaterialAuthorization(event: MaterialAuthorizationEvent,
@@ -87,15 +106,16 @@ export async function handleOwnerMaterialAuthorization(event: MaterialAuthorizat
   nowEpoch = Math.floor(Date.now() / 1_000)): Promise<{ statusCode: number; body: string;
     headers?: Record<string, string> }> {
   const denied = { statusCode: 403, body: "" };
-  if (event.httpMethod !== "POST" || event.body !== ""
+  if (event.httpMethod !== "POST"
+    || (event.body !== "" && event.body !== null && event.body !== undefined)
     || event.requestContext?.identity?.vpceId !== config.privateVpceId
     || !/^vpce-[a-f0-9]+$/.test(config.privateVpceId)
     || !config.ledgerTable.trim()) return denied;
   const candidateId = uuid.safeParse(event.pathParameters?.candidateId);
   const runId = uuid.safeParse(event.pathParameters?.runId);
-  const leaseToken = uuid.safeParse(event.headers?.["x-openapply-lease-token"]);
-  const claimedTaskArn = taskArn.safeParse(event.headers?.["x-openapply-task-arn"]);
-  const claimedSecretArn = event.headers?.["x-openapply-signing-secret-arn"];
+  const leaseToken = uuid.safeParse(singleHeader(event.headers, "x-openapply-lease-token"));
+  const claimedTaskArn = taskArn.safeParse(singleHeader(event.headers, "x-openapply-task-arn"));
+  const claimedSecretArn = singleHeader(event.headers, "x-openapply-signing-secret-arn");
   const role = roleArn.safeParse(config.reviewedTaskRoleArn);
   const definition = definitionArn.safeParse(config.reviewedTaskDefinitionArn);
   const cluster = clusterArn.safeParse(config.reviewedClusterArn);
