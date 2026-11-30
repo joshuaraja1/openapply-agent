@@ -16,7 +16,10 @@ Parameters:
   GatewayNatSubnetId: { Type: String, Default: '' }
   ReviewedTaskRoleArn: { Type: String, Default: '' }
   ReviewedTaskDefinitionArn: { Type: String, Default: '' }
-  MaterialTaskRoleArn: { Type: String, Default: '' }
+  MaterialTaskRoleArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]+$'
   MaterialTaskDefinitionArn: { Type: String, Default: '' }
   ReviewedClusterArn: { Type: String, Default: '' }
   ReviewedOperatorIds: { Type: String, Default: '' }
@@ -322,13 +325,20 @@ Resources:
     DependsOn: [ReadGet, ReadHead]
     Properties:
       RestApiId: !Ref PrivateApi
+  ReadDeploymentMaterialV1:
+    Type: AWS::ApiGateway::Deployment
+    Condition: MaterialReadEnabled
+    DependsOn: [ReadGet, ReadHead]
+    Properties:
+      RestApiId: !Ref PrivateApi
   ReadStage:
     Type: AWS::ApiGateway::Stage
     Condition: Enabled
     Properties:
       StageName: staging
       RestApiId: !Ref PrivateApi
-      DeploymentId: !Ref ReadDeploymentLeaseHeaderV2
+      DeploymentId: !If [MaterialReadEnabled, !Ref ReadDeploymentMaterialV1,
+        !Ref ReadDeploymentLeaseHeaderV2]
       MethodSettings:
         - { ResourcePath: '/*', HttpMethod: '*', ThrottlingBurstLimit: 2, ThrottlingRateLimit: 1,
             MetricsEnabled: true }
