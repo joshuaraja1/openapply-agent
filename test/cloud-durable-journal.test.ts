@@ -68,6 +68,31 @@ class LedgerMemory {
             || item.postUrl !== values?.[":post"]
             || item.expiresAtEpoch !== values?.[":expiry"]
             || Number(item.expiresAtEpoch) <= Number(values?.[":now"])) conflict();
+        } else if (String(Key?.sk).startsWith("REAL_SUBMISSION_PERMIT#")
+          && ConditionExpression?.includes("approvedAtEpoch")) {
+          if (!item || item.state !== values?.[":approved"]
+            || item.candidateId !== values?.[":candidate"]
+            || item.runId !== values?.[":run"]
+            || item.jobKey !== values?.[":job"] || item.leadId !== values?.[":lead"]
+            || item.consentVersion !== values?.[":version"]
+            || Number(item.approvedAtEpoch) > Number(values?.[":now"])
+            || Number(item.expiresAtEpoch) <= Number(values?.[":now"])) conflict();
+        } else if (String(Key?.sk).startsWith("REVIEWED_FORM_ACTION#")) {
+          if (!item || item.state !== values?.[":reviewed"]
+            || item.candidateId !== values?.[":candidate"]
+            || item.runId !== values?.[":run"]
+            || item.jobKey !== values?.[":job"] || item.leadId !== values?.[":lead"]
+            || item.ownerToken !== values?.[":token"]
+            || item.consentVersion !== values?.[":version"]
+            || item.postUrl !== values?.[":post"]
+            || Number(item.reviewedAtEpoch) > Number(values?.[":now"])
+            || Number(item.expiresAtEpoch) <= Number(values?.[":now"])) conflict();
+        } else if (Key?.sk === "VERIFIED") {
+          if (!item || item.status !== values?.[":open"]
+            || item.leadId !== values?.[":lead"]
+            || item.jobKey !== values?.[":job"]
+            || item.embeddedApplicationUrl !== undefined
+            || Number(item.expiresAt) <= Number(values?.[":now"])) conflict();
         } else if (String(Key?.sk).startsWith("RUN#")
           || String(Key?.sk).startsWith("REAL_SUBMISSION_PERMIT#")) {
           if (!item || item.candidateId !== values?.[":candidate"]
@@ -165,6 +190,22 @@ describe("durable cloud application journal", () => {
     expect(token).toBeTruthy();
     db.items.set(db.key(pk, `RUN#${firstRun}`), { pk, sk: `RUN#${firstRun}`,
       candidateId, runId: firstRun, jobKey: officialJobKey(job), leadId, consentVersion: 1 });
+    const permitKey = db.key(pk, `REAL_SUBMISSION_PERMIT#${firstRun}`);
+    const permit = { pk, sk: `REAL_SUBMISSION_PERMIT#${firstRun}`,
+      state: "approved", candidateId, runId: firstRun, jobKey: officialJobKey(job),
+      leadId, consentVersion: 1, approvedAtEpoch: db.now - 10,
+      expiresAtEpoch: db.now + 300 };
+    db.items.set(permitKey, permit);
+    const actionKey = db.key(pk, `REVIEWED_FORM_ACTION#${firstRun}`);
+    const action = { pk, sk: `REVIEWED_FORM_ACTION#${firstRun}`,
+      state: "reviewed", candidateId, runId: firstRun, jobKey: officialJobKey(job),
+      leadId, ownerToken: token, consentVersion: 1, postUrl: binding.postUrl,
+      reviewedAtEpoch: db.now - 5, expiresAtEpoch: db.now + 300 };
+    db.items.set(actionKey, action);
+    const leadKey = db.key(`LEAD#${leadId}`, "VERIFIED");
+    const lead = { pk: `LEAD#${leadId}`, sk: "VERIFIED", status: "open",
+      leadId, jobKey: officialJobKey(job), expiresAt: db.now + 300 };
+    db.items.set(leadKey, lead);
     const pointerKey = db.key(pk, `PROVIDER_INPUTS_CURRENT#${firstRun}`);
     db.items.set(pointerKey, { pk, sk: `PROVIDER_INPUTS_CURRENT#${firstRun}`,
       attestationId, formFingerprint: binding.formFingerprint });
@@ -180,6 +221,18 @@ describe("durable cloud application journal", () => {
     expect(await journal.beginSubmissionWithMaterials(candidateId, token!, firstRun, 1,
       job, binding)).toBeNull();
     expect(db.items.has(db.key(pk, officialJobKey(job)))).toBe(false);
+    db.items.set(permitKey, { ...permit, expiresAtEpoch: db.now });
+    expect(await journal.beginSubmissionWithMaterials(candidateId, token!, firstRun, 1,
+      job, binding)).toBeNull();
+    db.items.set(permitKey, permit);
+    db.items.set(actionKey, { ...action, postUrl: "https://wrong.example/job" });
+    expect(await journal.beginSubmissionWithMaterials(candidateId, token!, firstRun, 1,
+      job, binding)).toBeNull();
+    db.items.set(actionKey, action);
+    db.items.set(leadKey, { ...lead, status: "closed" });
+    expect(await journal.beginSubmissionWithMaterials(candidateId, token!, firstRun, 1,
+      job, binding)).toBeNull();
+    db.items.set(leadKey, lead);
     db.items.set(pointerKey, { pk, sk: `PROVIDER_INPUTS_CURRENT#${firstRun}`,
       attestationId, formFingerprint: binding.formFingerprint });
     const receipt = await journal.beginSubmissionWithMaterials(candidateId, token!,
