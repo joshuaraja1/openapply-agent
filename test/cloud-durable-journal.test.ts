@@ -50,7 +50,7 @@ class LedgerMemory {
       if (action.ConditionCheck) {
         const { Key, ConditionExpression, ExpressionAttributeValues: values } = action.ConditionCheck;
         const item = this.items.get(this.key(Key?.pk, Key?.sk));
-        if (Key?.sk === "DISPATCH_CONTROL") {
+        if (String(Key?.sk).startsWith("DISPATCH_CONTROL")) {
           if (item && item.paused !== values?.[":resumed"]) conflict();
         } else if (ConditionExpression === "attribute_not_exists(pk)") {
           if (item) conflict();
@@ -341,7 +341,7 @@ describe("durable cloud application journal", () => {
     const journal = db.journal();
     const token = (await journal.acquireLease(candidateId, firstRun))!;
     expect(await journal.grantConsent(candidateId, firstRun, 1)).toBe(true);
-    const control = db.key(`CANDIDATE#${candidateId}`, "DISPATCH_CONTROL");
+    const control = db.key(`CANDIDATE#${candidateId}`, `DISPATCH_CONTROL#${firstRun}`);
     db.items.set(control, { paused: true });
     expect(await journal.beginSubmission(candidateId, token, firstRun, 1, job)).toBeNull();
     expect(await journal.submissionStatus(candidateId, job)).toBe("not_started");

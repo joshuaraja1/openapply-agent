@@ -155,7 +155,7 @@ async function sweepHandler(config: FargateLaunchConfig) {
     for (let index = 0; index < (config.maxConcurrentTasks ?? 1); index++) {
       const outcome = await dispatchOnePendingApplication({
         store: dispatchStore,
-        isPaused: candidateId => dispatchStore.isPaused(candidateId),
+        isPaused: (candidateId, runId) => dispatchStore.isPaused(candidateId, runId),
         authorize: eligible,
         hasAnotherActiveTask: (candidateId, runId) => store.hasAnotherActiveTask(candidateId, runId),
         launch: async (candidateId, runId) => {

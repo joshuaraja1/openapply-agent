@@ -17,6 +17,10 @@ it("scopes dispatch changes to the verified subject and rejects stale or injecte
   expect((await send({ action: "pause", revision: null }, "https://elsewhere.example")).status).toBe(403);
   expect(apply).not.toHaveBeenCalled();
   expect((await send({ action: "resume", revision: null })).status).toBe(409);
+  const runId = "c2dfafcc-a86d-410d-aaeb-f875d7e94ef5";
+  expect((await send({ action: "pause", revision: null, runId })).status).toBe(409);
+  expect(apply).toHaveBeenLastCalledWith(candidateIdForSubject(issuer, "fictional-subject"),
+    { action: "pause", revision: null, runId });
   expect(apply).toHaveBeenCalledWith(candidateIdForSubject(issuer, "fictional-subject"),
     { action: "resume", revision: null });
 });

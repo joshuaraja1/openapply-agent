@@ -184,6 +184,11 @@ export class DynamoFargateLaunchStore {
     if (!Number.isInteger(maxConcurrentTasks) || maxConcurrentTasks < 1 || maxConcurrentTasks > 32) {
       throw new Error("Invalid Fargate capacity");
     }
+    const pauseChecks = ["DISPATCH_CONTROL", `DISPATCH_CONTROL#${row.runId}`].map(sk => ({
+      ConditionCheck: { TableName: this.table, Key: { pk: row.pk, sk },
+        ConditionExpression: "attribute_not_exists(pk) OR paused = :resumed",
+        ExpressionAttributeValues: { ":resumed": false } },
+    }));
     const existing = await this.read(row.candidateId, row.runId);
     if (existing?.state === "stopped") {
       if (existing.generation >= 2) return "existing";
@@ -215,6 +220,7 @@ export class DynamoFargateLaunchStore {
             Key: { pk: row.pk, sk: "LEASE" },
             ConditionExpression: "attribute_not_exists(pk) OR expiresAt<=:now",
             ExpressionAttributeValues: { ":now": row.reservedAt } } },
+          ...pauseChecks,
         ] }));
         return "created";
       } catch (error) {
@@ -247,6 +253,7 @@ export class DynamoFargateLaunchStore {
           Key: { pk: row.pk, sk: "LEASE" },
           ConditionExpression: "attribute_not_exists(pk) OR expiresAt<=:now",
           ExpressionAttributeValues: { ":now": row.reservedAt } } },
+        ...pauseChecks,
       ] }));
       return "created";
     } catch (error) {

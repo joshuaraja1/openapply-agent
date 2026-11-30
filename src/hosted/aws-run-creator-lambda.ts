@@ -134,8 +134,11 @@ function runtime() {
     appOrigin, issuer, verifySubject,
     async apply(candidateId, input) {
       const pk = `CANDIDATE#${candidateId}`;
-      const key = { pk, sk: "DISPATCH_CONTROL" };
+      const runId = input.runId?.toLowerCase();
+      const key = { pk, sk: runId ? `DISPATCH_CONTROL#${runId}` : "DISPATCH_CONTROL" };
+      const dispatchKey = { pk, sk: `DISPATCH#${runId}` };
       if (input.action === "status") {
+        if (runId && !(await dispatch.read(candidateId, runId))) return undefined;
         const row = (await db.send(new GetCommand({ TableName: ledgerTable,
           Key: key, ConsistentRead: true }))).Item;
         return row ? z.object({ paused: z.boolean(), revision: z.uuid() }).parse(row)
@@ -146,6 +149,13 @@ function runtime() {
         await db.send(new TransactWriteCommand({ TransactItems: [
           { ConditionCheck: { TableName: ledgerTable, Key: { pk, sk: "DELETED" },
             ConditionExpression: "attribute_not_exists(pk)" } },
+          ...(runId ? [{ ConditionCheck: { TableName: ledgerTable, Key: dispatchKey,
+            ConditionExpression: "#state IN (:pending, :queued) AND candidateId = :candidate AND runId = :run",
+            ExpressionAttributeNames: { "#state": "state" },
+            ExpressionAttributeValues: { ":pending": "pending_queue", ":queued": "queued",
+              ":candidate": candidateId, ":run": runId } } }] : []),
+          ...(runId && input.action === "pause" ? [{ ConditionCheck: { TableName: ledgerTable,
+            Key: { pk, sk: `TASK#${runId}` }, ConditionExpression: "attribute_not_exists(pk)" } }] : []),
           { Put: { TableName: ledgerTable, Item: { ...key, ...next },
             ConditionExpression: input.revision === null ? "attribute_not_exists(pk)" : "revision = :previous",
             ...(input.revision === null ? {} : { ExpressionAttributeValues: { ":previous": input.revision } }) } },

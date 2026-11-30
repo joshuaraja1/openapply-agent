@@ -3,8 +3,8 @@ import { candidateIdForSubject } from "../cloud/hosted-run-creator.js";
 import type { VerifySubject } from "./checkout-http.js";
 
 const command = z.union([
-  z.strictObject({ action: z.literal("status") }),
-  z.strictObject({ action: z.enum(["pause", "resume"]), revision: z.uuid().nullable() }),
+  z.strictObject({ action: z.literal("status"), runId: z.uuid().optional() }),
+  z.strictObject({ action: z.enum(["pause", "resume"]), revision: z.uuid().nullable(), runId: z.uuid().optional() }),
 ]);
 
 export async function handleDispatchControl(request: Request, deps: {
