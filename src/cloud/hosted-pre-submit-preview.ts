@@ -1,3 +1,4 @@
+import type { HostedHandoffState } from "./hosted-handoff-state.js";
 import { unlink } from "node:fs/promises";
 import { isAbsolute, resolve, sep } from "node:path";
 import type { Route } from "playwright";
@@ -41,6 +42,7 @@ export class PreviewPausedError extends Error {
 
 export interface HostedPreviewDependencies {
   checkPaused?(): Promise<void>;
+  saveHandoff?(snapshot: Pick<HostedHandoffState, "formUrl" | "browserState" | "resumeSha256">): Promise<void>;
   /** A renderer must compile the exact generated source into a private PDF. */
   renderResume(source: ResumeSource, job: DiscoveredJob, candidate: CandidateProfile,
     privateWorkDirectory: string): Promise<string>;
@@ -213,6 +215,10 @@ export async function runHostedPreSubmitPreview(input: HostedPreviewInput,
     }
     if (!filled.uploaded) blockers.push("Résumé was not uploaded");
     if (!soleSubmit(filled.snapshot)) blockers.push("Final submit control needs human review");
+    if (blockers.length && dependencies.saveHandoff && isOriginalRequisition(filled.snapshot, job)) {
+      await dependencies.saveHandoff({ formUrl: filled.snapshot.url,
+        browserState: await runtime.context.storageState(), resumeSha256: artifact.pdfSha256 });
+    }
     return { status: blockers.length ? "needs-human" : "ready-for-review", blockers,
       job: input.runJob, resumeSha256: artifact.pdfSha256, uploaded: filled.uploaded };
   } finally {

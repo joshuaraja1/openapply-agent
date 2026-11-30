@@ -1,3 +1,4 @@
+import type { HostedHandoffState } from "./hosted-handoff-state.js";
 import { readFile, stat } from "node:fs/promises";
 import { requireHostedAccess } from "../hosted/entitlement.js";
 import { decodeCloudRunEnvelope } from "./run-envelope.js";
@@ -29,6 +30,7 @@ export interface CloudPreviewPorts {
     status: "ready-for-review" | "needs-human"; blockerCount: number;
     resumeSha256: string; uploaded: boolean;
   }): Promise<void> };
+  saveHandoff?(leaseToken: string, state: HostedHandoffState): Promise<void>;
   vault: { restoreToPrivateTemp(candidateId: string, runId: string,
     leaseToken: string, artifactId: string): Promise<{ path: string; cleanup(): Promise<void> }> };
 }
@@ -38,7 +40,9 @@ export interface CloudPreviewPorts {
 export async function runCloudPreSubmitPreview(scope: {
   candidateId: string; runId: string;
 }, directories: { work: string; browser: string }, ports: CloudPreviewPorts,
-  preview: (input: HostedPreviewInput, checkPaused: () => Promise<void>) =>
+  preview: (input: HostedPreviewInput, checkPaused: () => Promise<void>,
+    saveHandoff?: (snapshot: Pick<HostedHandoffState, "formUrl" | "browserState" | "resumeSha256">) =>
+      Promise<void>) =>
     Promise<HostedPreviewOutcome>): Promise<HostedPreviewOutcome | { status: "paused" }> {
   const dispatch = await ports.dispatch.read();
   const envelope = decodeCloudRunEnvelope(dispatch.body);
@@ -89,14 +93,28 @@ export async function runCloudPreSubmitPreview(scope: {
       }
       const bytes = await readFile(restored.path);
       try {
+        let handoffSaved = false;
+        const saveHandoff = ports.saveHandoff ? async (
+          snapshot: Pick<HostedHandoffState, "formUrl" | "browserState" | "resumeSha256">,
+        ) => {
+          await renewal;
+          if (leaseFailure) throw leaseFailure;
+          await ports.saveHandoff!(lease, { version: 1, ...scope, job: run.job, ...snapshot,
+            capturedAt: new Date().toISOString(), blockerCodes: ["form-needs-review"] });
+          handoffSaved = true;
+        } : undefined;
         const outcome = await preview({ candidateId: scope.candidateId, runJob: run.job,
           lead: binding.lead, profileBytes: bytes,
           privateWorkDirectory: directories.work,
-          privateBrowserDirectory: directories.browser }, checkPaused);
-        await checkPaused();
+          privateBrowserDirectory: directories.browser }, checkPaused, saveHandoff);
         if (officialJobKey(outcome.job) !== officialJobKey(run.job)) {
           throw new Error("Preview outcome belongs to another job");
         }
+        if (handoffSaved) {
+          if (outcome.status !== "needs-human") throw new Error("Saved handoff requires review");
+          return outcome;
+        }
+        await checkPaused();
         await renewal;
         if (leaseFailure) throw leaseFailure;
         await ports.preview.recordOutcome(lease, run.job, {

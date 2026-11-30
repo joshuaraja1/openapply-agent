@@ -24,6 +24,8 @@ The architecture document's Temporal/PostgreSQL/Next.js/Docker Compose stack is 
 
 ## Phase progress
 
+- Blocked hosted previews now pass portable browser state to the existing encrypted handoff store before closing Chromium when the form remains bound to the original requisition. The broker links it to the live lease, and the runtime records a human handoff instead of overwriting it with a preview outcome. Focused tests verify write ordering and lease cleanup. This does not yet replay browser form inputs or prove recovery across two Fargate tasks, and the change has not been deployed.
+
 - The active preview worker now checks for a run pause through its lease-scoped broker before opening Chromium, before filling, and before recording completion. A cooperative pause closes the browser, cleans up the temporary inputs, releases the lease, and leaves the run for stopped-task reconciliation. The broker must be updated before deploying the browser image. This work has not yet added a browser checkpoint or been tested across actual replacement tasks.
 
 - A paused active preview can now be stopped by the Fargate sweeper in code. The slot stays reserved until ECS confirms the stop. The existing reconciliation path can requeue a run without submission intent, and the durable pause holds it until resume. This restarts preparation from approved inputs and does not restore an open browser checkpoint. It is undeployed and has only mocked ECS coverage.

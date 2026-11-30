@@ -73,6 +73,34 @@ describe("cloud employer-form preview task", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it("saves a blocked browser checkpoint under the live run lease before cleanup", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-preview-handoff-"));
+    try {
+      const path = join(root, "profile.json");
+      await writeFile(path, "{}");
+      const p = ports(path);
+      const persist = vi.fn(async () => {
+        expect(p.release).not.toHaveBeenCalled();
+        expect(p.cleanup).not.toHaveBeenCalled();
+      });
+      p.saveHandoff = persist;
+      const snapshot = { formUrl: lead.canonicalUrl, browserState: { cookies: [], origins: [] },
+        resumeSha256: "b".repeat(64) };
+      const result = await runCloudPreSubmitPreview(scope,
+        { work: root, browser: join(root, "browser") }, p, async (_input, _paused, save) => {
+          await save!(snapshot);
+          return { status: "needs-human", blockers: ["Unknown field"], job,
+            resumeSha256: snapshot.resumeSha256, uploaded: true };
+        });
+      expect(result.status).toBe("needs-human");
+      expect(persist).toHaveBeenCalledWith("lease-id", expect.objectContaining({
+        ...scope, ...snapshot, job, blockerCodes: ["form-needs-review"],
+      }));
+      expect(p.outcome).not.toHaveBeenCalled();
+      expect(p.release).toHaveBeenCalledOnce();
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("closes a paused in-flight preview without recording completion", async () => {
     const root = await mkdtemp(join(tmpdir(), "openapply-preview-pause-"));
     try {
