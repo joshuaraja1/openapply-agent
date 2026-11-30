@@ -17,7 +17,9 @@ charges.
 
 The task uses Fargate's default ephemeral storage allocation. AWS documents
 `capabilities.drop` with `ALL` as supported for Fargate task definitions, but
-this exact image and task combination has not yet been run in Fargate.
+the `browser-smoke` task's Chromium rendering path has not been separately
+validated in Fargate. The fictional acceptance task ran successfully on
+2026-11-30, as documented below.
 
 Do not use this task to apply to jobs. The Docker CI smoke used writable tmpfs
 and a larger shared-memory mount. Fargate does not support those task settings,
@@ -81,7 +83,12 @@ The script checks 0 RUNNING and 0 PENDING tasks before launch, starts exactly
 one task, requires exit code 0 and CloudWatch evidence for A/B recovery and
 one fake Submit per application, then verifies the cluster returned to 0/0.
 It stops its own task on failure or a 10-minute timeout. Typical startup time
-has not been measured on this image in Fargate; allow up to 10 minutes of task
-runtime plus AWS stop/log propagation. Inspect stopped task reasons and the
+for an untested image may vary; allow up to 10 minutes of task runtime plus AWS
+stop/log propagation. Inspect stopped task reasons and the
 `/openapply/staging/browser-smoke` CloudWatch group if the proof fails. Do not
 raise the production submission gate based on this fictional fixture.
+
+The one-off fictional drill passed on 2026-11-30. See
+`docs/aws-fictional-acceptance-evidence-2026-11-30.md` for the immutable image,
+task, CloudWatch evidence, cleanup, and the precise limit: worker subprocesses
+restarted within one Fargate task, while cross-task recovery remains unverified.
