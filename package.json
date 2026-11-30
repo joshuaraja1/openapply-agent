@@ -98,7 +98,7 @@
     "@aws-sdk/client-s3": "^3.1178.0",
     "@aws-sdk/client-secrets-manager": "^3.1178.0",
     "@aws-sdk/client-sqs": "^3.1178.0",
-    "@aws-sdk/client-sts": "^3.1178.0",
+    "@aws-sdk/client-sts": "3.1178.0",
     "@aws-sdk/credential-provider-node": "^3.972.99",
     "@aws-sdk/lib-dynamodb": "^3.1178.0",
     "@modelcontextprotocol/sdk": "^1.26.0",
