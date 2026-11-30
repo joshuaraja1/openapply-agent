@@ -1,3 +1,4 @@
+import { captureHostedDraftCheckpoint } from "../src/browser/hosted-draft-checkpoint.js";
 import { captureApprovedHandoffTextEdits } from "../src/cloud/handoff-text-edits.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createSocket } from "node:dgram";
@@ -83,7 +84,12 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")("read-only hosted hand
         control.reviewContext?.htmlName === "answer"
           ? { ...control, value: "Fictional unsaved answer" } : control) };
       expect(captureApprovedHandoffTextEdits(baseline, edited, []).textEdits).toEqual([]);
-      const checkpoint = { ...state(), ...captureApprovedHandoffTextEdits(baseline, edited, ["answer"]) };
+      const checkpoint = await captureHostedDraftCheckpoint({
+        context: { storageState: async () => ({
+          cookies: [], origins: [],
+        }) }, baseline, edited, approvedNames: ["answer"], expectedFormUrl: formUrl,
+        binding: { candidateId, runId, job, resumeSha256: "a".repeat(64) },
+      });
       const restored = await inspectReadOnlyHandoff({ state: checkpoint, expected,
         privateBrowserDirectory: join(root, "replacement") }, launch);
       expect(restored.controls.find(field => field.reviewContext?.htmlName === "answer")?.value)
