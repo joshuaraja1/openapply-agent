@@ -27,7 +27,7 @@ export interface PrivateGreenhouseReadPorts {
   fetcher?: typeof fetch;
 }
 
-function privateBase(config: PrivateGreenhouseReadConfig): URL {
+export function validatePrivateGreenhouseReadConfig(config: PrivateGreenhouseReadConfig): void {
   const base = new URL(config.privateBaseUrl);
   const host = privateHost.exec(base.hostname);
   if (!host || !region.safeParse(config.region).success
@@ -36,7 +36,6 @@ function privateBase(config: PrivateGreenhouseReadConfig): URL {
     || base.pathname !== "/staging" || base.search || base.hash) {
     throw new Error("Private Greenhouse read endpoint is unavailable");
   }
-  return base;
 }
 
 /** IAM-signs one exact private API request. This library belongs in a future
@@ -46,7 +45,8 @@ export async function readPrivateGreenhousePosting(config: PrivateGreenhouseRead
   scope: PrivateGreenhouseReadScope, method: "GET" | "HEAD" = "GET",
   ports: PrivateGreenhouseReadPorts = {},
   resource: "posting" | "embed" = "posting"): Promise<Buffer> {
-  const base = privateBase(config);
+  validatePrivateGreenhouseReadConfig(config);
+  const base = new URL(config.privateBaseUrl);
   const candidateId = uuid.parse(scope.candidateId);
   const runId = uuid.parse(scope.runId);
   const leaseToken = uuid.parse(scope.leaseToken);

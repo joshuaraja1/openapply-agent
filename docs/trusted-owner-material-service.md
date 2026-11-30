@@ -6,6 +6,14 @@ Greenhouse owner capture, local verified résumé PDF, and create-only provider
 material attestation. It exports no Lambda handler, CLI command, public URL, or
 browser-task entry. No deployed task invokes it.
 
+Default owner capture is disabled unless the isolated owner process supplies
+the exact private API base URL, region, and VPC endpoint ID as trusted
+configuration. The service validates that endpoint before issuing and derives
+the private read's candidate, run, and lease scope from the current ledger run.
+The private API independently checks the owner task identity, paid access,
+one-run permit, exact reviewed job, lease, and consent before reading either
+the posting or embed. The caller cannot choose an employer URL for that API.
+
 The service accepts a dedicated Ed25519 private key only inside the eventual
 isolated owner process. It checks that key against the pinned owner public key
 before constructing AWS ports. The browser task must not receive that secret,

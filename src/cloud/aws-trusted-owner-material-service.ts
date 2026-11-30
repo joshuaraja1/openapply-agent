@@ -14,6 +14,8 @@ import { issueProviderMaterialAttestation, type ProviderMaterialWriterPorts,
   type SignedProviderCapture, type VerifiedJobPdfSource } from "./provider-material-attestation.js";
 import { renderTrustedJobPdf } from "./trusted-job-pdf-source.js";
 import { officialLeadReviewFingerprint } from "./real-submission-permit.js";
+import { validatePrivateGreenhouseReadConfig,
+  type PrivateGreenhouseReadConfig } from "./signed-private-greenhouse-read-client.js";
 import type { FactBackedRun, VerifiedProviderMaterials } from "./fact-backed-form-manifest.js";
 import type { OfficialLeadRow } from "./official-lead-sync.js";
 
@@ -34,6 +36,9 @@ export interface AwsTrustedOwnerMaterialConfig {
   ownerPrivateKeyPem: string;
   reviewerPublicKeys: ReadonlyMap<string, string>;
   ownerPublicKeys: ReadonlyMap<string, string>;
+  /** Exact private API endpoint for the separately isolated owner task. Omit to
+   * leave real owner capture disabled. Never accept this from a browser run. */
+  privateRead?: PrivateGreenhouseReadConfig;
 }
 
 export interface TrustedOwnerMaterialTestPorts {
@@ -41,7 +46,7 @@ export interface TrustedOwnerMaterialTestPorts {
   vault: Pick<CandidateVault, "read" | "putProviderInputs" | "putVerifiedJobPdf">;
   ledger: Pick<DynamoFactBackedManifestLedger,
     "loadCurrentRun" | "reserveProviderAttempt" | "commitProviderMaterials">;
-  capture(run: FactBackedRun, postingUrl: string): Promise<SignedProviderCapture>;
+  capture?(run: FactBackedRun, postingUrl: string): Promise<SignedProviderCapture>;
   renderPdf(run: FactBackedRun): Promise<VerifiedJobPdfSource>;
 }
 
@@ -53,7 +58,9 @@ export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMate
   testOnly?: TrustedOwnerMaterialTestPorts): {
     issue(candidateId: string, runId: string): Promise<VerifiedProviderMaterials>;
   } {
-  const trusted = { ...config, reviewerPublicKeys: new Map(config.reviewerPublicKeys),
+  const trusted = { ...config,
+    privateRead: config.privateRead && Object.freeze({ ...config.privateRead }),
+    reviewerPublicKeys: new Map(config.reviewerPublicKeys),
     ownerPublicKeys: new Map(config.ownerPublicKeys) };
   if (testOnly && process.env.NODE_ENV !== "test") {
     throw new Error("Trusted owner fixture ports are unavailable outside tests");
@@ -66,6 +73,10 @@ export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMate
     || !isAbsolute(trusted.tectonicCache)) {
     throw new Error("Trusted owner material configuration is unavailable");
   }
+  if (!trusted.privateRead && !testOnly?.capture) {
+    throw new Error("Private Greenhouse owner read binding is unavailable");
+  }
+  if (trusted.privateRead) validatePrivateGreenhouseReadConfig(trusted.privateRead);
   const privateKey = createPrivateKey(trusted.ownerPrivateKeyPem);
   const expectedPublic = trusted.ownerPublicKeys.get(trusted.attestedBy);
   if (privateKey.type !== "private" || privateKey.asymmetricKeyType !== "ed25519"
@@ -94,7 +105,9 @@ export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMate
   const capture = testOnly?.capture ?? (async (run: FactBackedRun, postingUrl: string) =>
     captureTrustedGreenhouseOwner({ privateRoot: trusted.privateRoot, run, postingUrl,
       attestedBy: trusted.attestedBy, ownerPrivateKeyPem: trusted.ownerPrivateKeyPem,
-      pdfFilename: "resume.pdf" }));
+      pdfFilename: "resume.pdf", privateRead: { config: trusted.privateRead!,
+        scope: { candidateId: run.candidateId, runId: run.runId,
+          leaseToken: run.leaseToken } } }));
   const renderPdf = testOnly?.renderPdf ?? (async (run: FactBackedRun) =>
     renderTrustedJobPdf(run, { loadCurrentRun: (candidateId, runId) =>
       ledger.loadCurrentRun(candidateId, runId), loadOfficialLead,
