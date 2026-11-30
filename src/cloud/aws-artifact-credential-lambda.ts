@@ -2,6 +2,7 @@ import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import { STSClient } from "@aws-sdk/client-sts";
+import { LambdaClient } from "@aws-sdk/client-lambda";
 import { S3Client } from "@aws-sdk/client-s3";
 import { DynamoCandidatePlanStatus } from "../hosted/aws-plan-status.js";
 import { DynamoHostedRunAdmission } from "./aws-enqueue-ports.js";
@@ -9,6 +10,7 @@ import { issueCandidateArtifactCredentials, storeEncryptedHandoff, storeEncrypte
 import { DynamoArtifactGrantFence } from "./aws-artifact-grant-fence.js";
 import { S3ArtifactStore } from "./aws-artifact-store.js";
 import { executeRunStateRequest } from "./run-state-broker.js";
+import { createOwnerMaterialLauncherClient } from "./aws-owner-material-launcher-client.js";
 import { DynamoApplicationDispatchStore } from "./aws-durable-dispatch.js";
 
 const env = process.env;
@@ -52,8 +54,16 @@ export async function handler(event: unknown) {
       ...(env.FARGATE_REVIEWED_OPERATOR_IDS
         ? { reviewedOperatorIds: env.FARGATE_REVIEWED_OPERATOR_IDS.split(",") } : {}) };
     if (kind === "run-state") {
-      return await executeRunStateRequest((event as { request?: unknown }).request,
-        token, secret, nowEpoch, dynamo, runStateConfig);
+      const ownerLambda = env.OWNER_MATERIAL_CONTINUATION_ENABLED === "true"
+        && env.OWNER_MATERIAL_LAUNCHER_ARN ? new LambdaClient({}) : undefined;
+      try {
+        const ownerMaterial = ownerLambda
+          ? createOwnerMaterialLauncherClient(ownerLambda,
+            env.OWNER_MATERIAL_LAUNCHER_ARN!, env.ARTIFACT_KMS_KEY_ARN!) : undefined;
+        return await executeRunStateRequest((event as { request?: unknown }).request,
+          token, secret, nowEpoch, dynamo, runStateConfig,
+          ownerMaterial ? { ownerMaterial } : {});
+      } finally { ownerLambda?.destroy(); }
     }
     if (kind === "receipt-upload") {
       const artifactId = (event as { artifactId?: unknown }).artifactId;

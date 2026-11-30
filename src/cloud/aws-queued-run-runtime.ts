@@ -8,11 +8,17 @@ import { handleQueuedApplication, type CloudRunPorts, type CloudRunOutcome } fro
 import { requestScopedArtifactCredentials, uploadEncryptedReceipt } from "./aws-artifact-broker-client.js";
 import { createBrokeredRunState } from "./aws-run-state-broker-client.js";
 import { createAwsHostedHandoffStore } from "./aws-hosted-handoff.js";
+import { waitForOwnerMaterials } from "./owner-material-continuation.js";
+import { officialJobKey } from "./durable-journal.js";
+import { setTimeout as sleep } from "node:timers/promises";
 
 export interface AwsQueuedRunConfiguration {
   artifactBucket: string;
   artifactKmsKeyArn: string;
   artifactBrokerArn: string;
+  /** Disabled until the reviewed material launcher, broker route, and task
+   * network have been deployed and independently tested. */
+  ownerMaterialContinuationEnabled?: boolean;
 }
 
 /** No browser adapter is supplied by this module. Artifact clients are built
@@ -92,6 +98,31 @@ export function createAwsQueuedRunRuntime(
       await state.dispatch.markNeedsHuman(leaseToken, handoff.job, handoff.blockerCodes);
     } },
     application,
+    ...(config.ownerMaterialContinuationEnabled ? { providerMaterials: {
+      async ensureReady(candidateId, runId, leaseToken, job, stillAuthorized) {
+        if (candidateId !== scope.candidateId || runId !== scope.runId
+          || job.provider.toLowerCase() !== "greenhouse") {
+          throw new Error("Owner material run scope mismatch");
+        }
+        officialJobKey(job);
+        const material = state.ownerMaterial;
+        return waitForOwnerMaterials({ candidateId, runId, leaseToken, job },
+          stillAuthorized, {
+            launch: (value, signal) => material.launch(value.leaseToken, signal),
+            readCommitted: (value, signal) => material.readCommitted(value.leaseToken, signal),
+            taskState: (value, signal) => material.status(value.leaseToken, signal),
+            async stop(value, signal) {
+              while (true) {
+                const outcome = await material.stop(value.leaseToken, signal);
+                if (outcome === "stopped") return;
+                await sleep(1_000, undefined, { signal });
+              }
+            },
+            now: () => Date.now(),
+            sleep: async ms => { await sleep(ms); },
+          });
+      },
+    } } : {}),
     receiptVerifier,
     ...(syntheticProbe ? { syntheticProbe } : {}),
     queue: { async acknowledge(receiptHandle) {

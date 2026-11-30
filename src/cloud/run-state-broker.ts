@@ -6,6 +6,8 @@ import { DynamoHostedRunAdmission } from "./aws-enqueue-ports.js";
 import { DynamoApplicationDispatchStore } from "./aws-durable-dispatch.js";
 import { verifyArtifactRunCapability } from "./artifact-credential-broker.js";
 import { DurableApplicationJournal, officialJobKey } from "./durable-journal.js";
+import type { CommittedProviderMaterialBinding } from "./durable-journal.js";
+import type { OwnerReadLaunchScope } from "./owner-read-launcher.js";
 import { requireHostedAccess } from "../hosted/entitlement.js";
 import { verifyTaskTimeOfficialLead, type OfficialPostingFetcher }
   from "./task-time-official-lead.js";
@@ -68,6 +70,10 @@ const request = z.discriminatedUnion("operation", [
     consentVersion: z.number().int().positive(), job }),
   z.strictObject({ operation: z.literal("beginSubmissionWithMaterials"), leaseToken: uuid,
     consentVersion: z.number().int().positive(), job, binding: materialBinding }),
+  z.strictObject({ operation: z.literal("ownerMaterialLaunch"), leaseToken: uuid }),
+  z.strictObject({ operation: z.literal("ownerMaterialStatus"), leaseToken: uuid }),
+  z.strictObject({ operation: z.literal("ownerMaterialStop"), leaseToken: uuid }),
+  z.strictObject({ operation: z.literal("readCommittedProviderMaterials"), leaseToken: uuid }),
   z.strictObject({ operation: z.literal("markUncertain"), leaseToken: uuid, job }),
   z.strictObject({ operation: z.literal("confirmAfterVerification"), leaseToken: uuid, job,
     receipt: z.strictObject({ artifactId: uuid, sha256: z.string().regex(/^[a-f0-9]{64}$/) }) }),
@@ -89,7 +95,12 @@ export async function executeRunStateRequest(input: unknown, capability: string,
   secret: Uint8Array, nowEpoch: number, db: DynamoDBDocumentClient,
   config: { ledgerTable: string; entitlementTable: string; reviewedGreenhouseTaskArn?: string;
     reviewedOperatorIds?: readonly string[] },
-  previewDependencies: { fetchPostings?: OfficialPostingFetcher; clock?: () => number } = {}): Promise<unknown> {
+  previewDependencies: { fetchPostings?: OfficialPostingFetcher; clock?: () => number;
+    ownerMaterial?: {
+      launch(scope: OwnerReadLaunchScope): Promise<"started" | "existing" | "capacity_busy" | "stopped">;
+      status(scope: OwnerReadLaunchScope): Promise<"running" | "stopped">;
+      stop(scope: OwnerReadLaunchScope): Promise<"stopped" | "stopping" | "waiting">;
+    } } = {}): Promise<unknown> {
   const command = request.parse(input);
   const scope = verifyArtifactRunCapability(capability, secret, nowEpoch);
   const pk = `CANDIDATE#${scope.candidateId}`;
@@ -120,6 +131,18 @@ export async function executeRunStateRequest(input: unknown, capability: string,
       .readApproved(scope.candidateId, scope.runId, run.job, run.consentVersion, reviewed, nowEpoch);
   };
   const realSubmissionAuthorized = async () => (await realSubmissionReview()) !== null;
+  const ownerMaterialScope = async (leaseToken: string): Promise<OwnerReadLaunchScope> => {
+    const preview = await admission.loadPreviewRun(scope.candidateId, scope.runId);
+    if (preview.jobKey !== officialJobKey(run.job)
+      || preview.jobKey !== officialJobKey(preview.job)
+      || preview.job.provider.toLowerCase() !== "greenhouse"
+      || preview.candidateId !== scope.candidateId || preview.runId !== scope.runId) {
+      throw new Error("Owner material run scope unavailable");
+    }
+    return { candidateId: scope.candidateId, runId: scope.runId,
+      leaseToken, jobKey: preview.jobKey, leadId: preview.leadId,
+      consentVersion: run.consentVersion };
+  };
   if ("job" in command && officialJobKey(command.job) !== officialJobKey(run.job)) {
     throw new Error("Run job scope mismatch");
   }
@@ -229,6 +252,68 @@ export async function executeRunStateRequest(input: unknown, capability: string,
       requireHostedAccess(run.subjectId, await billing.loadEntitlements(run.subjectId));
       return journal.beginSubmissionWithMaterials(scope.candidateId, command.leaseToken,
         scope.runId, command.consentVersion, command.job, command.binding, review);
+    }
+    case "ownerMaterialLaunch": {
+      if (!previewDependencies.ownerMaterial || !await realSubmissionAuthorized()
+        || !await admission.hasArtifactGrantEligibility(scope.candidateId,
+          scope.runId, command.leaseToken, nowEpoch)
+        || (await journal.readSubmission(scope.candidateId, run.job)).status !== "not_started") {
+        throw new Error("Owner material launch unavailable");
+      }
+      return previewDependencies.ownerMaterial.launch(
+        await ownerMaterialScope(command.leaseToken));
+    }
+    case "ownerMaterialStatus":
+      if (!previewDependencies.ownerMaterial) throw new Error("Owner material status unavailable");
+      return previewDependencies.ownerMaterial.status(
+        await ownerMaterialScope(command.leaseToken));
+    case "ownerMaterialStop":
+      if (!previewDependencies.ownerMaterial) throw new Error("Owner material stop unavailable");
+      return previewDependencies.ownerMaterial.stop(
+        await ownerMaterialScope(command.leaseToken));
+    case "readCommittedProviderMaterials": {
+      if (!previewDependencies.ownerMaterial || !await realSubmissionAuthorized()
+        || !await admission.hasArtifactGrantEligibility(scope.candidateId,
+          scope.runId, command.leaseToken, nowEpoch)
+        || (await journal.readSubmission(scope.candidateId, run.job)).status !== "not_started") {
+        throw new Error("Committed owner materials unavailable");
+      }
+      const launchScope = await ownerMaterialScope(command.leaseToken);
+      const pointer = (await db.send(new GetCommand({ TableName: config.ledgerTable,
+        Key: { pk, sk: `PROVIDER_INPUTS_CURRENT#${scope.runId}` },
+        ConsistentRead: true }))).Item;
+      const attestation = uuid.safeParse(pointer?.attestationId);
+      const fingerprint = z.string().regex(/^[a-f0-9]{64}$/).safeParse(pointer?.formFingerprint);
+      if (!attestation.success || !fingerprint.success) return null;
+      const row = (await db.send(new GetCommand({ TableName: config.ledgerTable,
+        Key: { pk, sk: `PROVIDER_INPUTS#${scope.runId}#${attestation.data}` },
+        ConsistentRead: true }))).Item;
+      const parsed = z.object({ candidateId: uuid, runId: uuid,
+        jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/), leadId: uuid,
+        leaseToken: uuid, consentVersion: z.number().int().positive(),
+        postUrl: z.url(), formFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+        materialsSha256: z.string().regex(/^[a-f0-9]{64}$/),
+        expiresAtEpoch: z.number().int().positive(),
+        state: z.literal("attested") }).safeParse(row);
+      if (!parsed.success || parsed.data.candidateId !== scope.candidateId
+        || parsed.data.runId !== scope.runId
+        || parsed.data.jobKey !== launchScope.jobKey
+        || parsed.data.leadId !== launchScope.leadId
+        || parsed.data.leaseToken !== command.leaseToken
+        || parsed.data.consentVersion !== launchScope.consentVersion
+        || parsed.data.formFingerprint !== fingerprint.data
+        || parsed.data.expiresAtEpoch <= nowEpoch) return null;
+      const binding: CommittedProviderMaterialBinding = {
+        attestationId: attestation.data, leadId: parsed.data.leadId,
+        formFingerprint: fingerprint.data,
+        materialsSha256: parsed.data.materialsSha256,
+        postUrl: parsed.data.postUrl, expiresAtEpoch: parsed.data.expiresAtEpoch,
+      };
+      if (!await admission.hasArtifactGrantEligibility(scope.candidateId,
+        scope.runId, command.leaseToken, Math.floor((previewDependencies.clock?.() ?? Date.now()) / 1000))) {
+        throw new Error("Owner material lease changed during read");
+      }
+      return binding;
     }
     case "markUncertain":
       await journal.markUncertain(scope.candidateId, command.leaseToken, command.job); return null;

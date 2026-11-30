@@ -3,17 +3,19 @@ import { ECSClient } from "@aws-sdk/client-ecs";
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { DynamoOwnerReadLaunchStore, launchOwnerReadTask, stopOwnerReadTask,
+  ownerReadTaskStatus,
   stopCandidateOwnerReadTasks, sweepOwnerReadSlot,
   type OwnerReadLaunchConfig } from "./owner-read-launcher.js";
 import { DynamoOwnerReadLaunchAuthorization } from "./owner-read-launch-authorization.js";
 
-const scopeEvent = z.strictObject({ action: z.enum(["launch", "stop"]),
+const scopeEvent = z.strictObject({ action: z.enum(["launch", "stop", "status"]),
   candidateId: z.uuid(), runId: z.uuid(), leaseToken: z.uuid(),
   jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/), leadId: z.uuid(),
   consentVersion: z.number().int().positive() });
 const eventSchema = z.discriminatedUnion("action", [
   scopeEvent.extend({ action: z.literal("launch") }),
   scopeEvent.extend({ action: z.literal("stop") }),
+  scopeEvent.extend({ action: z.literal("status") }),
   z.strictObject({ action: z.literal("stop-candidate"), candidateId: z.uuid() }),
   z.strictObject({ action: z.literal("sweep") }),
 ]);
@@ -72,6 +74,9 @@ export async function handler(event: unknown) {
     const scope = { candidateId: request.candidateId, runId: request.runId,
       leaseToken: request.leaseToken, jobKey: request.jobKey,
       leadId: request.leadId, consentVersion: request.consentVersion };
+    if (request.action === "status") {
+      return { outcome: await ownerReadTaskStatus(scope, store) };
+    }
     if (request.action === "stop") return {
       outcome: await stopOwnerReadTask(scope, config, { store, ecs }),
     };

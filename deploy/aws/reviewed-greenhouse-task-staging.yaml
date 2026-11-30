@@ -6,6 +6,10 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
+  EnableOwnerMaterialContinuation:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
   BrowserImageUri:
     Type: String
     Default: ''
@@ -114,6 +118,7 @@ Resources:
             - { Name: OPENAPPLY_CLOUD_TASK_MODE, Value: greenhouse }
             - { Name: OPENAPPLY_CLOUD_GREENHOUSE_ENABLED, Value: '1' }
             - { Name: OPENAPPLY_SUBMISSION_MODE, Value: disabled }
+            - { Name: OPENAPPLY_OWNER_MATERIAL_CONTINUATION_ENABLED, Value: !Ref EnableOwnerMaterialContinuation }
             - { Name: AWS_REGION, Value: !Ref 'AWS::Region' }
             - { Name: OPENAPPLY_ARTIFACT_BUCKET, Value: !Ref ArtifactBucketName }
             - { Name: OPENAPPLY_ARTIFACT_KMS_KEY_ARN, Value: !Ref ArtifactKmsKeyArn }

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { DescribeTasksCommand, RunTaskCommand } from "@aws-sdk/client-ecs";
 import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { DynamoOwnerReadLaunchStore, launchOwnerReadTask, stopOwnerReadTask,
+  ownerReadTaskStatus,
   type OwnerReadLaunchConfig, type OwnerReadLaunchScope }
   from "../src/cloud/owner-read-launcher.js";
 import { ownerMaterialLaunchConfigFromEnv }
@@ -111,6 +112,10 @@ describe("disabled owner material launcher boundary", () => {
       .toBe("provider-material");
     expect(rows.get("LAUNCHER#staging/OWNER_READ_SLOT#0")?.purpose)
       .toBe("provider-material");
+    expect(await ownerReadTaskStatus(scope, store)).toBe("running");
+    await expect(ownerReadTaskStatus({ ...scope,
+      leaseToken: "55555555-5555-4555-8555-555555555555" }, store))
+      .rejects.toThrow("status registry unavailable");
   });
 
   it("rejects disabled, wrong broker endpoint, and a read-mode store", async () => {
