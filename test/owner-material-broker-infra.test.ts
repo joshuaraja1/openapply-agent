@@ -30,7 +30,7 @@ describe("disabled owner-material broker infrastructure skeleton", () => {
     const brokerRole = resource("BrokerRole");
     expect(taskRole).not.toMatch(/dynamodb:|s3:|kms:|secretsmanager:|lambda:InvokeFunction/);
     expect(taskPolicy).toContain("Action: execute-api:Invoke");
-    expect(taskPolicy).toContain("/staging/POST/owner-material/authorize/*/*");
+    expect(taskPolicy).toContain("/staging/POST/owner-material/sign/*/*");
     expect(taskPolicy).toContain("/staging/POST/owner-material/operation/*/*");
     expect(brokerRole).toContain("Resource: !Ref SigningSecretArn");
     expect(brokerRole).toContain("Resource: !Ref ArtifactKmsKeyArn");
@@ -42,7 +42,10 @@ describe("disabled owner-material broker infrastructure skeleton", () => {
 
   it("uses private IAM API routes with no body tracing and no public task IP", () => {
     expect(resource("PrivateApi")).toContain("Types: [PRIVATE]");
-    expect(resource("AuthorizePost")).toContain("AuthorizationType: AWS_IAM");
+    expect(resource("SignPost")).toContain("AuthorizationType: AWS_IAM");
+    expect(resource("SignResource")).toContain("PathPart: sign");
+    expect(template).not.toContain("PathPart: authorize");
+    expect(template).not.toContain("/owner-material/authorize/");
     expect(resource("OperationPost")).toContain("AuthorizationType: AWS_IAM");
     expect(resource("BrokerStage")).toContain("DataTraceEnabled: false");
     expect(resource("MaterialTask")).toContain("ReadonlyRootFilesystem: true");

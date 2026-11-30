@@ -29,8 +29,9 @@ Lambda's private subnet must have working private DynamoDB, S3, KMS, and
 Secrets Manager endpoint routes plus CloudWatch Logs delivery. This template
 does not create or prove those routes; activation is blocked until a staging
 network test establishes them without public NAT. API Gateway
-request/response body tracing is disabled because the authorization response
-may contain key material in the current disabled design.
+request/response body tracing is disabled. The `/sign/{candidateId}/{runId}`
+contract must return one bounded Ed25519 signature only. No private route is
+permitted to return a reusable signing key or its PEM encoding.
 
 `handleAwsOwnerMaterialBrokerRead` is a narrow, real AWS adapter wrapper for
 the first operation: an exact approved-profile read. It strongly loads the
@@ -44,8 +45,9 @@ identity from API Gateway IAM context and rejects malformed operation JSON.
 
 The template's Lambda ZIP and `index.handler` are deliberately absent. This
 code is **not an AWS deployment**. The owner task CLI in PR #439 still uses
-direct AWS SDK ports and a reusable signing key; it cannot safely run under
-this restricted task role. Before enabling, connect it to brokered data
-operations, put each attestation signature behind a broker recheck without
-returning a reusable key, add short task-stop and egress controls, and run a
-staging crash/deletion drill. No employer POST or real candidate data was used.
+direct AWS SDK data ports; PR #442 moves signing behind a per-signature broker
+but is separately stacked. Neither version can safely run under this restricted
+task role until the brokered data operations and signature-only Lambda handler
+are joined and tested. Before enabling, add short task-stop and egress controls,
+then run a staging crash/deletion drill. No employer POST or real job seeker
+data was used.
