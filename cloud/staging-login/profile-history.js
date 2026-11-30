@@ -30,7 +30,7 @@ export function attachProfileHistory(auth) {
         throw new Error('Invalid response');
       }
       for (const profile of page.profiles) {
-        if (typeof profile.artifactId !== 'string' || typeof profile.applicationProfileReady !== 'boolean'
+        if (!/^[a-f0-9]{16}$/.test(profile.versionId) || typeof profile.applicationProfileReady !== 'boolean'
           || (profile.verifiedAtEpoch !== null && !Number.isSafeInteger(profile.verifiedAtEpoch))) {
           throw new Error('Invalid profile');
         }

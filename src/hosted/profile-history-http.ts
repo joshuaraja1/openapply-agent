@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { VerifySubject } from "./checkout-http.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
-const profile = z.strictObject({ artifactId: uuid,
+const profile = z.strictObject({ versionId: z.string().regex(/^[a-f0-9]{16}$/),
   applicationProfileReady: z.boolean(), verifiedAtEpoch: z.number().int().nonnegative().nullable() });
 export type ProfileHistoryPage = { profiles: z.infer<typeof profile>[]; nextCursor: string | null };
 

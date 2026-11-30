@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { GetCommand, QueryCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import type { ProfileHistoryPage } from "./profile-history-http.js";
@@ -37,7 +38,9 @@ export class DynamoProfileHistoryStore {
         if (verifiedAtEpoch !== null && (!Number.isSafeInteger(verifiedAtEpoch) || verifiedAtEpoch < 0)) {
           throw new Error("Invalid profile verification time");
         }
-        profiles.push({ artifactId, applicationProfileReady: raw.applicationProfileReady === true,
+        const versionId = createHash("sha256").update(`openapply:profile-version:${artifactId}`)
+          .digest("hex").slice(0, 16);
+        profiles.push({ versionId, applicationProfileReady: raw.applicationProfileReady === true,
           verifiedAtEpoch });
       }
     }
