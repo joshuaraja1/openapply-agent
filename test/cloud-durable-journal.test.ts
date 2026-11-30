@@ -63,7 +63,6 @@ class LedgerMemory {
             || item.leadId !== values?.[":lead"]
             || item.leaseToken !== values?.[":token"]
             || item.consentVersion !== values?.[":version"]
-            || item.attestationId !== values?.[":attestation"]
             || item.formFingerprint !== values?.[":form"]
             || item.materialsSha256 !== values?.[":digest"]
             || item.postUrl !== values?.[":post"]
@@ -172,7 +171,7 @@ describe("durable cloud application journal", () => {
     db.items.set(db.key(pk, `PROVIDER_INPUTS#${firstRun}#${attestationId}`), {
       pk, sk: `PROVIDER_INPUTS#${firstRun}#${attestationId}`, state: "attested",
       candidateId, runId: firstRun, jobKey: officialJobKey(job), leadId,
-      leaseToken: token, consentVersion: 1, attestationId,
+      leaseToken: token, consentVersion: 1,
       formFingerprint: binding.formFingerprint, materialsSha256: binding.materialsSha256,
       postUrl: binding.postUrl, expiresAtEpoch: binding.expiresAtEpoch,
     });
