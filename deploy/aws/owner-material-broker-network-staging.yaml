@@ -1,0 +1,202 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disabled-by-default NAT-free network for the staging owner-material broker Lambda.
+
+Parameters:
+  EnableOwnerMaterialBrokerNetwork:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  VpcId: { Type: String, Default: '' }
+  AvailabilityZone: { Type: String, Default: '' }
+  PrivateSubnetCidr: { Type: String, Default: '172.31.98.0/24' }
+  S3PrefixListId: { Type: String, Default: '' }
+  DynamoDbPrefixListId: { Type: String, Default: '' }
+  RunLedgerTableName: { Type: String, Default: '' }
+  EntitlementTableName: { Type: String, Default: '' }
+  ArtifactBucketName: { Type: String, Default: '' }
+  ArtifactKmsKeyArn: { Type: String, Default: '' }
+  SigningSecretArn: { Type: String, Default: '' }
+
+Conditions:
+  Enabled: !Equals [!Ref EnableOwnerMaterialBrokerNetwork, 'true']
+
+Rules:
+  EnabledConfiguration:
+    RuleCondition: !Equals [!Ref EnableOwnerMaterialBrokerNetwork, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref VpcId, '']]
+        AssertDescription: An exact staging VPC is required.
+      - Assert: !Not [!Equals [!Ref AvailabilityZone, '']]
+        AssertDescription: An exact staging Availability Zone is required.
+      - Assert: !Not [!Equals [!Ref S3PrefixListId, '']]
+        AssertDescription: The regional S3 managed prefix list is required.
+      - Assert: !Not [!Equals [!Ref DynamoDbPrefixListId, '']]
+        AssertDescription: The regional DynamoDB managed prefix list is required.
+      - Assert: !Not [!Equals [!Ref RunLedgerTableName, '']]
+        AssertDescription: The exact run ledger is required.
+      - Assert: !Not [!Equals [!Ref EntitlementTableName, '']]
+        AssertDescription: The exact entitlement table is required.
+      - Assert: !Not [!Equals [!Ref ArtifactBucketName, '']]
+        AssertDescription: The exact private artifact bucket is required.
+      - Assert: !Not [!Equals [!Ref ArtifactKmsKeyArn, '']]
+        AssertDescription: The exact artifact KMS key is required.
+      - Assert: !Not [!Equals [!Ref SigningSecretArn, '']]
+        AssertDescription: The exact signing secret is required.
+
+Resources:
+  BrokerSubnet:
+    Type: AWS::EC2::Subnet
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref VpcId
+      AvailabilityZone: !Ref AvailabilityZone
+      CidrBlock: !Ref PrivateSubnetCidr
+      MapPublicIpOnLaunch: false
+      Tags: [{ Key: Name, Value: openapply-staging-owner-material-broker }]
+
+  BrokerRouteTable:
+    Type: AWS::EC2::RouteTable
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref VpcId
+
+  BrokerRouteAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: Enabled
+    Properties:
+      SubnetId: !Ref BrokerSubnet
+      RouteTableId: !Ref BrokerRouteTable
+
+  BrokerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: Enabled
+    Properties:
+      GroupDescription: Owner-material broker Lambda to exact private AWS endpoints only
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationSecurityGroupId: !GetAtt DataEndpointSecurityGroup.GroupId
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationPrefixListId: !Ref S3PrefixListId
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationPrefixListId: !Ref DynamoDbPrefixListId
+
+  DataEndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: Enabled
+    Properties:
+      GroupDescription: Private KMS and Secrets Manager endpoints for owner-material broker
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - { IpProtocol: '-1', CidrIp: 127.0.0.1/32 }
+
+  DataEndpointIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: Enabled
+    Properties:
+      GroupId: !GetAtt DataEndpointSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      SourceSecurityGroupId: !GetAtt BrokerSecurityGroup.GroupId
+
+  ArtifactS3Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Gateway
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
+      RouteTableIds: [!Ref BrokerRouteTable]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: '*'
+            Action: [s3:GetObject, s3:PutObject]
+            Resource: !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucketName}/candidates/*'
+
+  LedgerDynamoDbEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Gateway
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.dynamodb'
+      RouteTableIds: [!Ref BrokerRouteTable]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: '*'
+            Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem,
+              dynamodb:UpdateItem, dynamodb:ConditionCheckItem]
+            Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerTableName}'
+          - Effect: Allow
+            Principal: '*'
+            Action: [dynamodb:GetItem, dynamodb:Query,
+              dynamodb:ConditionCheckItem]
+            Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EntitlementTableName}'
+          - Effect: Allow
+            Principal: '*'
+            Action: dynamodb:DescribeEndpoints
+            Resource: '*'
+
+  ArtifactKmsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.kms'
+      PrivateDnsEnabled: false
+      SubnetIds: [!Ref BrokerSubnet]
+      SecurityGroupIds: [!GetAtt DataEndpointSecurityGroup.GroupId]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: '*'
+            Action: [kms:Decrypt, kms:GenerateDataKey]
+            Resource: !Ref ArtifactKmsKeyArn
+
+  SigningSecretsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: Enabled
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.secretsmanager'
+      PrivateDnsEnabled: false
+      SubnetIds: [!Ref BrokerSubnet]
+      SecurityGroupIds: [!GetAtt DataEndpointSecurityGroup.GroupId]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: '*'
+            Action: secretsmanager:GetSecretValue
+            Resource: !Ref SigningSecretArn
+
+Outputs:
+  BrokerSubnetId:
+    Condition: Enabled
+    Value: !Ref BrokerSubnet
+  BrokerSecurityGroupId:
+    Condition: Enabled
+    Value: !GetAtt BrokerSecurityGroup.GroupId
+  BrokerRouteTableId:
+    Condition: Enabled
+    Value: !Ref BrokerRouteTable
+  BrokerKmsEndpointUrl:
+    Condition: Enabled
+    Value: !Join ['', ['https://', !Select [1, !Split [':', !Select [0, !GetAtt ArtifactKmsEndpoint.DnsEntries]]]]]
+  BrokerSecretsEndpointUrl:
+    Condition: Enabled
+    Value: !Join ['', ['https://', !Select [1, !Split [':', !Select [0, !GetAtt SigningSecretsEndpoint.DnsEntries]]]]]
