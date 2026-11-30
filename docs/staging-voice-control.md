@@ -84,3 +84,15 @@ into the staging ECR repository under the full source SHA. Run
 runner resolves the digest, registers a dedicated task definition, and starts
 a replacement only after the first task has stopped and logged a parked
 checkpoint. Use a fresh storage stack for another run.
+
+On 2026-11-30, CodeBuild
+`openapply-staging-fictional-replacement-image:bb35a332-571b-46cf-b36e-45fbd2db4c75`
+built PR #482 source `7ec8fb209facc3e862578e6324cf58f74c1e4b9c`.
+Both Fargate tasks used image digest
+`sha256:4764d1b163fdd4c37b72d8c82f65583af3660809914f2012455f7d35dc0dcfed`.
+Park task `8f5c6d03933642eab8fae4b0923c3c8c` logged `WAITING_HUMAN`.
+Replacement task `950c1fff59a74cbaa00809b91d1680a5` reopened the same EFS
+journal, logged `SUBMITTED`, and reported one simulated submission request
+and receipt `FIX-97e3a06131ee`. Both tasks exited 0. This was the isolated
+fixture task definition. The hosted application worker and dashboard were
+outside this deployment.
