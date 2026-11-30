@@ -34,7 +34,7 @@ export function createPrivateSiteBrowserClient(options: {
   tls: Pick<ConnectionOptions, "key" | "cert" | "ca">;
   serverName: string;
   port: number;
-  resolvePeer(scope: SiteBrowserRelayScope): Promise<{ address: string; fingerprint: string }>;
+  resolvePeer(scope: SiteBrowserRelayScope): Promise<{ address: string; fingerprint: string; certificate?: string }>;
 }) {
   async function send(command: RequestCommand): Promise<Buffer> {
     const peer = await options.resolvePeer(command.scope);
@@ -45,7 +45,8 @@ export function createPrivateSiteBrowserClient(options: {
     if (payload.byteLength > maxCommandBytes) throw new Error("Relay command is oversized");
     try {
       return await new Promise<Buffer>((resolve, reject) => {
-        const outbound = request({ ...options.tls, hostname: peer.address, port: options.port,
+        const outbound = request({ ...options.tls, ...(peer.certificate ? { ca: peer.certificate } : {}),
+          hostname: peer.address, port: options.port,
           servername: options.serverName, rejectUnauthorized: true, minVersion: "TLSv1.3", agent: false,
           maxHeaderSize: 8192, method: "POST", path: relayPath, signal: AbortSignal.timeout(6500),
           checkServerIdentity(hostname, cert) {

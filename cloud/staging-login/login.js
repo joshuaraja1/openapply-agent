@@ -68,7 +68,7 @@ try {
       if (config.applicationBoardEnabled === true) attachApplicationBoard(auth, config.voiceEnabled === true && config.runVoiceEnabled === true);
       if (config.handoffReviewEnabled === true && config.onboardingEnabled === true)
         attachApplicationHandoffs(auth);
-      if (config.siteConnectionsEnabled === true) attachSiteConnections(auth);
+      if (config.siteConnectionsEnabled === true) attachSiteConnections(auth, config.siteBrowserRelayEnabled === true);
       if (config.deletionEnabled === true) attachCandidateDeletion(auth);
       if (config.voiceEnabled === true) attachVoiceControls(auth);
       attachDashboardShell();

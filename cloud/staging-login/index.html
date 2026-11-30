@@ -207,6 +207,16 @@
         <button id="site-connections-connect" type="button" disabled>Connect site</button>
         <button id="site-connections-refresh" type="button" class="secondary">Refresh sites</button>
       </div>
+      <div id="site-browser" hidden aria-labelledby="site-browser-heading" class="site-browser">
+        <h3 id="site-browser-heading">Private browser</h3>
+        <p id="site-browser-status" role="status" aria-live="polite"></p>
+        <canvas id="site-browser-screen" hidden tabindex="0"
+          aria-label="Employer browser. Click the page, then type or use Tab."></canvas>
+        <div class="actions">
+          <button id="site-browser-save" type="button" disabled>Save site session</button>
+          <button id="site-browser-close" class="secondary" type="button">Close view</button>
+        </div>
+      </div>
     </section>
     <section id="candidate-deletion" hidden aria-labelledby="deletion-heading">
       <h2 id="deletion-heading">Delete your data</h2>

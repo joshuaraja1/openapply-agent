@@ -27,6 +27,7 @@ await writeFile(resolve(target, 'config.json'), JSON.stringify(configured
     savedJobsEnabled: process.env.OPENAPPLY_STAGING_SAVED_JOBS_ENABLED === 'true',
     handoffReviewEnabled: process.env.OPENAPPLY_STAGING_HANDOFF_REVIEW_ENABLED === 'true',
     applicationBoardEnabled: process.env.OPENAPPLY_STAGING_APPLICATION_BOARD_ENABLED === 'true',
+    siteBrowserRelayEnabled: process.env.OPENAPPLY_STAGING_SITE_BROWSER_RELAY_ENABLED === 'true',
     siteConnectionsEnabled: process.env.OPENAPPLY_STAGING_SITE_CONNECTIONS_ENABLED === 'true' }
   : { issuer: '', clientId: '', loginDomain: '', appOrigin, checkoutEnabled: false, onboardingEnabled: false, profileHistoryEnabled: false, deletionEnabled: false, jobDiscoveryEnabled: false, savedJobsEnabled: false, applicationBoardEnabled: false, siteConnectionsEnabled: false }) + '\n');
 console.log(`Built staging login site (${configured ? 'configured' : 'setup pending'}).`);

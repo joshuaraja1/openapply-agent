@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { X509Certificate } from "node:crypto";
+import { generateKeyPairSync, X509Certificate } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -8,6 +8,9 @@ import { candidateIdForSubject } from "../src/cloud/hosted-run-creator.js";
 import { createAwsSiteBrowserRelay } from "../src/hosted/aws-site-browser-relay.js";
 import type { SiteConnectIntent } from "../src/cloud/aws-site-connect-intent.js";
 import { expect, it, vi } from "vitest";
+import { registerSiteBrowserTask } from "../src/cloud/site-browser-bootstrap.js";
+import { generateSiteBrowserCertificate, inspectSiteBrowserCertificate, siteBrowserServerName }
+  from "../src/cloud/site-browser-certificate.js";
 import { createPrivateSiteBrowserClient, createPrivateSiteBrowserServer }
   from "../src/cloud/private-site-browser-relay.js";
 
@@ -23,12 +26,12 @@ it.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
         const pem = await readFile(cert);
         return { key: await readFile(key), cert: pem, fingerprint: new X509Certificate(pem).fingerprint256 };
       }
-      const [task, broker] = await Promise.all([certificate("browser.example.test"), certificate("broker.example.test")]);
+      const [task, broker] = await Promise.all([generateSiteBrowserCertificate(), certificate("broker.example.test")]);
       const issuer = "https://issuer.example.test/";
       const appOrigin = "https://openapply.example.test";
       const scope = { candidateId: candidateIdForSubject(issuer, "owner"),
         handoffId: "00000000-0000-4000-8000-000000000002",
-        ownerTaskArn: "arn:aws:ecs:us-east-1:123456789012:task/fixture/abc123", siteHost: "jobs.example.test" };
+        ownerTaskArn: "arn:aws:ecs:us-east-1:123456789012:task/fixture/" + "1".repeat(32), siteHost: "jobs.example.test" };
       const frame = Buffer.from([255, 216, 255, 217]);
       const owner = { screen: vi.fn(async () => frame), input: vi.fn(async () => {}) };
       const server = createPrivateSiteBrowserServer({ tls: { ...task, ca: broker.cert },
@@ -39,10 +42,12 @@ it.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
           server.listen(0, "127.0.0.1", resolve);
         });
         let pinned = task.fingerprint;
-        const options = { tls: { ...broker, ca: task.cert }, serverName: "browser.example.test",
+        const options = { tls: { ...broker, ca: task.cert }, serverName: siteBrowserServerName,
           port: (server.address() as AddressInfo).port,
           resolvePeer: async () => ({ address: "127.0.0.1", fingerprint: pinned }),
         };
+        expect(inspectSiteBrowserCertificate(task.cert).fingerprint256).toBe(task.fingerprint);
+        expect(() => inspectSiteBrowserCertificate(broker.cert.toString("utf8"))).toThrow();
         const client = createPrivateSiteBrowserClient(options);
         await expect(client.screen(scope)).resolves.toEqual(frame);
         await client.input(scope, { kind: "text", text: "Fictional unsaved text" });
@@ -55,7 +60,37 @@ it.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
         const now = Math.floor(Date.now() / 1000);
         let intent: SiteConnectIntent = { ...scope, pk: `CANDIDATE#${scope.candidateId}`,
           sk: `CONNECT#${scope.handoffId}`, state: "pending", createdAtEpoch: now, expiresAtEpoch: now + 600,
-          ttlEpoch: now + 86400, ownerRelayFingerprint: task.fingerprint };
+          ttlEpoch: now + 86400, ownerRelayFingerprint: task.fingerprint, ownerRelayCertificate: task.cert };
+        const captureKeys = generateKeyPairSync("ed25519");
+        const capturePublicKey = captureKeys.publicKey.export({ format: "der", type: "spki" }).toString("base64url");
+        const captureNonce = "2".repeat(64);
+        const { ownerTaskArn: _owner, ownerRelayFingerprint: _fingerprint,
+          ownerRelayCertificate: _certificate, ...unbound } = intent;
+        const taskRoleArn = "arn:aws:iam::123456789012:role/openapply-site-browser";
+        const clusterArn = "arn:aws:ecs:us-east-1:123456789012:cluster/fixture";
+        const config = { taskRoleArn, clusterArn, privateVpceId: "vpce-123abc" };
+        const registration = { httpMethod: "POST", body: JSON.stringify({
+          candidateId: scope.candidateId, handoffId: scope.handoffId, certificate: task.cert,
+          capturePublicKey, captureNonce,
+        }), requestContext: { identity: { userArn:
+          "arn:aws:sts::123456789012:assumed-role/openapply-site-browser/" + "1".repeat(32),
+        vpceId: config.privateVpceId } } };
+        const bindOwnerTask = vi.fn(async () => {});
+        const bindOwnerRelayCertificate = vi.fn(async () => {});
+        const ports = { intents: { read: async () => unbound, bindOwnerTask, bindOwnerRelayCertificate },
+          assertCandidateActive: async () => {},
+          tasks: { relayAddress: async (requested: typeof scope) => {
+            expect(requested).toEqual(scope);
+            return "127.0.0.1";
+          } },
+        };
+        expect((await registerSiteBrowserTask({ ...registration, requestContext: { identity: {
+          ...registration.requestContext.identity, vpceId: "vpce-foreign",
+        } } }, config, ports)).statusCode).toBe(403);
+        expect(bindOwnerTask).not.toHaveBeenCalled();
+        expect((await registerSiteBrowserTask(registration, config, ports)).statusCode).toBe(204);
+        expect(bindOwnerRelayCertificate).toHaveBeenCalledWith(
+          scope.candidateId, scope.handoffId, scope.ownerTaskArn, task.cert, expect.any(Number));
         const handle = createAwsSiteBrowserRelay({ appOrigin, issuer, ...options,
           verifySubject: async () => "owner", assertCandidateActive: async () => {},
           intents: { read: async () => intent },

@@ -32,10 +32,10 @@ export function createAwsSiteBrowserRelay(deps: {
       if (!intent || intent.state !== "pending" || intent.expiresAtEpoch <= Math.floor(Date.now() / 1000)
         || intent.candidateId !== scope.candidateId || intent.handoffId !== scope.handoffId
         || intent.ownerTaskArn !== scope.ownerTaskArn || intent.siteHost !== scope.siteHost
-        || !intent.ownerRelayFingerprint) {
+        || !intent.ownerRelayFingerprint || !intent.ownerRelayCertificate) {
         throw new Error("Private browser TLS binding is unavailable");
       }
-      return { address, fingerprint: intent.ownerRelayFingerprint };
+      return { address, fingerprint: intent.ownerRelayFingerprint, certificate: intent.ownerRelayCertificate };
     },
   });
   return (request: Request) => handleSiteBrowserRelayHttp(request, {

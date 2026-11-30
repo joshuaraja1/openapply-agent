@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand,
   type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
+import { inspectSiteBrowserCertificate } from "./site-browser-certificate.js";
 import { canonicalSiteHost } from "./hosted-site-session.js";
 import { parseSiteCaptureNonce, parseSiteCapturePublicKey } from "./site-capture-attestation.js";
 
@@ -17,6 +18,7 @@ const rowSchema = z.strictObject({ pk: z.string(), sk: z.string(),
   state: z.enum(["pending", "consented", "saving", "aborting", "aborted", "saved"]), createdAtEpoch: z.number().int().positive(),
   expiresAtEpoch: z.number().int().positive(), ttlEpoch: z.number().int().positive(),
   ownerTaskArn: taskArn.optional(), ownerRelayFingerprint: certificateFingerprint.optional(),
+  ownerRelayCertificate: z.string().max(2048).optional(),
   capturePublicKey: z.string().optional(),
   captureNonce: z.string().optional(), consentedAtEpoch: z.number().int().positive().optional(),
   artifactId: uuid.optional(), savedAtEpoch: z.number().int().positive().optional(),
@@ -76,6 +78,7 @@ export class DynamoSiteConnectIntents {
       || (!!row.ownerTaskArn !== !!row.capturePublicKey
         || !!row.ownerTaskArn !== !!row.captureNonce)
       || (row.ownerRelayFingerprint !== undefined && !row.ownerTaskArn)
+      || (!!row.ownerRelayFingerprint !== !!row.ownerRelayCertificate)
       || (row.capturePublicKey !== undefined
         && parseSiteCapturePublicKey(row.capturePublicKey) !== row.capturePublicKey)
       || (row.captureNonce !== undefined
@@ -125,16 +128,18 @@ export class DynamoSiteConnectIntents {
   /** The private bootstrap service must verify ECS task identity before
    * invoking this method. The fingerprint fences private ENI reassignment. */
   async bindOwnerRelayCertificate(candidateId: string, handoffId: string,
-    ownerTaskArn: string, fingerprint: string, nowEpoch = Math.floor(Date.now() / 1000)): Promise<void> {
+    ownerTaskArn: string, pem: string, nowEpoch = Math.floor(Date.now() / 1000)): Promise<void> {
     const lookup = key(candidateId, handoffId);
+    const cert = inspectSiteBrowserCertificate(pem, new Date(nowEpoch * 1000));
+    const fingerprint = certificateFingerprint.parse(cert.fingerprint256);
     await this.db.send(new UpdateCommand({ TableName: this.table, Key: lookup,
-      UpdateExpression: "SET ownerRelayFingerprint=:fingerprint",
+      UpdateExpression: "SET ownerRelayFingerprint=:fingerprint, ownerRelayCertificate=:certificate",
       ConditionExpression: "candidateId=:candidate AND handoffId=:handoff AND ownerTaskArn=:task "
         + "AND #state=:pending AND expiresAtEpoch>:now "
         + "AND (attribute_not_exists(ownerRelayFingerprint) OR ownerRelayFingerprint=:fingerprint)",
       ExpressionAttributeNames: { "#state": "state" },
       ExpressionAttributeValues: { ":candidate": candidateId, ":handoff": handoffId,
-        ":task": taskArn.parse(ownerTaskArn), ":fingerprint": certificateFingerprint.parse(fingerprint),
+        ":task": taskArn.parse(ownerTaskArn), ":fingerprint": fingerprint, ":certificate": cert.toString(),
         ":pending": "pending", ":now": nowEpoch },
     }));
   }

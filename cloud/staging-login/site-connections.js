@@ -24,7 +24,7 @@ function validSites(payload) {
 }
 
 /** Only safe account metadata reaches this page; no cookies or storage state. */
-export function attachSiteConnections(auth) {
+export function attachSiteConnections(auth, relayEnabled = false) {
   const section = document.querySelector('#site-connections');
   const list = document.querySelector('#site-connections-list');
   const status = document.querySelector('#site-connections-status');
@@ -40,6 +40,8 @@ export function attachSiteConnections(auth) {
     if (!value) throw new Error('Your session expired. Sign in again.');
     return value;
   }
+
+  const relay = attachPrivateBrowserView(token);
 
   async function load() {
     if (busy) return;
@@ -124,6 +126,10 @@ export function attachSiteConnections(auth) {
     if (busy || !current || !choice.value
       || !current.supportedSites.some(site => site.host === choice.value)
       || current.connections.some(site => site.host === choice.value)) return;
+    if (!relayEnabled) {
+      status.textContent = 'Cloud site sign-in is unavailable. Try again later.';
+      return;
+    }
     busy = true; connect.disabled = true; status.textContent = `Starting ${choice.value} sign-in…`;
     try {
       const response = await fetch('/api/candidates/site-connections/connect', {
@@ -138,7 +144,8 @@ export function attachSiteConnections(auth) {
         || !uuid.test(result.handoffPath.slice('/site-connect/'.length))) {
         throw new Error('Invalid response');
       }
-      location.assign(result.handoffPath);
+      relay.open(result.handoffPath.slice('/site-connect/'.length), choice.value);
+      status.textContent = '';
     } catch {
       status.textContent = 'Cloud site sign-in is unavailable. Try again later.';
       connect.disabled = false;
@@ -146,4 +153,152 @@ export function attachSiteConnections(auth) {
   });
   refresh.addEventListener('click', () => void load());
   void load();
+}
+
+function attachPrivateBrowserView(token) {
+  const view = document.querySelector('#site-browser');
+  const screen = document.querySelector('#site-browser-screen');
+  const status = document.querySelector('#site-browser-status');
+  const save = document.querySelector('#site-browser-save');
+  const context = screen.getContext('2d');
+  let active;
+  let timer;
+  let polling = false;
+  let sending = false;
+
+  function clearView() {
+    active?.abort.abort();
+    active = undefined;
+    clearTimeout(timer);
+    screen.hidden = true;
+    screen.width = 0;
+    screen.height = 0;
+    save.disabled = true;
+    view.hidden = true;
+  }
+
+  function request(session, method, body, path = session.path) {
+    return fetch(path, { method, cache: 'no-store', signal: session.abort.signal,
+      headers: { Authorization: `Bearer ${token()}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}) });
+  }
+
+  async function refresh(session) {
+    if (active !== session || session.saving) return;
+    if (polling || sending) {
+      timer = setTimeout(() => void refresh(session), 650);
+      return;
+    }
+    polling = true;
+    try {
+      session.frameRequest = request(session, 'GET');
+      const response = await session.frameRequest;
+      if (!response.ok || response.headers.get('content-type') !== 'image/jpeg') throw new Error();
+      const blob = await response.blob();
+      if (blob.size > 1024 * 1024) throw new Error();
+      const frame = await createImageBitmap(blob);
+      try {
+        if (active !== session || session.saving) return;
+        if (frame.width > 4096 || frame.height > 4096) throw new Error();
+        screen.width = frame.width;
+        screen.height = frame.height;
+        context.drawImage(frame, 0, 0);
+        screen.hidden = false;
+        save.disabled = false;
+        if (!sending) status.textContent = session.ready ? '' : `Private browser ready for ${session.host}.`;
+        session.ready = true;
+      } finally { frame.close(); }
+    } catch {
+      if (active !== session || session.saving) return;
+      screen.hidden = true;
+      save.disabled = true;
+      status.textContent = session.ready ? 'Waiting for the private browser…' : `Opening ${session.host}…`;
+    } finally {
+      session.frameRequest = undefined;
+      polling = false;
+      if (active === session && !session.saving) timer = setTimeout(() => void refresh(session), 650);
+    }
+  }
+
+  async function send(command) {
+    const session = active;
+    if (!session || session.saving || screen.hidden || !session.ready) return;
+    try {
+      // Preserve keyboard order and avoid sending input alongside a frame request.
+      if (session.queued >= 24) return;
+      session.queued++;
+      session.input = session.input.then(async () => {
+        if (active !== session) return;
+        sending = true;
+        try {
+          if (session.frameRequest) await session.frameRequest;
+          const response = await request(session, 'POST', command);
+          if (response.status !== 204) throw new Error();
+        } finally { sending = false; }
+      }).catch(() => {
+        if (active === session) status.textContent = 'Browser input was interrupted. Check the page before retrying.';
+      }).finally(() => { session.queued--; });
+      await session.input;
+    } catch { /* No browser input or credentials are logged. */ }
+  }
+
+  screen.addEventListener('click', event => {
+    const bounds = screen.getBoundingClientRect();
+    screen.focus();
+    const x = Math.min(screen.width - 1, Math.max(0, Math.floor((event.clientX - bounds.left) * screen.width / bounds.width)));
+    const y = Math.min(screen.height - 1, Math.max(0, Math.floor((event.clientY - bounds.top) * screen.height / bounds.height)));
+    void send({ kind: 'click', x, y });
+  });
+  screen.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { document.querySelector('#site-browser-close').focus(); return; }
+    const key = event.key === 'Tab' && event.shiftKey ? 'Shift+Tab' : event.key;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
+    const remoteKeys = ['Backspace', 'Delete', 'Enter', 'Tab', 'Shift+Tab', 'ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp'];
+    const command = key.length === 1 ? { kind: 'text', text: key }
+      : remoteKeys.includes(key) ? { kind: 'key', key } : undefined;
+    if (!command) return;
+    event.preventDefault();
+    void send(command);
+  });
+  screen.addEventListener('paste', event => {
+    const text = event.clipboardData?.getData('text/plain');
+    if (!text || text.length > 1024 || /[\u0000-\u001f\u007f]/u.test(text)) return;
+    event.preventDefault();
+    void send({ kind: 'text', text });
+  });
+  document.querySelector('#site-browser-close').addEventListener('click', clearView);
+  save.addEventListener('click', async () => {
+    const session = active;
+    if (!session || session.saving || screen.hidden) return;
+    session.saving = true;
+    save.disabled = true;
+    screen.hidden = true;
+    screen.width = 0;
+    screen.height = 0;
+    clearTimeout(timer);
+    status.textContent = 'Requesting a session save…';
+    try {
+      await session.input;
+      const response = await request(session, 'POST', { handoffId: session.id, siteHost: session.host,
+        acknowledgement: 'Save this site session' }, '/api/candidates/site-connections/save');
+      if (response.status !== 202 || (await response.json()).state !== 'consented') throw new Error();
+      if (active === session) status.textContent = 'Save approved. Refresh Connected job sites to check when the session is saved.';
+    } catch {
+      if (active === session) {
+        session.saving = false;
+        status.textContent = 'Save could not be confirmed.';
+        void refresh(session);
+      }
+    }
+  });
+  window.addEventListener('pagehide', clearView);
+  return { open(id, host) {
+    clearView();
+    const session = { id, host, path: `/api/site-browser/${id}`, abort: new AbortController(),
+      input: Promise.resolve(), queued: 0, saving: false, ready: false };
+    active = session;
+    view.hidden = false;
+    status.textContent = `Opening ${host}…`;
+    void refresh(session);
+  } };
 }

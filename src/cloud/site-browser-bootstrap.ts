@@ -1,0 +1,55 @@
+import { z } from "zod";
+import type { DynamoSiteConnectIntents } from "./aws-site-connect-intent.js";
+import type { AwsSiteBrowserTasks } from "./aws-site-browser-tasks.js";
+import { parseSiteCaptureNonce, parseSiteCapturePublicKey } from "./site-capture-attestation.js";
+import { inspectSiteBrowserCertificate } from "./site-browser-certificate.js";
+
+const uuid = z.uuid().refine(value => value === value.toLowerCase());
+const payload = z.strictObject({ candidateId: uuid, handoffId: uuid,
+  certificate: z.string().max(2048), capturePublicKey: z.string().length(59), captureNonce: z.string().length(64) });
+
+/** Private REST API with AWS_IAM. IAM request context must be supplied by API
+ * Gateway. No task ARN or endpoint is accepted from the request body. */
+export async function registerSiteBrowserTask(event: {
+  httpMethod?: unknown; body?: unknown; isBase64Encoded?: unknown;
+  requestContext?: { identity?: { userArn?: unknown; vpceId?: unknown } };
+}, config: { taskRoleArn: string; clusterArn: string; privateVpceId: string }, ports: {
+  intents: Pick<DynamoSiteConnectIntents, "read" | "bindOwnerTask" | "bindOwnerRelayCertificate">;
+  tasks: Pick<AwsSiteBrowserTasks, "relayAddress">;
+  assertCandidateActive(candidateId: string): Promise<void>;
+}, now = new Date()): Promise<{ statusCode: number; headers: Record<string, string>; body: string }> {
+  const result = (statusCode: number) => ({ statusCode, body: "", headers: { "cache-control": "no-store" } });
+  if (event.httpMethod !== "POST" || event.isBase64Encoded || typeof event.body !== "string"
+    || Buffer.byteLength(event.body, "utf8") > 4096 || !/^vpce-[a-f0-9]+$/.test(config.privateVpceId)
+    || event.requestContext?.identity?.vpceId !== config.privateVpceId) return result(403);
+  const role = /^arn:(aws[a-z-]*):iam::(\d{12}):role\/([A-Za-z0-9+=,.@_-]+)$/.exec(config.taskRoleArn);
+  const cluster = /^arn:(aws[a-z-]*):ecs:[a-z0-9-]+:(\d{12}):cluster\/[A-Za-z0-9_-]+$/.exec(config.clusterArn);
+  if (!role || !cluster || role[1] !== cluster[1] || role[2] !== cluster[2]) return result(403);
+  const prefix = `arn:${role[1]}:sts::${role[2]}:assumed-role/${role[3]}/`;
+  const userArn = event.requestContext?.identity?.userArn;
+  if (typeof userArn !== "string" || !userArn.startsWith(prefix)) return result(403);
+  const taskId = userArn.slice(prefix.length);
+  if (!/^[a-f0-9]{32}$/.test(taskId)) return result(403);
+
+  try {
+    const { candidateId, handoffId, certificate, capturePublicKey, captureNonce } =
+      payload.parse(JSON.parse(event.body));
+    inspectSiteBrowserCertificate(certificate, now);
+    parseSiteCapturePublicKey(capturePublicKey);
+    parseSiteCaptureNonce(captureNonce);
+    const epoch = Math.floor(now.getTime() / 1000);
+    const taskArn = config.clusterArn.replace(":cluster/", ":task/") + "/" + taskId;
+    await ports.assertCandidateActive(candidateId);
+    const intent = await ports.intents.read(candidateId, handoffId);
+    if (!intent || intent.candidateId !== candidateId || intent.handoffId !== handoffId
+      || intent.state !== "pending" || intent.expiresAtEpoch <= epoch
+      || (intent.ownerTaskArn && (intent.ownerTaskArn !== taskArn
+        || intent.capturePublicKey !== capturePublicKey || intent.captureNonce !== captureNonce))) return result(403);
+    await ports.tasks.relayAddress({ candidateId, handoffId, siteHost: intent.siteHost, ownerTaskArn: taskArn });
+    if (!intent.ownerTaskArn) {
+      await ports.intents.bindOwnerTask(candidateId, handoffId, taskArn, capturePublicKey, captureNonce, epoch);
+    }
+    await ports.intents.bindOwnerRelayCertificate(candidateId, handoffId, taskArn, certificate, epoch);
+    return result(204);
+  } catch { return result(403); }
+}
