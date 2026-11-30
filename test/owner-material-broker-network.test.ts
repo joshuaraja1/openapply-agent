@@ -42,6 +42,8 @@ describe("disabled owner-material broker network", () => {
     expect(resource("SigningSecretsEndpoint")).toContain("PrivateDnsEnabled: false");
     expect(template).toContain("BrokerKmsEndpointUrl:");
     expect(template).toContain("BrokerSecretsEndpointUrl:");
+    expect(template).toContain("!Select [0, !GetAtt ArtifactKmsEndpoint.DnsEntries]");
+    expect(template).toContain("!Select [0, !GetAtt SigningSecretsEndpoint.DnsEntries]");
     const egress = resource("BrokerSecurityGroup");
     expect(egress).toContain("DestinationSecurityGroupId: !GetAtt DataEndpointSecurityGroup.GroupId");
     expect(egress).toContain("DestinationPrefixListId: !Ref S3PrefixListId");
