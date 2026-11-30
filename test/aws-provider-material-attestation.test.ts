@@ -1,6 +1,8 @@
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
+import { providerMaterialRecordSha256 }
+  from "../src/cloud/provider-material-operation-id.js";
 import { greenhouseFormFingerprint } from "../src/browser/greenhouse-question-snapshot.js";
 import { DynamoFactBackedManifestLedger } from "../src/cloud/aws-fact-backed-manifest-ledger.js";
 import { officialJobKey } from "../src/cloud/durable-journal.js";
@@ -118,7 +120,8 @@ describe("provider material ledger reader", () => {
     expect(transaction.input.TransactItems?.[6]?.Put?.Item).toMatchObject({
       pk: `CANDIDATE#${candidateId}`,
       sk: `PROVIDER_INPUTS_ATTEMPT#${runId}#${attestationId}`,
-      captureArtifactId, fileArtifactId, state: "pending",
+      captureArtifactId, fileArtifactId, leaseToken, state: "pending",
+      recordSha256: providerMaterialRecordSha256(record),
       approvalRecoveryPk: "PROVIDER_DUE", approvalRecoveryDue: now + 960,
     });
   });
@@ -139,6 +142,7 @@ describe("provider material ledger reader", () => {
     const update = transaction.input.TransactItems?.find(item =>
       item.Update?.Key?.sk === `PROVIDER_INPUTS_ATTEMPT#${runId}#${attestationId}`)?.Update;
     expect(update?.ConditionExpression).toContain("#state=:pending");
+    expect(update?.ConditionExpression).toContain("leaseToken=:owner");
     expect(update?.ConditionExpression).toContain("expiresAtEpoch>:now");
     expect(update?.ConditionExpression).toContain("fileArtifactId=:file");
     expect(update?.UpdateExpression).toContain("REMOVE approvalRecoveryPk");

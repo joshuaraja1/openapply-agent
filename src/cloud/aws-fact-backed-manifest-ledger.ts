@@ -18,6 +18,7 @@ import { assertProviderCaptureBinding,
   verifySignedProviderCapture } from "./provider-material-attestation.js";
 import { providerAttemptKey, PROVIDER_ATTEMPT_HOLD_SECONDS,
   PROVIDER_RECOVERY_PARTITION } from "./provider-material-attempt.js";
+import { providerMaterialRecordSha256 } from "./provider-material-operation-id.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const hex = z.string().regex(/^[a-f0-9]{64}$/);
@@ -256,7 +257,9 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
           ":version": record.consentVersion, ":now": now } } },
       { Put: { TableName: this.ledgerTable,
         Item: { ...key, candidateId: record.candidateId, runId: record.runId,
+          leaseToken: record.leaseToken,
           attestationId: record.attestationId, captureArtifactId,
+          recordSha256: providerMaterialRecordSha256(record),
           ...(record.files[0] ? { fileArtifactId: record.files[0].artifactId } : {}),
           state: "pending", expiresAtEpoch: now + PROVIDER_ATTEMPT_HOLD_SECONDS,
           approvalRecoveryPk: PROVIDER_RECOVERY_PARTITION,
@@ -431,11 +434,12 @@ export class DynamoFactBackedManifestLedger implements Pick<FactBackedManifestPo
         Key: providerAttemptKey(record.candidateId, record.runId,
           record.attestationId),
         UpdateExpression: "SET #state=:committed REMOVE approvalRecoveryPk, approvalRecoveryDue, recoveryLeaseToken",
-        ConditionExpression: "#state=:pending AND candidateId=:candidate AND runId=:run AND attestationId=:attestation AND captureArtifactId=:capture AND expiresAtEpoch>:now AND "
+        ConditionExpression: "#state=:pending AND candidateId=:candidate AND runId=:run AND leaseToken=:owner AND attestationId=:attestation AND captureArtifactId=:capture AND expiresAtEpoch>:now AND "
           + (record.files[0] ? "fileArtifactId=:file" : "attribute_not_exists(fileArtifactId)"),
         ExpressionAttributeNames: { "#state": "state" },
         ExpressionAttributeValues: { ":pending": "pending", ":committed": "committed",
           ":candidate": record.candidateId, ":run": record.runId,
+          ":owner": record.leaseToken,
           ":attestation": record.attestationId, ":capture": captureArtifactId,
           ":now": now,
           ...(record.files[0] ? { ":file": record.files[0].artifactId } : {}) } } },

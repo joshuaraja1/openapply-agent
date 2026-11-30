@@ -63,10 +63,21 @@ identity from API Gateway IAM context and rejects malformed operation JSON.
 `index.handler` entry point for the two private routes. The sign route
 rechecks the current task and run, including paid access, before reading the
 one configured secret; it returns only a 64-byte Ed25519 signature encoded as
-base64. The operation route implements the approved-profile read and rejects
-all writes. The task still needs broker clients for its remaining durable
-ledger, artifact, and KMS operations; this Lambda does not make the task
-runnable under its restricted role yet.
+base64. The operation route now implements exact-run and lead reads, approved
+profile read, provider-attempt reservation, create-only provider-input and PDF
+objects, and conditional material commit. The task calls these named
+operations through a SigV4 client; it receives no shared DynamoDB, S3, or KMS
+permission. Each operation rechecks the current task and lease. Artifact
+creation requires a matching pending attempt with the same lease, and uses the
+existing candidate vault's KMS context plus S3 `IfNoneMatch: *`. Commit uses
+the existing multi-row DynamoDB conditional transaction. These paths have
+fictional AWS-port tests but have not run as a joined ECS/Lambda task.
+
+The broker role grants DynamoDB `ConditionCheckItem`, `PutItem`, and
+`UpdateItem` for the run ledger only inside `TransactWriteItems`; it grants
+only `ConditionCheckItem` on the entitlement table. This follows
+[AWS's transaction IAM model](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html)
+and preserves the separate reconciler as the only entitlement writer.
 
 `npm run build:owner-material-broker-lambda` builds the bundled `index.js`
 ZIP and prints its SHA-256. `npm run staging:owner-material-broker:change-set -- <manifest.json>`
@@ -76,7 +87,7 @@ checks the local template digest, then prepares a disabled change set. It never
 executes the change set and rejects `EnableOwnerMaterialBroker=true`. No ZIP
 was uploaded and no AWS stack or endpoint was created in this slice. Before
 activation, verify the broker Lambda's private DynamoDB, S3, KMS, and Secrets
-Manager endpoints, reconcile the task's data operations, and run joined
+Manager endpoints and run joined
 staging crash/deletion and network drills. No employer POST or real job seeker
 data was used.
 

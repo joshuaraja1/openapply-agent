@@ -102,9 +102,9 @@ export interface ProviderMaterialWriterPorts {
    * No implementation exists in the deployed browser preview; fail closed. */
   renderVerifiedJobPdf?(run: FactBackedRun): Promise<VerifiedJobPdfSource>;
   putProviderInputs(candidateId: string, runId: string, artifactId: string,
-    bytes: Uint8Array): Promise<void>;
+    bytes: Uint8Array, attestationId: string): Promise<void>;
   putVerifiedJobPdf(candidateId: string, runId: string, artifactId: string,
-    bytes: Uint8Array): Promise<void>;
+    bytes: Uint8Array, attestationId: string): Promise<void>;
   /** Durable attempt must exist before either create-only ciphertext write. */
   reserveProviderAttempt(record: VerifiedProviderMaterials,
     captureArtifactId: string): Promise<void>;
@@ -177,9 +177,11 @@ export async function issueProviderMaterialAttestation(candidateId: string, runI
     const captureArtifactId = randomUUID();
     captureBytes = Buffer.from(JSON.stringify({ record, signed }));
     await ports.reserveProviderAttempt(record, captureArtifactId);
-    await ports.putProviderInputs(candidateId, runId, captureArtifactId, captureBytes);
+    await ports.putProviderInputs(candidateId, runId, captureArtifactId, captureBytes,
+      record.attestationId);
     if (validatedPdf && pdfArtifactId) {
-      await ports.putVerifiedJobPdf(candidateId, runId, pdfArtifactId, validatedPdf);
+      await ports.putVerifiedJobPdf(candidateId, runId, pdfArtifactId, validatedPdf,
+        record.attestationId);
     }
     await ports.commitProviderMaterials(record, captureArtifactId, materialsSha256);
     return record;

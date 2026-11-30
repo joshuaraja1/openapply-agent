@@ -13,7 +13,7 @@ const config = { taskRoleArn: "arn:aws:iam::123456789012:role/openapply-owner-ma
 const binding = { candidateId, runId, leaseToken, taskArn,
   approvedProfileArtifactId: "44444444-4444-4444-8444-444444444444",
   expiresAtEpoch: 2_000 };
-const operation = { kind: "reserve-attempt", candidateId, runId, leaseToken, taskArn };
+const operation = { kind: "load-run", candidateId, runId, leaseToken, taskArn };
 const event = { httpMethod: "POST", body: JSON.stringify(operation),
   pathParameters: { candidateId, runId }, requestContext: { identity: {
     userArn: `arn:aws:sts::123456789012:assumed-role/openapply-owner-material/${taskId}`,
@@ -22,14 +22,14 @@ const event = { httpMethod: "POST", body: JSON.stringify(operation),
 describe("private material broker fake-adapter integration", () => {
   it("executes an exact lease-bound operation and returns no-store JSON", async () => {
     const loadCurrentBinding = vi.fn(async () => binding);
-    const execute = vi.fn(async () => ({ reserved: true }));
+    const execute = vi.fn(async () => ({ runId }));
     const result = await handleOwnerMaterialBrokerOperation(event, config,
       { loadCurrentBinding, execute }, 1_999);
     expect(result.statusCode).toBe(200);
     expect(result.headers["cache-control"]).toBe("no-store");
-    expect(JSON.parse(result.body)).toEqual({ result: { reserved: true } });
+    expect(JSON.parse(result.body)).toEqual({ result: { runId } });
     expect(loadCurrentBinding).toHaveBeenCalledWith(candidateId, runId, taskArn);
-    expect(execute).toHaveBeenCalledWith(operation);
+    expect(execute).toHaveBeenCalledWith(operation, binding);
   });
 
   it("denies changed IAM caller, stale lease, and unknown operation before execution", async () => {

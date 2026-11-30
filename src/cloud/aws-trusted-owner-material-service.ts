@@ -1,14 +1,12 @@
 import { createPrivateKey, createPublicKey } from "node:crypto";
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { GetCommand, DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
-import { KMSClient } from "@aws-sdk/client-kms";
-import { S3Client } from "@aws-sdk/client-s3";
+import { GetCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { isAbsolute } from "node:path";
 import { captureTrustedGreenhouseOwner } from "../browser/trusted-greenhouse-owner-capture.js";
 import { CandidateVault } from "./candidate-vault.js";
 import { DynamoFactBackedManifestLedger } from "./aws-fact-backed-manifest-ledger.js";
-import { KmsDataKeys, S3ArtifactStore } from "./aws-artifact-store.js";
+import type { createBrokeredOwnerMaterialDataPorts }
+  from "./signed-owner-material-broker-client.js";
 import { boundJob } from "./hosted-pre-submit-preview.js";
 import { issueProviderMaterialAttestation, type ProviderMaterialWriterPorts,
   type ProviderCapturePayload, type SignedProviderCapture,
@@ -37,6 +35,7 @@ export interface AwsTrustedOwnerMaterialConfig {
   attestedBy: string;
   /** Production signs one exact payload through an IAM-bound private broker. */
   signCapture?: (payload: ProviderCapturePayload) => Promise<string>;
+  brokeredData?: ReturnType<typeof createBrokeredOwnerMaterialDataPorts>;
   /** Local fixture only. Never pass a reusable key to a production task. */
   ownerPrivateKeyPem?: string;
   reviewerPublicKeys: ReadonlyMap<string, string>;
@@ -57,10 +56,9 @@ export interface TrustedOwnerMaterialTestPorts {
   renderPdf(run: FactBackedRun): Promise<VerifiedJobPdfSource>;
 }
 
-/** Composition only: this does not export a Lambda handler, public route, or
- * browser-task entry. The isolated owner service and egress proof are separate
- * deployment gates. Every storage operation uses the existing conditional
- * ledger writer and purpose-bound KMS/S3 vault. */
+/** Isolated owner composition. Production storage calls cross the signed
+ * private broker; the broker owns conditional ledger writes and KMS/S3 vault
+ * operations. This task has no direct shared data-store grant. */
 export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMaterialConfig,
   testOnly?: TrustedOwnerMaterialTestPorts): {
     issue(candidateId: string, runId: string): Promise<VerifiedProviderMaterials>;
@@ -101,13 +99,12 @@ export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMate
           .export({ type: "spki", format: "der" }).toString("base64"))
       throw new Error("Dedicated owner signing identity is unavailable");
   }
-  const db = testOnly?.db ?? DynamoDBDocumentClient.from(new DynamoDBClient({ region: trusted.region }));
-  const vault = testOnly?.vault ?? new CandidateVault(
-    new KmsDataKeys(new KMSClient({ region: trusted.region }), trusted.kmsKeyArn),
-    new S3ArtifactStore(new S3Client({ region: trusted.region }), trusted.artifactBucket));
-  const ledger = testOnly?.ledger ?? new DynamoFactBackedManifestLedger(db, trusted.ledgerTable,
-    trusted.entitlementTable, vault as CandidateVault, trusted.reviewerPublicKeys, undefined,
-    trusted.ownerPublicKeys);
+  if (!testOnly && !trusted.brokeredData)
+    throw new Error("Private owner material data broker is unavailable");
+  const db = testOnly?.db;
+  const vault = testOnly?.vault;
+  const ledger = testOnly?.ledger ?? trusted.brokeredData;
+  if (!ledger) throw new Error("Owner material ledger unavailable");
   const loadScopedRun = async (candidateId: string, runId: string) => {
     if (candidateId !== trusted.expectedScope.candidateId
       || runId !== trusted.expectedScope.runId) return null;
@@ -116,6 +113,8 @@ export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMate
   };
   const loadOfficialLead = async (leadIdInput: string): Promise<OfficialLeadRow | null> => {
     const leadId = uuid.parse(leadIdInput);
+    if (trusted.brokeredData) return trusted.brokeredData.loadOfficialLead(leadId);
+    if (!db) throw new Error("Official lead reader unavailable");
     const result = await db.send(new GetCommand({ TableName: trusted.ledgerTable,
       Key: { pk: `LEAD#${leadId}`, sk: "VERIFIED" }, ConsistentRead: true }));
     const row = result.Item;
@@ -134,7 +133,9 @@ export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMate
           leaseToken: run.leaseToken } } }));
   const renderPdf = testOnly?.renderPdf ?? (async (run: FactBackedRun) =>
     renderTrustedJobPdf(run, { loadCurrentRun: loadScopedRun, loadOfficialLead,
-    readApprovedProfile: (candidateId, artifactId) => vault.read(candidateId, artifactId),
+    readApprovedProfile: (candidateId, artifactId) => trusted.brokeredData
+      ? trusted.brokeredData.readApprovedProfile(candidateId, artifactId)
+      : vault!.read(candidateId, artifactId),
     }, { privateRoot: trusted.privateRoot, tectonicBinary: trusted.tectonicBinary,
       tectonicCache: trusted.tectonicCache }));
   const ports: ProviderMaterialWriterPorts = {
@@ -154,10 +155,14 @@ export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMate
       return signed;
     },
     renderVerifiedJobPdf: renderPdf,
-    putProviderInputs: (candidateId, runId, artifactId, bytes) =>
-      vault.putProviderInputs(candidateId, runId, artifactId, bytes),
-    putVerifiedJobPdf: (candidateId, runId, artifactId, bytes) =>
-      vault.putVerifiedJobPdf(candidateId, runId, artifactId, bytes),
+    putProviderInputs: (candidateId, runId, artifactId, bytes, attestationId) =>
+      trusted.brokeredData
+        ? trusted.brokeredData.putProviderInputs(candidateId, runId, artifactId, bytes, attestationId)
+        : vault!.putProviderInputs(candidateId, runId, artifactId, bytes),
+    putVerifiedJobPdf: (candidateId, runId, artifactId, bytes, attestationId) =>
+      trusted.brokeredData
+        ? trusted.brokeredData.putVerifiedJobPdf(candidateId, runId, artifactId, bytes, attestationId)
+        : vault!.putVerifiedJobPdf(candidateId, runId, artifactId, bytes),
     reserveProviderAttempt: (record, artifactId) =>
       ledger.reserveProviderAttempt(record, artifactId),
     commitProviderMaterials: (record, artifactId, digest) =>

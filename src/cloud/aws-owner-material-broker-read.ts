@@ -120,7 +120,10 @@ export async function loadCurrentOwnerMaterialBinding(
     if (!await hasPaidAccess(run.data.subjectId, nowEpoch)) return null;
     return { candidateId, runId, leaseToken: owner.data.leaseToken,
       taskArn: authenticatedTaskArn, expiresAtEpoch: owner.data.expiresAt,
-      approvedProfileArtifactId: run.data.profileArtifactId };
+      approvedProfileArtifactId: run.data.profileArtifactId,
+      jobKey: run.data.jobKey, leadId: run.data.leadId,
+      reviewedLeadFingerprint: permit.reviewedLeadFingerprint,
+      reviewedPostingUrl: permit.reviewedPostingUrl };
   } catch { return null; }
 }
 

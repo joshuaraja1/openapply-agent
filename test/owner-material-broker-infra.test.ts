@@ -40,6 +40,9 @@ describe("disabled owner-material broker infrastructure skeleton", () => {
     expect(brokerRole).toContain("Resource: !Ref SigningSecretArn");
     expect(brokerRole).toContain("Resource: !Ref ArtifactKmsKeyArn");
     expect(brokerRole).toContain("/${RunLedgerTableName}");
+    expect(brokerRole).toContain("dynamodb:ConditionCheckItem");
+    expect(brokerRole).not.toContain("dynamodb:TransactWriteItems");
+    expect(brokerRole).toContain("dynamodb:EnclosingOperation: [TransactWriteItems]");
     expect(brokerRole).toContain("/candidates/*/runs/*/provider-inputs/*");
     expect(brokerRole).toContain("/candidates/*/runs/*/verified-job-pdfs/*");
     expect(template).not.toMatch(/ecs:RunTask|iam:PassRole|s3:DeleteObject|s3:ListBucket/);

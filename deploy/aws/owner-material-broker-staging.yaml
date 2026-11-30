@@ -30,6 +30,7 @@ Parameters:
   SigningSecretArn: { Type: String, Default: '' }
   OwnerAttesterId: { Type: String, Default: '' }
   OwnerPublicKeyPemBase64: { Type: String, Default: '' }
+  ReviewerPublicKeysBase64: { Type: String, Default: '' }
   LambdaCodeBucket: { Type: String, Default: '' }
   LambdaCodeKey: { Type: String, Default: '' }
   LambdaCodeObjectVersion: { Type: String, Default: '' }
@@ -75,6 +76,8 @@ Rules:
         AssertDescription: Pinned owner attester ID is required.
       - Assert: !Not [!Equals [!Ref OwnerPublicKeyPemBase64, '']]
         AssertDescription: Pinned Ed25519 owner public key is required.
+      - Assert: !Not [!Equals [!Ref ReviewerPublicKeysBase64, '']]
+        AssertDescription: Pinned reviewer public keys are required.
       - Assert: !Not [!Equals [!Ref LambdaCodeBucket, '']]
         AssertDescription: Reviewed Lambda code bucket is required.
       - Assert: !Not [!Equals [!Ref LambdaCodeKey, '']]
@@ -319,8 +322,20 @@ Resources:
                 Action: dynamodb:GetItem
                 Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerTableName}'
               - Effect: Allow
+                Action: [dynamodb:ConditionCheckItem, dynamodb:PutItem, dynamodb:UpdateItem]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerTableName}'
+                Condition:
+                  ForAnyValue:StringEquals:
+                    dynamodb:EnclosingOperation: [TransactWriteItems]
+              - Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:Query]
                 Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EntitlementTableName}'
+              - Effect: Allow
+                Action: dynamodb:ConditionCheckItem
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EntitlementTableName}'
+                Condition:
+                  ForAnyValue:StringEquals:
+                    dynamodb:EnclosingOperation: [TransactWriteItems]
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: !Ref SigningSecretArn
@@ -331,7 +346,12 @@ Resources:
                   - !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucketName}/candidates/*/runs/*/provider-inputs/*'
                   - !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucketName}/candidates/*/runs/*/verified-job-pdfs/*'
               - Effect: Allow
-                Action: kms:Decrypt
+                Action: s3:PutObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucketName}/candidates/*/runs/*/provider-inputs/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucketName}/candidates/*/runs/*/verified-job-pdfs/*'
+              - Effect: Allow
+                Action: [kms:Decrypt, kms:GenerateDataKey]
                 Resource: !Ref ArtifactKmsKeyArn
                 Condition:
                   StringEquals:
@@ -371,6 +391,7 @@ Resources:
           SIGNING_SECRET_ARN: !Ref SigningSecretArn
           OWNER_ATTESTER_ID: !Ref OwnerAttesterId
           OWNER_PUBLIC_KEY_PEM_BASE64: !Ref OwnerPublicKeyPemBase64
+          REVIEWER_PUBLIC_KEYS_BASE64: !Ref ReviewerPublicKeysBase64
           OPENAPPLY_OWNER_MATERIAL_BROKER_ENABLED: '1'
           MATERIAL_TASK_ROLE_ARN: !GetAtt MaterialTaskRole.Arn
           MATERIAL_TASK_DEFINITION_ARN: !Ref MaterialTask

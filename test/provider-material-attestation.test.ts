@@ -67,7 +67,7 @@ describe("trusted provider materials", () => {
     expect(issued.files).toEqual([expect.objectContaining({ name: "resume",
       sha256: pdfSha256, sizeBytes: pdf.byteLength })]);
     expect(ports.putVerifiedJobPdf).toHaveBeenCalledWith(candidateId, runId,
-      issued.files[0]!.artifactId, expect.any(Uint8Array));
+      issued.files[0]!.artifactId, expect.any(Uint8Array), issued.attestationId);
     expect(ports.reserveProviderAttempt).toHaveBeenCalledWith(issued, expect.any(String));
     expect(ports.commitProviderMaterials).toHaveBeenCalledWith(issued,
       expect.any(String), expect.stringMatching(/^[a-f0-9]{64}$/));
