@@ -177,7 +177,8 @@ export function createAwsOwnerMaterialBrokerDataPorts(config: OwnerMaterialBroke
   const dynamo = new DynamoDBClient({ region: config.region });
   const db = DynamoDBDocumentClient.from(dynamo);
   const s3 = new S3Client({ region: config.region });
-  const kms = new KMSClient({ region: config.region });
+  const kms = new KMSClient({ region: config.region,
+    endpoint: config.kmsEndpointUrl });
   const vault = new CandidateVault(new KmsDataKeys(kms, config.kmsKeyArn),
     new S3ArtifactStore(s3, config.artifactBucket));
   const ledger = new DynamoFactBackedManifestLedger(db, config.ledgerTable,

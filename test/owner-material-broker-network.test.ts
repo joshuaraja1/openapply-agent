@@ -31,10 +31,16 @@ describe("disabled owner-material broker network", () => {
     expect(resource("LedgerDynamoDbEndpoint")).toContain("RouteTableIds: [!Ref BrokerRouteTable]");
     expect(resource("LedgerDynamoDbEndpoint")).toContain("table/${RunLedgerTableName}");
     expect(resource("LedgerDynamoDbEndpoint")).toContain("table/${EntitlementTableName}");
+    expect(resource("LedgerDynamoDbEndpoint")).not.toContain("dynamodb:TransactWriteItems");
+    expect(resource("LedgerDynamoDbEndpoint")).toContain("dynamodb:PutItem");
+    expect(resource("LedgerDynamoDbEndpoint")).toContain("dynamodb:UpdateItem");
+    expect(resource("LedgerDynamoDbEndpoint")).toContain("dynamodb:ConditionCheckItem");
     expect(resource("ArtifactKmsEndpoint")).toContain("Resource: !Ref ArtifactKmsKeyArn");
     expect(resource("SigningSecretsEndpoint")).toContain("Resource: !Ref SigningSecretArn");
-    expect(resource("ArtifactKmsEndpoint")).toContain("PrivateDnsEnabled: true");
-    expect(resource("SigningSecretsEndpoint")).toContain("PrivateDnsEnabled: true");
+    expect(resource("ArtifactKmsEndpoint")).toContain("PrivateDnsEnabled: false");
+    expect(resource("SigningSecretsEndpoint")).toContain("PrivateDnsEnabled: false");
+    expect(template).toContain("BrokerKmsEndpointUrl:");
+    expect(template).toContain("BrokerSecretsEndpointUrl:");
     const egress = resource("BrokerSecurityGroup");
     expect(egress).toContain("DestinationSecurityGroupId: !GetAtt DataEndpointSecurityGroup.GroupId");
     expect(egress).toContain("DestinationPrefixListId: !Ref S3PrefixListId");

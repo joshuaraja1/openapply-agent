@@ -136,11 +136,13 @@ Resources:
           - Effect: Allow
             Principal: '*'
             Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem,
-              dynamodb:UpdateItem, dynamodb:ConditionCheckItem,
-              dynamodb:TransactWriteItems]
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerTableName}'
-              - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EntitlementTableName}'
+              dynamodb:UpdateItem, dynamodb:ConditionCheckItem]
+            Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerTableName}'
+          - Effect: Allow
+            Principal: '*'
+            Action: [dynamodb:GetItem, dynamodb:Query,
+              dynamodb:ConditionCheckItem]
+            Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EntitlementTableName}'
 
   ArtifactKmsEndpoint:
     Type: AWS::EC2::VPCEndpoint
@@ -149,7 +151,7 @@ Resources:
       VpcId: !Ref VpcId
       VpcEndpointType: Interface
       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.kms'
-      PrivateDnsEnabled: true
+      PrivateDnsEnabled: false
       SubnetIds: [!Ref BrokerSubnet]
       SecurityGroupIds: [!GetAtt DataEndpointSecurityGroup.GroupId]
       PolicyDocument:
@@ -167,7 +169,7 @@ Resources:
       VpcId: !Ref VpcId
       VpcEndpointType: Interface
       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.secretsmanager'
-      PrivateDnsEnabled: true
+      PrivateDnsEnabled: false
       SubnetIds: [!Ref BrokerSubnet]
       SecurityGroupIds: [!GetAtt DataEndpointSecurityGroup.GroupId]
       PolicyDocument:
@@ -188,3 +190,9 @@ Outputs:
   BrokerRouteTableId:
     Condition: Enabled
     Value: !Ref BrokerRouteTable
+  BrokerKmsEndpointUrl:
+    Condition: Enabled
+    Value: !Join ['', ['https://', !Select [1, !Split [':', !Select [0, !GetAtt ArtifactKmsEndpoint.DnsEntries]]]]]
+  BrokerSecretsEndpointUrl:
+    Condition: Enabled
+    Value: !Join ['', ['https://', !Select [1, !Split [':', !Select [0, !GetAtt SigningSecretsEndpoint.DnsEntries]]]]]

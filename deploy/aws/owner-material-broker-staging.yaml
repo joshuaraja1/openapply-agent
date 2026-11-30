@@ -16,6 +16,8 @@ Parameters:
   S3PrefixListId: { Type: String, Default: '' }
   BrokerSubnetId: { Type: String, Default: '' }
   BrokerSecurityGroupId: { Type: String, Default: '' }
+  BrokerKmsEndpointUrl: { Type: String, Default: '' }
+  BrokerSecretsEndpointUrl: { Type: String, Default: '' }
   ReviewedReadApiId: { Type: String, Default: '' }
   ReviewedReadEndpointId: { Type: String, Default: '' }
   ReviewedReadEndpointSecurityGroupId: { Type: String, Default: '' }
@@ -56,6 +58,10 @@ Rules:
         AssertDescription: Private broker subnet is required.
       - Assert: !Not [!Equals [!Ref BrokerSecurityGroupId, '']]
         AssertDescription: Private broker security group is required.
+      - Assert: !Not [!Equals [!Ref BrokerKmsEndpointUrl, '']]
+        AssertDescription: Exact private KMS endpoint URL is required.
+      - Assert: !Not [!Equals [!Ref BrokerSecretsEndpointUrl, '']]
+        AssertDescription: Exact private Secrets Manager endpoint URL is required.
       - Assert: !Not [!Equals [!Ref ReviewedClusterArn, '']]
         AssertDescription: Exact owner cluster is required.
       - Assert: !Not [!Equals [!Ref ReviewedReadApiId, '']]
@@ -389,6 +395,8 @@ Resources:
           ARTIFACT_BUCKET_NAME: !Ref ArtifactBucketName
           ARTIFACT_KMS_KEY_ARN: !Ref ArtifactKmsKeyArn
           SIGNING_SECRET_ARN: !Ref SigningSecretArn
+          BROKER_KMS_ENDPOINT_URL: !Ref BrokerKmsEndpointUrl
+          BROKER_SECRETS_ENDPOINT_URL: !Ref BrokerSecretsEndpointUrl
           OWNER_ATTESTER_ID: !Ref OwnerAttesterId
           OWNER_PUBLIC_KEY_PEM_BASE64: !Ref OwnerPublicKeyPemBase64
           REVIEWER_PUBLIC_KEYS_BASE64: !Ref ReviewerPublicKeysBase64

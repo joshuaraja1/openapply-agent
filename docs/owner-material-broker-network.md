@@ -4,7 +4,9 @@
 disabled-by-default subnet for the owner-material broker Lambda. It creates
 an associated route table with no default route, gateway endpoints for the
 private artifact S3 bucket and the exact DynamoDB tables, and interface
-endpoints for the exact artifact KMS key and signing secret. The broker
+endpoints for the exact artifact KMS key and signing secret. Those interface
+endpoints disable VPC-wide private DNS; the stack exports their endpoint-specific
+regional URLs and the broker Lambda must use those URLs explicitly. The broker
 security group permits outbound HTTPS only to those interfaces and the
 regional S3/DynamoDB managed prefix lists. The interface endpoint security
 group accepts HTTPS only from the broker group. The existing broker IAM role
@@ -12,8 +14,10 @@ still controls operations and the per-run broker still enforces tenant/run
 scope; endpoint policy alone does not supply that authorization.
 
 The template defaults to zero resources. `BrokerSubnetId` and
-`BrokerSecurityGroupId` are outputs only after an explicit reviewed enablement
-and are inputs to `owner-material-broker-staging.yaml`. This subnet is for the
+`BrokerSecurityGroupId`, `BrokerKmsEndpointUrl`, and
+`BrokerSecretsEndpointUrl` are outputs only after explicit reviewed enablement
+and are inputs to `owner-material-broker-staging.yaml`. The Lambda configuration
+rejects missing, public, wrong-region, or non-TLS endpoint URLs. This subnet is for the
 broker Lambda, not the material ECS task. The material task requires the
 separate reviewed isolated subnet and private read/broker API endpoints.
 
@@ -25,6 +29,13 @@ staging probe must prove S3, DynamoDB, KMS, and Secrets Manager access from
 the broker subnet and deny public egress. CloudFormation validation and
 template tests alone do not prove network connectivity. This stack has not
 been provisioned, and no material task or real employer submission is enabled.
+
+The ledger endpoint policy includes item-level `PutItem`, `UpdateItem`, and
+`ConditionCheckItem` for the separate material reserve/commit branch.
+The entitlement table has read and condition-check access only. AWS authorizes
+transactions by these item actions; there is no blanket `TransactWriteItems`
+grant. The broker IAM role and per-run service checks must remain narrower
+than the endpoint policy.
 
 Two interface endpoints incur recurring hourly and data charges while
 provisioned. Gateway endpoints have a separate service cost model; review

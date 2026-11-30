@@ -21,6 +21,20 @@ const requestPath = /^\/owner-material\/(sign|operation)\/([0-9a-f-]{36})\/([0-9
 export interface OwnerMaterialLambdaConfig extends OwnerMaterialBrokerReadConfig,
   MaterialSigningConfig {
   reviewerPublicKeys: ReadonlyMap<string, string>;
+  secretsEndpointUrl: string;
+}
+
+function exactEndpointUrl(value: string | undefined, service: "kms" | "secretsmanager",
+  region: string): string {
+  const url = new URL(z.url().parse(value));
+  if (url.protocol !== "https:" || url.username || url.password || url.port
+    || url.pathname !== "/" || url.search || url.hash
+    || !new RegExp(`^vpce-[a-z0-9-]+\\.${service}\\.${region}\\.vpce\\.amazonaws\\.com$`)
+      .test(url.hostname)) {
+    throw new Error(`Private ${service} endpoint is unavailable`);
+  }
+  return url.origin;
+>>>>>>> c00be5d (Use explicit private broker KMS and secret endpoints)
 }
 
 export interface OwnerMaterialLambdaPorts extends OwnerMaterialBrokerDataPorts {
@@ -79,8 +93,12 @@ export function ownerMaterialLambdaConfig(env: NodeJS.ProcessEnv): OwnerMaterial
     if (!reviewerPublicKeys.size || [...reviewerPublicKeys.values()].some(pem =>
       createPublicKey(pem).asymmetricKeyType !== "ed25519")) throw new Error();
   } catch { throw new Error("Reviewer public keys are unavailable"); }
+  const region = z.string().regex(/^[a-z]{2}-[a-z]+-\d$/).parse(env.AWS_REGION);
   const config = {
-    region: z.string().regex(/^[a-z]{2}-[a-z]+-\d$/).parse(env.AWS_REGION),
+    region,
+    kmsEndpointUrl: exactEndpointUrl(env.BROKER_KMS_ENDPOINT_URL, "kms", region),
+    secretsEndpointUrl: exactEndpointUrl(env.BROKER_SECRETS_ENDPOINT_URL,
+      "secretsmanager", region),
     ledgerTable: allowedTable.parse(env.RUN_LEDGER_TABLE_NAME),
     entitlementTable: z.string().min(1).parse(env.ENTITLEMENT_TABLE_NAME),
     artifactBucket: z.string().min(3).parse(env.ARTIFACT_BUCKET_NAME),
@@ -109,7 +127,8 @@ export async function handler(event: OwnerMaterialLambdaEvent) {
   const data = createAwsOwnerMaterialBrokerDataPorts(config, config.reviewerPublicKeys,
     new Map([[config.attestedBy, config.ownerPublicKeyPem]]),
     base.hasActivePaidAccess);
-  const secrets = new SecretsManagerClient({ region: config.region });
+  const secrets = new SecretsManagerClient({ region: config.region,
+    endpoint: config.secretsEndpointUrl });
   const ports: OwnerMaterialLambdaPorts = { ...data,
     readSigningSecret: async secretArn => {
       if (secretArn !== config.signingSecretArn)
