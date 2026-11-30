@@ -274,7 +274,9 @@ Resources:
       VpcId: !Ref VpcId
       VpcEndpointType: Interface
       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.execute-api'
-      PrivateDnsEnabled: true
+      # The existing Greenhouse-read execute-api VPCE owns private DNS in this VPC.
+      # The broker uses its endpoint-specific api-id-vpce-id hostname.
+      PrivateDnsEnabled: false
       SubnetIds: [!Ref TaskSubnetId]
       SecurityGroupIds: [!GetAtt ApiEndpointSecurityGroup.GroupId]
       PolicyDocument:

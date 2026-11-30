@@ -23,7 +23,11 @@ endpoint security group must be the private endpoint group, and the task
 subnet's route table must have no NAT or Internet Gateway path; neither
 network fact is established by template validation. DNS behavior and any
 Fargate platform endpoint requirements must be verified in staging before
-activation. The template grants no
+activation. The existing Greenhouse-read execute-api endpoint already owns
+private DNS for this VPC. The new broker endpoint disables private DNS and
+uses its endpoint-specific `api-id-vpce-id` hostname, so stack creation does
+not attempt to attach a conflicting private DNS zone. A cloud DNS and routing
+probe must confirm that each hostname reaches its own endpoint. The template grants no
 `RunTask` or `PassRole`; a separately reviewed launcher must pin the task
 definition revision and roles. Its network subnets, endpoint policy, logging,
 and code artifact must be reviewed before any stack creation. The broker
