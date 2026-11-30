@@ -4,6 +4,7 @@ import { attachCandidateSetup } from '/onboarding.js';
 import { attachProfileHistory } from '/profile-history.js';
 import { attachCandidateDeletion } from '/deletion.js';
 import { attachJobMatches } from '/jobs.js';
+import { attachSavedJobs } from '/saved-jobs.js';
 import { attachApplicationHandoffs } from '/handoffs.js';
 import { attachApplicationBoard } from '/application-board.js';
 import { attachSiteConnections } from '/site-connections.js';
@@ -61,7 +62,8 @@ try {
       checkoutActions.hidden = config.checkoutEnabled !== true;
       if (config.onboardingEnabled === true) attachCandidateSetup(auth);
       if (config.profileHistoryEnabled === true) attachProfileHistory(auth);
-      if (config.jobDiscoveryEnabled === true) attachJobMatches(auth);
+      if (config.jobDiscoveryEnabled === true) attachJobMatches(auth, config.savedJobsEnabled === true);
+      if (config.savedJobsEnabled === true) attachSavedJobs(auth);
       if (config.applicationBoardEnabled === true) attachApplicationBoard(auth);
       if (config.handoffReviewEnabled === true && config.onboardingEnabled === true)
         attachApplicationHandoffs(auth);
