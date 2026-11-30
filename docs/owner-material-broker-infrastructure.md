@@ -84,8 +84,13 @@ ZIP and prints its SHA-256. `npm run staging:owner-material-broker:change-set --
 accepts an exact S3 object version and reviewed SHA-256,
 streams that version to verify the ZIP **before any CloudFormation call**,
 checks the local template digest, then prepares a disabled change set. It never
-executes the change set and rejects `EnableOwnerMaterialBroker=true`. No ZIP
-was uploaded and no AWS stack or endpoint was created in this slice. Before
+executes the change set and rejects `EnableOwnerMaterialBroker=true`. On
+2026-11-30, the reviewed ZIP was uploaded to versioned encrypted staging S3,
+read back by exact version, and verified against its SHA-256. A disabled
+CREATE change set was prepared with zero resource changes; it was not executed,
+so no broker Lambda, task, or endpoint was created. The exact object and
+change set are recorded in
+[the artifact evidence](aws-owner-material-broker-artifact-evidence-2026-11-30.md). Before
 activation, verify the broker Lambda's private DynamoDB, S3, KMS, and Secrets
 Manager endpoints and run joined
 staging crash/deletion and network drills. No employer POST or real job seeker
