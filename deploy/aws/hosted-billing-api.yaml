@@ -53,6 +53,10 @@ Parameters:
     Type: String
     AllowedValues: ['true', 'false']
     Default: 'false'
+  EnableDispatchControl:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
   RunCreatorCodeKey:
     Type: String
     Default: disabled/not-configured.zip
@@ -77,6 +81,7 @@ Conditions:
   HostedEnqueueEnabled: !Equals [!Ref EnableApplicationEnqueue, 'true']
   FargateLauncherEnabled: !Not [!Equals [!Ref FargateLauncherArn, '']]
   HostedRunCreationEnabled: !Equals [!Ref EnableApplicationRunCreation, 'true']
+  DispatchControlEnabled: !And [!Equals [!Ref EnableDispatchControl, 'true'], !Equals [!Ref EnableApplicationRunCreation, 'true']]
   PreIntentRecoveryEnabled: !Equals [!Ref EnablePreIntentRecovery, 'true']
 
 Rules:
@@ -158,6 +163,7 @@ Resources:
       Environment:
         Variables:
           RUN_CREATION_ENABLED: 'true'
+          DISPATCH_CONTROL_ENABLED: !Ref EnableDispatchControl
           PREINTENT_RECOVERY_ENABLED: !Ref EnablePreIntentRecovery
           APP_ORIGIN: !Ref AppOrigin
           COGNITO_ISSUER: !Ref CognitoIssuer
@@ -223,6 +229,22 @@ Resources:
     Properties:
       ApiId: !Ref BillingHttpApi
       RouteKey: 'OPTIONS /api/applications/preintent-recovery'
+      Target: !Sub 'integrations/${RunCreatorIntegration}'
+
+  DispatchControlRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: DispatchControlEnabled
+    Properties:
+      ApiId: !Ref BillingHttpApi
+      RouteKey: 'POST /api/applications/dispatch-control'
+      Target: !Sub 'integrations/${RunCreatorIntegration}'
+
+  DispatchControlPreflightRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: DispatchControlEnabled
+    Properties:
+      ApiId: !Ref BillingHttpApi
+      RouteKey: 'OPTIONS /api/applications/dispatch-control'
       Target: !Sub 'integrations/${RunCreatorIntegration}'
 
   ApplicationHandoffsRoute:
@@ -310,6 +332,24 @@ Resources:
       FunctionName: !Ref RunCreatorFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${BillingHttpApi}/*/OPTIONS/api/applications/preintent-recovery'
+
+  DispatchControlPermission:
+    Type: AWS::Lambda::Permission
+    Condition: DispatchControlEnabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref RunCreatorFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${BillingHttpApi}/*/POST/api/applications/dispatch-control'
+
+  DispatchControlPreflightPermission:
+    Type: AWS::Lambda::Permission
+    Condition: DispatchControlEnabled
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref RunCreatorFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${BillingHttpApi}/*/OPTIONS/api/applications/dispatch-control'
 
   ApplicationHandoffsPermission:
     Type: AWS::Lambda::Permission

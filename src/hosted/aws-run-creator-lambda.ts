@@ -1,5 +1,8 @@
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { handleDispatchControl } from "./dispatch-control-http.js";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, GetCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBDocumentClient, GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { S3Client } from "@aws-sdk/client-s3";
 import { DynamoTrustedRunCreator } from "../cloud/aws-run-creator-ports.js";
 import { DynamoBillingStore } from "./stripe-billing-store.js";
@@ -127,8 +130,39 @@ function runtime() {
     appOrigin, issuer, verifySubject,
     list: (candidateId, subjectId, cursor) => boardStore.list(candidateId, subjectId, cursor),
   });
+  const control = (request: Request) => handleDispatchControl(request, {
+    appOrigin, issuer, verifySubject,
+    async apply(candidateId, input) {
+      const pk = `CANDIDATE#${candidateId}`;
+      const key = { pk, sk: "DISPATCH_CONTROL" };
+      if (input.action === "status") {
+        const row = (await db.send(new GetCommand({ TableName: ledgerTable,
+          Key: key, ConsistentRead: true }))).Item;
+        return row ? z.object({ paused: z.boolean(), revision: z.uuid() }).parse(row)
+          : { paused: false, revision: null };
+      }
+      const next = { paused: input.action === "pause", revision: randomUUID() };
+      try {
+        await db.send(new TransactWriteCommand({ TransactItems: [
+          { ConditionCheck: { TableName: ledgerTable, Key: { pk, sk: "DELETED" },
+            ConditionExpression: "attribute_not_exists(pk)" } },
+          { Put: { TableName: ledgerTable, Item: { ...key, ...next },
+            ConditionExpression: input.revision === null ? "attribute_not_exists(pk)" : "revision = :previous",
+            ...(input.revision === null ? {} : { ExpressionAttributeValues: { ":previous": input.revision } }) } },
+        ] }));
+        return next;
+      } catch (error) {
+        if (error instanceof Error && error.name === "TransactionCanceledException") return undefined;
+        throw error;
+      }
+    },
+  });
   return { handleRequest: async (request: Request) => {
     const path = new URL(request.url).pathname;
+    if (path === "/api/applications/dispatch-control") {
+      return process.env.DISPATCH_CONTROL_ENABLED === "true" ? control(request)
+        : new Response(null, { status: 404, headers: { "cache-control": "no-store" } });
+    }
     return path === "/api/applications/reviewed-retry" ? retry(request)
       : path === "/api/applications/preintent-recovery"
         ? process.env.PREINTENT_RECOVERY_ENABLED === "true" ? recovery(request)

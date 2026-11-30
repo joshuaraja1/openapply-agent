@@ -18,6 +18,7 @@ export default {
       const reviewedRetry = url.pathname === '/api/applications/reviewed-retry';
       const preintentRecovery = url.pathname === '/api/applications/preintent-recovery';
       const handoffs = url.pathname === '/api/applications/handoffs';
+      const dispatchControl = url.pathname === '/api/applications/dispatch-control';
       const board = url.pathname === '/api/applications/board';
       const questionApprovals = url.pathname === '/api/applications/question-approvals';
       const enqueue = url.pathname === '/api/applications/enqueue';
@@ -48,6 +49,7 @@ export default {
         || (reviewedRetry && env.APPLICATION_REVIEWED_RETRY_ENABLED !== 'true')
         || (preintentRecovery && env.APPLICATION_PREINTENT_RECOVERY_ENABLED !== 'true')
         || (handoffs && env.APPLICATION_HANDOFF_REVIEW_ENABLED !== 'true')
+        || (dispatchControl && env.DISPATCH_CONTROL_ENABLED !== 'true')
         || (board && env.APPLICATION_BOARD_ENABLED !== 'true')
         || (questionApprovals && env.QUESTION_APPROVAL_ENABLED !== 'true')
         || (enqueue && env.APPLICATION_ENQUEUE_ENABLED !== 'true')) {
@@ -56,7 +58,7 @@ export default {
       const readOnly = jobs || profiles || savedJobs || handoffs || board || siteConnections
         || (questionApprovals && request.method === 'GET');
       if ((!onboarding && !plan && !profiles && !deletion && !runCreation && !reviewedRetry
-        && !preintentRecovery && !handoffs && !board
+        && !preintentRecovery && !handoffs && !board && !dispatchControl
         && !questionApprovals && !enqueue && !jobs && !savedJobs && !jobChoice
         && !siteConnections && !siteConnectionAction
         && url.pathname !== '/api/billing/checkout')
@@ -89,7 +91,7 @@ export default {
         return new Response('Invalid cursor', { status: 400, headers: securityHeaders });
       }
       if (jobChoice && url.search) return new Response('Invalid request', { status: 400, headers: securityHeaders });
-      if (handoffs && url.search) return new Response('Invalid request', { status: 400, headers: securityHeaders });
+      if ((handoffs || dispatchControl) && url.search) return new Response('Invalid request', { status: 400, headers: securityHeaders });
       if (board && ([...url.searchParams.keys()].some(key => key !== 'cursor')
         || url.searchParams.getAll('cursor').length > 1
         || (url.searchParams.has('cursor')
