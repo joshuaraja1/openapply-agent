@@ -135,6 +135,9 @@ export async function runHostedPreSubmitPreview(input: HostedPreviewInput,
     // Reopen the previously reached step only when it remains on the same
     // requisition. The new preview uses reviewed profile answers and its own
     // browser context rather than importing a prior employer login.
+    if (input.checkpoint?.textEdits?.length) {
+      throw new Error("Saved user edits require the authorized browser restore path");
+    }
     const startUrl = input.checkpoint?.formUrl ?? job.applicationUrl;
     if (input.checkpoint && !isOriginalRequisition({ url: startUrl }, job)) {
       throw new Error("Saved preview step is outside the current requisition");
