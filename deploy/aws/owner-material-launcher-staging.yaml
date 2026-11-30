@@ -154,6 +154,7 @@ Resources:
     Type: AWS::Lambda::Function
     Condition: Provisioned
     Properties:
+      FunctionName: openapply-staging-owner-material-launcher
       Runtime: nodejs22.x
       Handler: index.handler
       Code:

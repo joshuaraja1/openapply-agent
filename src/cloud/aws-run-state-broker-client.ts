@@ -29,6 +29,10 @@ const previewBinding = z.strictObject({
 });
 const reviewedPointer = z.strictObject({ sourceRunId: uuid, artifactId: uuid,
   sha256: z.string().regex(/^[a-f0-9]{64}$/) });
+const materialBinding = z.strictObject({ attestationId: uuid, leadId: uuid,
+  formFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  materialsSha256: z.string().regex(/^[a-f0-9]{64}$/), postUrl: z.url(),
+  expiresAtEpoch: z.number().int().positive() });
 
 /** Only this broker Lambda is callable by the browser task role; no raw Dynamo
  * commands, partition keys, or update expressions cross this RPC boundary. */
@@ -46,6 +50,14 @@ export function createBrokeredRunState(lambda: Pick<LambdaClient, "send">, funct
         resumeSha256: string; uploaded: boolean;
       }): Promise<void> };
     reviewedRetry: { loadPointer(leaseToken: string): Promise<z.infer<typeof reviewedPointer> | null> };
+    ownerMaterial: {
+      launch(leaseToken: string, signal: AbortSignal):
+        Promise<"started" | "existing" | "capacity_busy" | "stopped">;
+      status(leaseToken: string, signal: AbortSignal): Promise<"running" | "stopped">;
+      stop(leaseToken: string, signal: AbortSignal): Promise<"stopped" | "stopping" | "waiting">;
+      readCommitted(leaseToken: string, signal: AbortSignal):
+        Promise<z.infer<typeof materialBinding> | null>;
+    };
     syntheticAudit: {
       recordFinalClick(candidate: string, token: string, target: z.infer<typeof syntheticJob>): Promise<boolean>;
       readClickAttempts(candidate: string, target: z.infer<typeof syntheticJob>): Promise<number>;
@@ -59,10 +71,11 @@ export function createBrokeredRunState(lambda: Pick<LambdaClient, "send">, funct
       throw new Error("Run state scope mismatch");
     }
   }
-  async function call(command: RunStateRequest): Promise<unknown> {
+  async function call(command: RunStateRequest, signal?: AbortSignal): Promise<unknown> {
     const result = await lambda.send(new InvokeCommand({ FunctionName: functionArn,
       InvocationType: "RequestResponse", Payload: Buffer.from(JSON.stringify({
-        kind: "run-state", capability, request: command }), "utf8") }));
+        kind: "run-state", capability, request: command }), "utf8") }),
+    signal ? { abortSignal: signal } : {});
     const maxPayload = command.operation === "loadPreviewBinding" ? 160_000 : 32_000;
     if (result.StatusCode !== 200 || result.FunctionError || !result.Payload
       || result.Payload.byteLength > maxPayload) throw new Error("Run state broker unavailable");
@@ -135,6 +148,24 @@ export function createBrokeredRunState(lambda: Pick<LambdaClient, "send">, funct
       return reviewedPointer.nullable().parse(await call({ operation: "loadReviewedRetryPointer",
         leaseToken: uuid.parse(leaseToken) }));
     } },
+    ownerMaterial: {
+      async launch(leaseToken, signal) {
+        return z.enum(["started", "existing", "capacity_busy", "stopped"]).parse(
+          await call({ operation: "ownerMaterialLaunch", leaseToken: uuid.parse(leaseToken) }, signal));
+      },
+      async status(leaseToken, signal) {
+        return z.enum(["running", "stopped"]).parse(
+          await call({ operation: "ownerMaterialStatus", leaseToken: uuid.parse(leaseToken) }, signal));
+      },
+      async stop(leaseToken, signal) {
+        return z.enum(["stopped", "stopping", "waiting"]).parse(
+          await call({ operation: "ownerMaterialStop", leaseToken: uuid.parse(leaseToken) }, signal));
+      },
+      async readCommitted(leaseToken, signal) {
+        return materialBinding.nullable().parse(await call({
+          operation: "readCommittedProviderMaterials", leaseToken: uuid.parse(leaseToken) }, signal));
+      },
+    },
     syntheticAudit: {
       async recordFinalClick(candidate, token, target) { exact(candidate);
         return z.boolean().parse(await call({ operation: "recordSyntheticFinalClick",

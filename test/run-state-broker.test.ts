@@ -124,6 +124,17 @@ describe("trusted run state broker", () => {
     expect(store.seen.some(command => command instanceof TransactWriteCommand)).toBe(false);
   });
 
+  it("keeps owner-material launch, read, and stop closed without the reviewed broker adapter", async () => {
+    const store = db(false, true);
+    const leaseToken = "00000000-0000-4000-8000-000000000004";
+    for (const operation of ["ownerMaterialLaunch", "ownerMaterialStatus",
+      "ownerMaterialStop", "readCommittedProviderMaterials"] as const) {
+      await expect(executeRunStateRequest({ operation, leaseToken }, capability,
+        secret, now, store.client, config)).rejects.toThrow();
+    }
+    expect(store.seen.some(command => command instanceof TransactWriteCommand)).toBe(false);
+  });
+
   it("does not expose an old browser checkpoint pointer to a preview task", async () => {
     const store = db();
     await expect(executeRunStateRequest({ operation: "loadReviewedRetryPointer",

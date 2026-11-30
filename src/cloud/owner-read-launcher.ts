@@ -405,6 +405,18 @@ export async function stopOwnerReadTask(scope: OwnerReadLaunchScope,
   return "stopping";
 }
 
+/** Read-only status for the exact leased owner task. A reserved launch remains
+ * running/ambiguous until stop reconciliation proves it absent. */
+export async function ownerReadTaskStatus(scope: OwnerReadLaunchScope,
+  store: DynamoOwnerReadLaunchStore): Promise<"running" | "stopped"> {
+  const row = await store.read(scope);
+  if (!row || row.leaseToken !== scope.leaseToken || row.jobKey !== scope.jobKey
+    || row.leadId !== scope.leadId || row.consentVersion !== scope.consentVersion) {
+    throw new Error("Owner task status registry unavailable");
+  }
+  return row.state === "stopped" ? "stopped" : "running";
+}
+
 /** Deletion/revocation hook: the single globally reserved slot is the active
  * task index. Stopped OWNER_TASK tombstones remain indefinitely to prohibit
  * same-run relaunch and must not make deletion fail after many historical runs.

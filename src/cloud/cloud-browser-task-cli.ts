@@ -22,6 +22,8 @@ function configuration(): AwsQueuedRunConfiguration {
     artifactBucket: required("OPENAPPLY_ARTIFACT_BUCKET"),
     artifactKmsKeyArn: required("OPENAPPLY_ARTIFACT_KMS_KEY_ARN"),
     artifactBrokerArn: required("OPENAPPLY_ARTIFACT_BROKER_ARN"),
+    ownerMaterialContinuationEnabled:
+      process.env.OPENAPPLY_OWNER_MATERIAL_CONTINUATION_ENABLED === "true",
   };
 }
 
