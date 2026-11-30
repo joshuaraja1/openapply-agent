@@ -6,6 +6,7 @@ import { attachJobMatches } from '/jobs.js';
 import { attachApplicationHandoffs } from '/handoffs.js';
 import { attachApplicationBoard } from '/application-board.js';
 import { attachSiteConnections } from '/site-connections.js';
+import { attachDashboardShell } from '/dashboard-shell.js';
 
 const status = document.querySelector('#status');
 const signIn = document.querySelector('#sign-in');
@@ -54,7 +55,7 @@ try {
     history.replaceState(null, '', '/auth/callback'); // Remove code before network work.
     try {
       await auth.completeCallback(callbackUrl);
-      status.textContent = 'Signed in for this tab. Staging setup is in progress.';
+      status.textContent = 'Signed in to your private workspace for this tab.';
       signOut.hidden = false;
       checkoutActions.hidden = config.checkoutEnabled !== true;
       if (config.onboardingEnabled === true) attachCandidateSetup(auth);
@@ -64,6 +65,7 @@ try {
         attachApplicationHandoffs(auth);
       if (config.siteConnectionsEnabled === true) attachSiteConnections(auth);
       if (config.deletionEnabled === true) attachCandidateDeletion(auth);
+      attachDashboardShell();
     } catch {
       status.textContent = 'Sign-in failed or expired. Please try again.';
       signIn.hidden = false;
