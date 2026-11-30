@@ -39,6 +39,29 @@ export class AwsSiteBrowserTasks {
       && task.taskDefinitionArn === this.config.taskDefinitionArn && task.startedBy === this.startedBy(scope);
   }
 
+  /** Verify the identity and lifecycle of both tasks before a replacement can
+   * read a private checkpoint. Missing ECS records cannot prove a stop. */
+  async requireStoppedReplacement(original: SiteBrowserRelayScope,
+    replacement: SiteBrowserRelayScope): Promise<void> {
+    if (original.candidateId !== replacement.candidateId || original.siteHost !== replacement.siteHost
+      || original.handoffId === replacement.handoffId || original.ownerTaskArn === replacement.ownerTaskArn
+      || !original.ownerTaskArn.startsWith(this.taskPrefix)
+      || !replacement.ownerTaskArn.startsWith(this.taskPrefix)) {
+      throw new Error("Browser replacement is outside the original handoff scope");
+    }
+    const result = await this.ecs.send(new DescribeTasksCommand({
+      cluster: this.config.clusterArn, tasks: [original.ownerTaskArn, replacement.ownerTaskArn],
+    }));
+    const stopped = result.tasks?.find(task => task.taskArn === original.ownerTaskArn);
+    const running = result.tasks?.find(task => task.taskArn === replacement.ownerTaskArn);
+    if (result.failures?.length || result.tasks?.length !== 2 || !stopped || !running
+      || !this.ownsTask(stopped, original) || !this.ownsTask(running, replacement)
+      || stopped.launchType !== "FARGATE" || stopped.lastStatus !== "STOPPED"
+      || running.launchType !== "FARGATE" || running.lastStatus !== "RUNNING" || running.desiredStatus !== "RUNNING") {
+      throw new Error("Browser replacement is waiting for verified Fargate tasks");
+    }
+  }
+
   /** Resolve the one running task recorded in the intent. The IP comes
    * from ECS attachments and is never accepted from a relay request. */
   async relayAddress(scope: SiteBrowserRelayScope): Promise<string> {

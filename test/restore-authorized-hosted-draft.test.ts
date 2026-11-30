@@ -64,18 +64,24 @@ it("restores the encrypted session draft only from a distinct replacement task",
   const { ports, browser } = fixture();
   const source = "arn:aws:ecs:us-east-1:123456789012:task/staging/original";
   const replacement = "arn:aws:ecs:us-east-1:123456789012:task/staging/replacement";
+  const sourceHandoffId = "00000000-0000-4000-8000-000000000004";
   ports.vault.readSiteSession.mockImplementation(async () => encodeHostedSiteSession({
     version: 1, candidateId, artifactId, siteHost, capturedAt: now.toISOString(),
     expiresAt: "2026-11-30T13:00:00.000Z", browserState: draft.browserState,
-    draft: { sourceTaskArn: source, runId, job, formUrl, resumeSha256: draft.resumeSha256,
+    draft: { sourceTaskArn: source, sourceHandoffId, runId, job, formUrl, resumeSha256: draft.resumeSha256,
       formManifestHash: "b".repeat(64), textEdits: [{ htmlName: "answer", value: "Fictional edit" }] },
   }, binding, now));
-  const requireReplacementTask = vi.fn().mockResolvedValueOnce(source).mockResolvedValueOnce(replacement);
-  await expect(restoreAuthorizedHostedDraft(input, { ...ports, requireReplacementTask }))
+  const requireStoppedReplacement = vi.fn(async () => {});
+  await expect(restoreAuthorizedHostedDraft(input, ports))
     .rejects.toThrow("distinct replacement");
   expect(ports.openFencedBrowser).not.toHaveBeenCalled();
-  await expect(restoreAuthorizedHostedDraft(input, { ...ports, requireReplacementTask })).resolves.toBe("restored");
-  expect(requireReplacementTask).toHaveBeenCalledWith(source);
+  const scope = { candidateId, siteHost, handoffId: "00000000-0000-4000-8000-000000000005",
+    ownerTaskArn: replacement };
+  await expect(restoreAuthorizedHostedDraft(input, { ...ports,
+    replacement: { scope, tasks: { requireStoppedReplacement } } })).resolves.toBe("restored");
+  expect(requireStoppedReplacement).toHaveBeenCalledWith({
+    candidateId, siteHost, handoffId: sourceHandoffId, ownerTaskArn: source,
+  }, scope);
   expect(ports.loadDraft).not.toHaveBeenCalled();
   expect(browser.fillText).toHaveBeenCalledWith("answer-1", "Fictional edit");
 });

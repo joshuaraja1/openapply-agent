@@ -5,6 +5,8 @@ import { restoreApprovedHandoffTextEdits } from "./handoff-text-edits.js";
 import { decodeHostedHandoff, encodeHostedHandoff, type HostedHandoffState } from "./hosted-handoff-state.js";
 import { loadHostedSiteSession, type SiteSessionBinding } from "./hosted-site-session-lifecycle.js";
 import { siteSessionHandoff, type HostedSiteSession } from "./hosted-site-session.js";
+import type { AwsSiteBrowserTasks } from "./aws-site-browser-tasks.js";
+import type { SiteBrowserRelayScope } from "../hosted/site-browser-relay-http.js";
 
 type SiteSessionPorts = Parameters<typeof loadHostedSiteSession>[1];
 type AuthorizedRestoreBrowser = {
@@ -25,8 +27,8 @@ export async function restoreAuthorizedHostedDraft(input: {
   resumeSha256: string;
 }, ports: SiteSessionPorts & {
   loadDraft?(): Promise<HostedHandoffState>;
-  /** Verify ECS stopped the exact source task and return the attested current task ARN. */
-  requireReplacementTask?(sourceTaskArn: string): Promise<string>;
+  /** The private bootstrap derives this scope from IAM and the current intent. */
+  replacement?: { scope: SiteBrowserRelayScope; tasks: Pick<AwsSiteBrowserTasks, "requireStoppedReplacement"> };
   /** Must check the current task lease, approved source/replacement linkage,
    * current job identity, account status and absence of final submit intent. */
   assertPreSubmitRestoreAllowed(): Promise<void>;
@@ -37,14 +39,18 @@ export async function restoreAuthorizedHostedDraft(input: {
   await ports.assertPreSubmitRestoreAllowed();
   const { session } = input;
   const active = await loadHostedSiteSession(session, ports, now);
-  if (active.draft) {
-    const source = active.draft.sourceTaskArn;
-    const replacement = await ports.requireReplacementTask?.(source);
-    if (!replacement || replacement === source || replacement.slice(0, replacement.lastIndexOf("/"))
-      !== source.slice(0, source.lastIndexOf("/")) || !/\/[a-zA-Z0-9-]+$/.test(replacement)) {
+  const assertTaskPair = async () => {
+    if (!active.draft) return;
+    const replacement = ports.replacement;
+    if (!replacement || replacement.scope.candidateId !== session.candidateId
+      || replacement.scope.siteHost !== session.siteHost) {
       throw new Error("A distinct replacement browser task is required");
     }
-  }
+    await replacement.tasks.requireStoppedReplacement({ candidateId: session.candidateId,
+      siteHost: session.siteHost, handoffId: active.draft.sourceHandoffId,
+      ownerTaskArn: active.draft.sourceTaskArn }, replacement.scope);
+  };
+  await assertTaskPair();
   const saved = siteSessionHandoff(active) ?? await ports.loadDraft?.();
   if (!saved) throw new Error("Saved browser draft is unavailable");
   const bytes = encodeHostedHandoff(saved);
@@ -63,6 +69,7 @@ export async function restoreAuthorizedHostedDraft(input: {
 
   const assertActive = async () => {
     await ports.assertPreSubmitRestoreAllowed();
+    await assertTaskPair();
     await ports.registry.requireActive(session.candidateId, session.siteHost,
       session.artifactId, session.revision, Math.floor(now().getTime() / 1000));
   };

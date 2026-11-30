@@ -7,7 +7,9 @@ const MAX_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
 export const SITE_DRAFT_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const ECS_TASK = /^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task\/[A-Za-z0-9_-]+\/[A-Za-z0-9-]+$/;
 export type SiteSessionDraft = Pick<HostedHandoffState,
-  "runId" | "job" | "formUrl" | "resumeSha256" | "formManifestHash" | "textEdits"> & { sourceTaskArn: string };
+  "runId" | "job" | "formUrl" | "resumeSha256" | "formManifestHash" | "textEdits"> & {
+    sourceTaskArn: string; sourceHandoffId: string;
+  };
 
 /** Portable credentials captured only after an explicit, authenticated save action.
  * This is a site login, never evidence that a job application was submitted. */
@@ -71,8 +73,9 @@ export function encodeHostedSiteSession(session: HostedSiteSession,
     const draft = session.draft;
     if (!draft || typeof draft !== "object" || Array.isArray(draft)
       || Object.keys(draft).some(key => !["runId", "job", "formUrl", "resumeSha256",
-        "formManifestHash", "textEdits", "sourceTaskArn"].includes(key))
-      || !ECS_TASK.test(draft.sourceTaskArn) || new URL(draft.formUrl).hostname !== session.siteHost
+        "formManifestHash", "textEdits", "sourceTaskArn", "sourceHandoffId"].includes(key))
+      || !ECS_TASK.test(draft.sourceTaskArn) || !UUID.test(draft.sourceHandoffId)
+      || new URL(draft.formUrl).hostname !== session.siteHost
       || !draft.formManifestHash || !draft.textEdits?.length || expiresAt - capturedAt > SITE_DRAFT_LIFETIME_MS) {
       throw new Error("Site session draft is invalid");
     }

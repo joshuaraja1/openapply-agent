@@ -67,7 +67,7 @@ export async function saveHostedSiteSession(candidateId: string, handoffId: stri
     }
     draft = { runId: checkpoint.runId, job: checkpoint.job, formUrl: checkpoint.formUrl,
       resumeSha256: checkpoint.resumeSha256, formManifestHash: checkpoint.formManifestHash,
-      textEdits: checkpoint.textEdits, sourceTaskArn: intent.ownerTaskArn };
+      textEdits: checkpoint.textEdits, sourceTaskArn: intent.ownerTaskArn, sourceHandoffId: handoffId };
   } else if (expectedDraft) {
     throw new Error("Captured draft is unavailable");
   }
