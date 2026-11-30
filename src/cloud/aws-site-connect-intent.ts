@@ -1,7 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand,
   type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
+import { inspectSiteBrowserCertificate } from "./site-browser-certificate.js";
 import { canonicalSiteHost } from "./hosted-site-session.js";
 import { parseSiteCaptureNonce, parseSiteCapturePublicKey } from "./site-capture-attestation.js";
 
@@ -11,13 +12,18 @@ const taskArn = z.string().regex(
 // AWS Lambda can run for 15 minutes. A save started just before consent
 // expiry must finish or be terminated before cleanup can purge its S3 key.
 const SAVE_DRAIN_SECONDS = 15 * 60 + 60;
+const certificateFingerprint = z.string().regex(/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/);
 const rowSchema = z.strictObject({ pk: z.string(), sk: z.string(),
   candidateId: uuid, handoffId: uuid, siteHost: z.string(),
   state: z.enum(["pending", "consented", "saving", "aborting", "aborted", "saved"]), createdAtEpoch: z.number().int().positive(),
   expiresAtEpoch: z.number().int().positive(), ttlEpoch: z.number().int().positive(),
-  ownerTaskArn: taskArn.optional(), capturePublicKey: z.string().optional(),
+  ownerTaskArn: taskArn.optional(), ownerRelayFingerprint: certificateFingerprint.optional(),
+  ownerRelayCertificate: z.string().max(2048).optional(),
+  capturePublicKey: z.string().optional(),
   captureNonce: z.string().optional(), consentedAtEpoch: z.number().int().positive().optional(),
   artifactId: uuid.optional(), savedAtEpoch: z.number().int().positive().optional(),
+  restoreFrom: z.strictObject({ handoffId: uuid, artifactId: uuid,
+    revision: z.number().int().positive() }).optional(),
   lifecycleState: z.literal("SAVING").optional(),
   lifecycleDueEpoch: z.number().int().positive().optional() });
 export type SiteConnectIntent = z.infer<typeof rowSchema>;
@@ -59,6 +65,35 @@ export class DynamoSiteConnectIntents {
     return handoffId;
   }
 
+  /** A staging sandbox admission has one server-configured ID. Concurrent
+   * clicks converge on the same intent and never allocate a second slot. */
+  async beginSandbox(candidateId: string, handoffId: string, siteHost: string,
+    nowEpoch = Math.floor(Date.now() / 1000)): Promise<SiteConnectIntent> {
+    if (!this.deletionTable || !Number.isSafeInteger(nowEpoch) || nowEpoch < 1) {
+      throw new Error("Sandbox admission is unavailable");
+    }
+    const host = canonicalSiteHost(siteHost);
+    const lookup = key(candidateId, handoffId);
+    const existing = await this.read(candidateId, handoffId);
+    if (existing && existing.siteHost === host) return existing;
+    try {
+      await this.db.send(new TransactWriteCommand({ TransactItems: [
+        { ConditionCheck: { TableName: this.deletionTable, Key: { pk: lookup.pk, sk: "DELETED" },
+          ConditionExpression: "attribute_not_exists(pk)" } },
+        { Put: { TableName: this.table, Item: { ...lookup, candidateId, handoffId, siteHost: host,
+          state: "pending", createdAtEpoch: nowEpoch, expiresAtEpoch: nowEpoch + 600, ttlEpoch: nowEpoch + 86400 },
+        ConditionExpression: "attribute_not_exists(pk)" } },
+      ] }));
+    } catch (error) {
+      const current = await this.read(candidateId, handoffId);
+      if (current?.siteHost === host) return current;
+      throw error;
+    }
+    const created = await this.read(candidateId, handoffId);
+    if (!created || created.siteHost !== host) throw new Error("Sandbox admission could not be confirmed");
+    return created;
+  }
+
   async read(candidateId: string, handoffId: string): Promise<SiteConnectIntent | null> {
     const lookup = key(candidateId, handoffId);
     const raw = (await this.db.send(new GetCommand({ TableName: this.table,
@@ -67,12 +102,15 @@ export class DynamoSiteConnectIntents {
     const row = rowSchema.parse(raw);
     if (row.pk !== lookup.pk || row.sk !== lookup.sk || row.candidateId !== candidateId
       || row.handoffId !== handoffId || canonicalSiteHost(row.siteHost) !== row.siteHost
+      || (row.restoreFrom && row.restoreFrom.handoffId === handoffId)
       || row.expiresAtEpoch <= row.createdAtEpoch
       || row.expiresAtEpoch - row.createdAtEpoch !== 600
       || row.ttlEpoch < row.expiresAtEpoch
       || (row.state === "pending" && (row.consentedAtEpoch !== undefined || row.artifactId !== undefined))
       || (!!row.ownerTaskArn !== !!row.capturePublicKey
         || !!row.ownerTaskArn !== !!row.captureNonce)
+      || (row.ownerRelayFingerprint !== undefined && !row.ownerTaskArn)
+      || (!!row.ownerRelayFingerprint !== !!row.ownerRelayCertificate)
       || (row.capturePublicKey !== undefined
         && parseSiteCapturePublicKey(row.capturePublicKey) !== row.capturePublicKey)
       || (row.captureNonce !== undefined
@@ -98,6 +136,59 @@ export class DynamoSiteConnectIntents {
     return row;
   }
 
+  /** Reserve exactly one successor after Save has confirmed the old task
+   * stopped. Retries use the same handoff and ECS idempotency token. */
+  async beginSavedReplacement(source: SiteConnectIntent, revision: number,
+    nowEpoch = Math.floor(Date.now() / 1000)): Promise<SiteConnectIntent> {
+    if (!this.deletionTable || source.state !== "saved" || !source.artifactId || !source.ownerTaskArn
+      || source.restoreFrom || !Number.isSafeInteger(revision) || revision < 1
+      || !Number.isSafeInteger(nowEpoch) || nowEpoch < 1) {
+      throw new Error("Saved browser replacement is unavailable");
+    }
+    const binding = { handoffId: source.handoffId, artifactId: source.artifactId, revision };
+    const hash = createHash("sha256").update("openapply-hosted-draft-replacement-v1\0")
+      .update(JSON.stringify([source.candidateId, source.siteHost, binding.handoffId, binding.artifactId])).digest("hex");
+    const handoffId = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+    const lookup = key(source.candidateId, handoffId);
+    const host = canonicalSiteHost(source.siteHost);
+    const existing = async () => {
+      const row = await this.read(source.candidateId, handoffId);
+      if (row && (row.siteHost !== host || row.state !== "pending" || row.expiresAtEpoch <= nowEpoch
+        || row.restoreFrom?.handoffId !== binding.handoffId || row.restoreFrom.artifactId !== binding.artifactId
+        || row.restoreFrom.revision !== revision)) throw new Error("Saved browser successor is unavailable");
+      return row;
+    };
+    const prior = await existing();
+    if (prior) return prior;
+    try {
+      await this.db.send(new TransactWriteCommand({ TransactItems: [
+        { ConditionCheck: { TableName: this.deletionTable, Key: { pk: lookup.pk, sk: "DELETED" },
+          ConditionExpression: "attribute_not_exists(pk)" } },
+        { ConditionCheck: { TableName: this.table, Key: key(source.candidateId, source.handoffId),
+          ConditionExpression: "#state=:saved AND artifactId=:artifact AND ownerTaskArn=:task AND siteHost=:host",
+          ExpressionAttributeNames: { "#state": "state" },
+          ExpressionAttributeValues: { ":saved": "saved", ":artifact": binding.artifactId,
+            ":task": source.ownerTaskArn, ":host": host } } },
+        { ConditionCheck: { TableName: this.table, Key: { pk: lookup.pk, sk: `SITE#${host}` },
+          ConditionExpression: "#state=:active AND artifactId=:artifact AND revision=:revision AND expiresAtEpoch>:now",
+          ExpressionAttributeNames: { "#state": "state" },
+          ExpressionAttributeValues: { ":active": "active", ":artifact": binding.artifactId,
+            ":revision": revision, ":now": nowEpoch } } },
+        { Put: { TableName: this.table, Item: { ...lookup, candidateId: source.candidateId, handoffId,
+          siteHost: host, state: "pending", restoreFrom: binding, createdAtEpoch: nowEpoch,
+          expiresAtEpoch: nowEpoch + 600, ttlEpoch: nowEpoch + 86400 },
+        ConditionExpression: "attribute_not_exists(pk)" } },
+      ] }));
+    } catch (error) {
+      const raced = await existing();
+      if (raced) return raced;
+      throw error;
+    }
+    const created = await existing();
+    if (!created) throw new Error("Saved browser successor could not be confirmed");
+    return created;
+  }
+
   /** A trusted launcher binds the exact ECS task before the job seeker can
    * consent. An unbound URL cannot become an active site session. */
   async bindOwnerTask(candidateId: string, handoffId: string, ownerTaskArn: string,
@@ -117,6 +208,25 @@ export class DynamoSiteConnectIntents {
       ExpressionAttributeValues: { ":candidate": candidateId, ":handoff": handoffId,
         ":pending": "pending", ":task": ownerTaskArn, ":key": capturePublicKey,
         ":nonce": captureNonce, ":now": nowEpoch } }));
+  }
+
+  /** The private bootstrap service must verify ECS task identity before
+   * invoking this method. The fingerprint fences private ENI reassignment. */
+  async bindOwnerRelayCertificate(candidateId: string, handoffId: string,
+    ownerTaskArn: string, pem: string, nowEpoch = Math.floor(Date.now() / 1000)): Promise<void> {
+    const lookup = key(candidateId, handoffId);
+    const cert = inspectSiteBrowserCertificate(pem, new Date(nowEpoch * 1000));
+    const fingerprint = certificateFingerprint.parse(cert.fingerprint256);
+    await this.db.send(new UpdateCommand({ TableName: this.table, Key: lookup,
+      UpdateExpression: "SET ownerRelayFingerprint=:fingerprint, ownerRelayCertificate=:certificate",
+      ConditionExpression: "candidateId=:candidate AND handoffId=:handoff AND ownerTaskArn=:task "
+        + "AND #state=:pending AND expiresAtEpoch>:now "
+        + "AND (attribute_not_exists(ownerRelayFingerprint) OR ownerRelayFingerprint=:fingerprint)",
+      ExpressionAttributeNames: { "#state": "state" },
+      ExpressionAttributeValues: { ":candidate": candidateId, ":handoff": handoffId,
+        ":task": taskArn.parse(ownerTaskArn), ":fingerprint": fingerprint, ":certificate": cert.toString(),
+        ":pending": "pending", ":now": nowEpoch },
+    }));
   }
 
   /** Called only after the signed-in job seeker explicitly clicks Save on the

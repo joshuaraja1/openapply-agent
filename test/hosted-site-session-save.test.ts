@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { saveHostedSiteSession } from "../src/hosted/hosted-site-session-save.js";
 import { siteCaptureMessage } from "../src/cloud/site-capture-attestation.js";
+import { decodeHostedSiteSession, siteSessionHandoff } from "../src/cloud/hosted-site-session.js";
+import type { HostedHandoffState } from "../src/cloud/hosted-handoff-state.js";
 import type { DynamoSiteConnectIntents } from "../src/cloud/aws-site-connect-intent.js";
 import type { DynamoHostedSiteSessionRegistry } from "../src/cloud/aws-hosted-site-session-registry.js";
 import type { CandidateVault } from "../src/cloud/candidate-vault.js";
@@ -51,6 +53,33 @@ function fixture() {
 }
 
 describe("trusted hosted site session save", () => {
+  it("stores the exact edited draft in the encrypted session before stopping the owner", async () => {
+    const value = fixture();
+    const siteCapture = await value.capture();
+    const draftCheckpoint: HostedHandoffState = { version: 1, candidateId: candidate, runId: handoff,
+      job: { provider: "greenhouse", employerId: "example", requisitionId: "8316689" },
+      formUrl: `https://${host}/jobs/8316689`, resumeSha256: "a".repeat(64),
+      formManifestHash: "b".repeat(64), textEdits: [{ htmlName: "answer", value: "Unsaved edit" }],
+      capturedAt: siteCapture.capturedAt, blockerCodes: ["user-draft"], browserState: state };
+    let stored: Buffer | undefined;
+    value.vault.putSiteSession.mockImplementationOnce(async (_candidate, _artifact, bytes) => {
+      stored = Buffer.from(bytes);
+    });
+    const ports = { ...value.ports, capture: async () => ({ siteCapture, draftCheckpoint }),
+      expectedDraft: draftCheckpoint };
+    await expect(saveHostedSiteSession(candidate, handoff, host, { ...ports,
+      expectedDraft: { ...draftCheckpoint, formUrl: `https://${host}/jobs/999` } }, () => now))
+      .rejects.toThrow("approved application");
+    expect(value.vault.putSiteSession).not.toHaveBeenCalled();
+    const saved = await saveHostedSiteSession(candidate, handoff, host, ports, () => now);
+    expect(Date.parse(saved.expiresAt) - now.getTime()).toBe(86400_000);
+    const session = decodeHostedSiteSession(stored!, { candidateId: candidate, artifactId: saved.artifactId,
+      siteHost: host }, now);
+    expect(siteSessionHandoff(session)).toEqual(draftCheckpoint);
+    expect(session.draft?.sourceTaskArn).toBe(taskArn);
+    expect(value.stopOwner).toHaveBeenCalledWith(candidate, taskArn);
+  });
+
   it("requires consent and exact owner task, then encrypts before conditional activation", async () => {
     const value = fixture();
     const result = await saveHostedSiteSession(candidate, handoff, host, value.ports, () => now);

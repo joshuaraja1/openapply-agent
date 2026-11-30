@@ -1,3 +1,4 @@
+import { createAwsHostedHandoffStore } from "./aws-hosted-handoff.js";
 import { KMSClient } from "@aws-sdk/client-kms";
 import { LambdaClient } from "@aws-sdk/client-lambda";
 import { S3Client } from "@aws-sdk/client-s3";
@@ -27,11 +28,23 @@ export async function runAwsCloudPreSubmitPreview(config: AwsPreviewConfiguratio
   }
   const lambda = new LambdaClient({ region: config.region });
   const state = createBrokeredRunState(lambda, config.brokerArn, scope.capability, scope);
+  const handoffs = createAwsHostedHandoffStore(lambda, config, scope);
   const root = await mkdtemp(join(config.privateRoot, "preview-"));
   try {
     const outcome = await runCloudPreSubmitPreview(scope,
       { work: root, browser: join(root, "browser") }, {
         ...state,
+        async loadHandoff(leaseToken, job, lead) {
+          const pointer = await state.reviewedRetry.loadPointer(leaseToken);
+          if (!pointer) return undefined;
+          return handoffs.load(leaseToken, pointer, {
+            job, employerHost: new URL(lead.canonicalUrl).hostname,
+          });
+        },
+        async saveHandoff(leaseToken, checkpoint) {
+          await handoffs.save(leaseToken, checkpoint);
+          await state.dispatch.markNeedsHuman(leaseToken, checkpoint.job, checkpoint.blockerCodes);
+        },
         vault: { async restoreToPrivateTemp(candidateId, runId, leaseToken, artifactId) {
           if (candidateId !== scope.candidateId || runId !== scope.runId) {
             throw new Error("Cloud preview vault scope mismatch");
@@ -45,7 +58,8 @@ export async function runAwsCloudPreSubmitPreview(config: AwsPreviewConfiguratio
             new S3ArtifactStore(new S3Client({ region: config.region, credentials }), config.bucket))
             .restoreToPrivateTemp(candidateId, artifactId);
         } },
-      }, input => runHostedPreSubmitPreview(input, {
+      }, (input, checkPaused, saveHandoff) => runHostedPreSubmitPreview(input, {
+        checkPaused, ...(saveHandoff ? { saveHandoff } : {}),
         async renderResume(source, job, candidate, directory) {
           const pdf = await renderLocalJakePdf(source, job, candidate, directory,
             { binary: config.tectonicBinary, cacheDirectory: config.tectonicCache });

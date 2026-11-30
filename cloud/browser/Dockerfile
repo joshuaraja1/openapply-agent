@@ -10,7 +10,7 @@ ENV NODE_ENV=production \
 # Official Tectonic release, pinned by its published SHA-256 digest. The
 # cache is warmed at build time and becomes read-only for browser tasks.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && apt-get install -y --no-install-recommends ca-certificates curl openssl \
     && rm -rf /var/lib/apt/lists/* \
     && curl --fail --location --silent --show-error \
       'https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-x86_64-unknown-linux-musl.tar.gz' \

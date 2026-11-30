@@ -1,3 +1,4 @@
+import type { HostedHandoffState } from "./hosted-handoff-state.js";
 import { unlink } from "node:fs/promises";
 import { isAbsolute, resolve, sep } from "node:path";
 import type { Route } from "playwright";
@@ -25,6 +26,7 @@ export interface HostedPreviewInput {
   profileBytes: Uint8Array;
   privateWorkDirectory: string;
   privateBrowserDirectory: string;
+  checkpoint?: HostedHandoffState;
 }
 
 export type HostedPreviewOutcome = {
@@ -35,7 +37,13 @@ export type HostedPreviewOutcome = {
   uploaded: boolean;
 };
 
+export class PreviewPausedError extends Error {
+  constructor() { super("Application preview paused"); }
+}
+
 export interface HostedPreviewDependencies {
+  checkPaused?(): Promise<void>;
+  saveHandoff?(snapshot: Pick<HostedHandoffState, "formUrl" | "browserState" | "resumeSha256" | "formManifestHash">): Promise<void>;
   /** A renderer must compile the exact generated source into a private PDF. */
   renderResume(source: ResumeSource, job: DiscoveredJob, candidate: CandidateProfile,
     privateWorkDirectory: string): Promise<string>;
@@ -124,6 +132,16 @@ export async function runHostedPreSubmitPreview(input: HostedPreviewInput,
   try {
     const now = dependencies.now ?? new Date();
     const job = boundJob(input.lead, input.runJob, now);
+    // Reopen the previously reached step only when it remains on the same
+    // requisition. The new preview uses reviewed profile answers and its own
+    // browser context rather than importing a prior employer login.
+    if (input.checkpoint?.textEdits?.length) {
+      throw new Error("Saved user edits require the authorized browser restore path");
+    }
+    const startUrl = input.checkpoint?.formUrl ?? job.applicationUrl;
+    if (input.checkpoint && !isOriginalRequisition({ url: startUrl }, job)) {
+      throw new Error("Saved preview step is outside the current requisition");
+    }
     const candidate = parseApprovedHostedProfile(input.profileBytes, input.candidateId);
     const source = createJakeResumeSource(await readBundledJakeTemplate(), job, candidate);
     const resumePath = await dependencies.renderResume(source, job, candidate, input.privateWorkDirectory);
@@ -139,6 +157,7 @@ export async function runHostedPreSubmitPreview(input: HostedPreviewInput,
       || !/^[a-f0-9]{64}$/.test(artifact.pdfSha256)) {
       throw new Error("Verified résumé belongs to another application");
     }
+    await dependencies.checkPaused?.();
     runtime = await (dependencies.launch ?? launchBrowser)({
       profileDirectory: input.privateBrowserDirectory, headless: true, serviceWorkers: "block",
     });
@@ -186,7 +205,7 @@ export async function runHostedPreSubmitPreview(input: HostedPreviewInput,
       new Set([approvedHost]),
       new Map([[rendered, artifact.pdfSha256]]));
     let initial: BrowserSnapshot;
-    try { initial = await browser.navigate(job.applicationUrl); }
+    try { initial = await browser.navigate(startUrl); }
     catch (error) {
       if (!blockedRedirectCount && !blockedHostCount) throw error;
       return { status: "needs-human", blockers: ["Employer form redirected or loaded another host during preview"],
@@ -195,8 +214,15 @@ export async function runHostedPreSubmitPreview(input: HostedPreviewInput,
     if (!isOriginalRequisition(initial, job)) {
       throw new Error("Employer form is not bound to the trusted requisition");
     }
+    if (input.checkpoint?.formManifestHash
+      && initial.formManifestHash !== input.checkpoint.formManifestHash) {
+      return { status: "needs-human", blockers: ["The employer form changed since the saved preview"],
+        job: input.runJob, resumeSha256: artifact.pdfSha256, uploaded: false };
+    }
+    await dependencies.checkPaused?.();
     const filled = await fillApplicationForm(browser, initial, candidate, rendered,
       { provider: job.provider });
+    await dependencies.checkPaused?.();
     const blockers = [...filled.blockers];
     if (blockedMutationCount > 0) blockers.push("Employer form attempted a write during preview");
     if (blockedSocketCount > 0) blockers.push("Employer form attempted a WebSocket during preview");
@@ -205,6 +231,12 @@ export async function runHostedPreSubmitPreview(input: HostedPreviewInput,
     }
     if (!filled.uploaded) blockers.push("Résumé was not uploaded");
     if (!soleSubmit(filled.snapshot)) blockers.push("Final submit control needs human review");
+    if (blockers.length && dependencies.saveHandoff && isOriginalRequisition(filled.snapshot, job)) {
+      await dependencies.saveHandoff({ formUrl: filled.snapshot.url,
+        browserState: await runtime.context.storageState(), resumeSha256: artifact.pdfSha256,
+        ...(filled.snapshot.url === initial.url && initial.formManifestHash
+          ? { formManifestHash: initial.formManifestHash } : {}) });
+    }
     return { status: blockers.length ? "needs-human" : "ready-for-review", blockers,
       job: input.runJob, resumeSha256: artifact.pdfSha256, uploaded: filled.uploaded };
   } finally {

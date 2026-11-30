@@ -4,6 +4,7 @@
   "main": "./worker.mjs",
   "compatibility_date": "2026-11-26",
   "workers_dev": true,
+  "ai": { "binding": "AI" },
   "vars": {
     "ONBOARDING_API_ORIGIN": "https://ee8wbs0ww3.execute-api.us-east-1.amazonaws.com",
     "CANDIDATE_DELETION_ENABLED": "true"

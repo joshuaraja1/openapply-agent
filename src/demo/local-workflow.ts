@@ -74,9 +74,9 @@ function asDriverInput(record: DemoApplicationRecord): FixtureApplication {
 /** SQLite journal. One process may die and a new process can reopen the same database. */
 export class LocalDemoWorkflow {
   readonly db: DatabaseSync;
-  constructor(path: string) {
+  constructor(path: string, journalMode: "WAL" | "DELETE" = "WAL") {
     this.db = new DatabaseSync(path);
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
+    this.db.exec(`PRAGMA journal_mode=${journalMode === "DELETE" ? "DELETE" : "WAL"}; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS demo_applications (
         id TEXT PRIMARY KEY, user_id TEXT NOT NULL, job_id TEXT NOT NULL, account_key TEXT NOT NULL,
         applicant_json TEXT NOT NULL, resume_path TEXT NOT NULL,

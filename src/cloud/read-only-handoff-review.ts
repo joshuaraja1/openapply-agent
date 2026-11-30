@@ -1,3 +1,4 @@
+import { restoreApprovedHandoffTextEdits } from "./handoff-text-edits.js";
 import type { BrowserContext } from "playwright";
 import { lstat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
@@ -15,8 +16,8 @@ export interface ReadOnlyHandoffReviewInput {
 }
 
 /** Reopen a lease-scoped handoff only to inspect the fresh employer form. The
- * browser is closed before returning. Nothing here preserves unsent DOM edits,
- * authorizes a form action, or produces submission evidence. */
+ * browser is closed before returning. Approved text edits may be restored
+ * for inspection. This never authorizes submission. */
 export async function inspectReadOnlyHandoff(input: ReadOnlyHandoffReviewInput,
   launch: typeof launchBrowser = launchBrowser): Promise<BrowserSnapshot> {
   // This fixture-only check cannot be promoted to a public employer site by
@@ -93,11 +94,12 @@ export async function inspectReadOnlyHandoff(input: ReadOnlyHandoffReviewInput,
     });
     await context.addCookies(state.browserState.cookies as Parameters<BrowserContext["addCookies"]>[0]);
     const snapshot = await browser.navigate(state.formUrl);
-    browser.assertReadOnlyManualReview();
-    if (blockedActiveRequest || snapshot.url !== state.formUrl
-      || new URL(snapshot.url).origin !== origin) {
-      throw new Error("Handoff employer form changed on reopen");
-    }
-    return snapshot;
+    return await restoreApprovedHandoffTextEdits(state, snapshot, {
+      assertActive() {
+        browser.assertReadOnlyManualReview();
+        if (blockedActiveRequest) throw new Error("Handoff employer form changed on reopen");
+      },
+      fill: (ref, value) => browser.act(ref, "fill", value),
+    });
   } finally { await runtime.close(); }
 }

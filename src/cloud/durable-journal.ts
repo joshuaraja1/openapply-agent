@@ -243,6 +243,12 @@ export class DurableApplicationJournal {
     const receiptArtifactId = randomUUID();
     try {
       await this.client.send(new TransactWriteCommand({ TransactItems: [
+        { ConditionCheck: { TableName: this.tableName, Key: { pk, sk: "DISPATCH_CONTROL" },
+          ConditionExpression: "attribute_not_exists(pk) OR paused = :resumed",
+          ExpressionAttributeValues: { ":resumed": false } } },
+        { ConditionCheck: { TableName: this.tableName, Key: { pk, sk: `DISPATCH_CONTROL#${canonicalRunId}` },
+          ConditionExpression: "attribute_not_exists(pk) OR paused = :resumed",
+          ExpressionAttributeValues: { ":resumed": false } } },
         { ConditionCheck: { TableName: this.tableName, Key: { pk, sk: "DELETED" },
           ConditionExpression: "attribute_not_exists(pk)" } },
         { ConditionCheck: {

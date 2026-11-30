@@ -51,4 +51,68 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("staging site connect
       expect(page.url()).toBe("about:blank");
     } finally { await browser.close(); }
   });
+  it("opens the replacement browser after queued edits and checkpoint polling", async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      const html = (await readFile("cloud/staging-login/index.html", "utf8"))
+        .replace('<script type="module" src="/login.js"></script>', "")
+        .replace('id="workspace" class="workspace" hidden', 'id="workspace" class="workspace"');
+      const source = await readFile("cloud/staging-login/site-connections.js", "utf8");
+      await page.setContent(html);
+      await page.evaluate(() => {
+        let saves = 0;
+        const calls: Array<{ url: string; body: string }> = [];
+        Object.assign(window, { relayCalls: calls });
+        window.fetch = async (url, init) => {
+          calls.push({ url: String(url), body: String(init?.body ?? "") });
+          if (new Headers(init?.headers).get("authorization") !== "Bearer signed.in.token") {
+            return new Response(null, { status: 401 });
+          }
+          if (url === "/api/site-browser-sandbox") {
+            return init?.method === "POST"
+              ? Response.json({ handoffId: "00000000-0000-4000-8000-000000000123", restored: false }, { status: 202 })
+              : new Response(null, { status: 204 });
+          }
+          if (String(url).endsWith("/save")) {
+            return Response.json(++saves === 1 ? { state: "stopping" }
+              : { state: "restarting", handoffId: "00000000-0000-4000-8000-000000000226" }, { status: 202 });
+          }
+          if (String(url).startsWith("/api/site-browser/")) {
+            if (init?.method === "POST") return new Response(null, { status: 204 });
+            const frame = document.createElement("canvas");
+            frame.width = 560;
+            frame.height = 240;
+            const image = await new Promise<Blob | null>(resolve => frame.toBlob(resolve, "image/jpeg"));
+            return new Response(image, { headers: { "content-type": "image/jpeg" } });
+          }
+          return new Response(null, { status: 404 });
+        };
+      });
+      await page.addScriptTag({ type: "module", content:
+        `${source}\nattachSiteBrowserSandbox({ getIdToken: () => "signed.in.token" });` });
+      await page.getByRole("button", { name: "Open sandbox" }).click();
+      await page.getByText("Private browser ready for site-browser-fixture.example.test.").waitFor();
+      const screen = page.locator("#site-browser-screen");
+      await screen.focus();
+      await screen.press("X");
+      await screen.press("Y");
+      await page.getByRole("button", { name: "Save and restart" }).click();
+      await page.getByText("Draft saved. Waiting for the browser to restart…").waitFor();
+      await page.waitForFunction(() =>
+        (window as unknown as { relayCalls: Array<{ url: string }> }).relayCalls.some(call =>
+          call.url === "/api/site-browser/00000000-0000-4000-8000-000000000226"));
+      const calls = await page.evaluate(() =>
+        (window as unknown as { relayCalls: Array<{ url: string; body: string }> }).relayCalls);
+      const writes = calls.filter(call => call.body).map(call => JSON.parse(call.body));
+      expect(writes.slice(-4)).toEqual([
+        { kind: "text", text: "X" }, { kind: "text", text: "Y" },
+        { acknowledgement: "Save fictional draft" }, { acknowledgement: "Save fictional draft" },
+      ]);
+      await page.getByText("Saved draft restored in a new cloud browser.").waitFor();
+      expect(await page.getByRole("button", { name: "Save and restart" }).isDisabled()).toBe(true);
+      expect(page.url()).toBe("about:blank");
+    } finally { await browser.close(); }
+  });
+
 });
