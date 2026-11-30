@@ -9,7 +9,7 @@ Parameters:
   ReviewedImageUri:
     Type: String
     Default: ''
-    AllowedPattern: '^$|^.+\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/.+@sha256:[a-f0-9]{64}$'
+    AllowedPattern: '^$|^[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/openapply-staging-browser@sha256:[a-f0-9]{64}$'
   VpcId: { Type: String, Default: '' }
   TaskSubnetId: { Type: String, Default: '' }
   BootstrapEndpointSecurityGroupId: { Type: String, Default: '' }
@@ -28,7 +28,6 @@ Parameters:
   LambdaCodeBucket: { Type: String, Default: '' }
   LambdaCodeKey: { Type: String, Default: '' }
   LambdaCodeObjectVersion: { Type: String, Default: '' }
-  ReviewedLambdaZipSha256: { Type: String, Default: '' }
 
 Conditions:
   Enabled: !Equals [!Ref EnableOwnerMaterialBroker, 'true']
@@ -67,8 +66,6 @@ Rules:
         AssertDescription: Reviewed Lambda code key is required.
       - Assert: !Not [!Equals [!Ref LambdaCodeObjectVersion, '']]
         AssertDescription: Reviewed Lambda code object version is required.
-      - Assert: !Not [!Equals [!Ref ReviewedLambdaZipSha256, '']]
-        AssertDescription: Reviewed Lambda ZIP digest is required.
 
 Resources:
   MaterialLogGroup:
@@ -473,6 +470,3 @@ Outputs:
   PrivateEndpointId:
     Condition: Enabled
     Value: !Ref PrivateApiEndpoint
-  ReviewedCodeSha256:
-    Condition: Enabled
-    Value: !Ref ReviewedLambdaZipSha256

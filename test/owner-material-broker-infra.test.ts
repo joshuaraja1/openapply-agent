@@ -14,10 +14,11 @@ function resource(name: string): string {
 }
 
 describe("disabled owner-material broker infrastructure skeleton", () => {
-  it("defaults off and pins immutable image and reviewed code parameters", () => {
+  it("defaults off and requires immutable image and versioned code parameters", () => {
     expect(template).toContain("EnableOwnerMaterialBroker:\n    Type: String\n    Default: 'false'");
-    expect(template).toContain("@sha256:[a-f0-9]{64}");
-    expect(template).toContain("ReviewedLambdaZipSha256");
+    expect(template).toContain("openapply-staging-browser@sha256:[a-f0-9]{64}");
+    expect(template).toContain("LambdaCodeObjectVersion");
+    expect(template).not.toContain("ReviewedLambdaZipSha256");
     expect(template).toContain("RuleCondition: !Equals [!Ref EnableOwnerMaterialBroker, 'true']");
     expect(template).not.toContain("OPENAPPLY_SUBMISSION_MODE, Value: enabled");
   });

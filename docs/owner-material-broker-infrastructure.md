@@ -6,7 +6,12 @@ Its material ECS task role can invoke only two methods on a private,
 AWS_IAM-protected API. It has no direct DynamoDB, S3, KMS, or Secrets Manager
 permission. A separate Lambda broker role is limited to the staging ledger
 and entitlement tables, exact artifact bucket prefixes, exact KMS key ARN,
-and one signing secret ARN. The task is an isolated non-root Fargate process
+and one signing secret ARN. The task image parameter is constrained to the
+same `openapply-staging-browser` ECR repository granted to the execution
+role. The Lambda code parameter pins an S3 object **version**, but
+CloudFormation does not compare its bytes with a supplied digest. A reviewed
+build attestation and out-of-band SHA-256 comparison are required before an
+activation change set. The task is an isolated non-root Fargate process
 with a read-only root and private scratch volume. A dedicated task security
 group has explicit outbound 443 grants to the private broker API endpoint,
 existing private ECR API/DKR and CloudWatch Logs endpoint security group,
@@ -18,7 +23,11 @@ Fargate platform endpoint requirements must be verified in staging before
 activation. The template grants no
 `RunTask` or `PassRole`; a separately reviewed launcher must pin the task
 definition revision and roles. Its network subnets, endpoint policy, logging,
-and code artifact must be reviewed before any stack creation. API Gateway
+and code artifact must be reviewed before any stack creation. The broker
+Lambda's private subnet must have working private DynamoDB, S3, KMS, and
+Secrets Manager endpoint routes plus CloudWatch Logs delivery. This template
+does not create or prove those routes; activation is blocked until a staging
+network test establishes them without public NAT. API Gateway
 request/response body tracing is disabled because the authorization response
 may contain key material in the current disabled design.
 
