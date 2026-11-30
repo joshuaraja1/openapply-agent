@@ -45,6 +45,9 @@ describe("AWS saved-job journal", () => {
     expect(transaction.input.TransactItems?.[2]?.Put?.Item).toMatchObject(saved);
     await expect(store.choose(candidateId, "subject-a", { ...lead, expiresAt: 0 }, "save", now))
       .rejects.toThrow("unavailable");
+    await expect(store.choose(candidateId, "subject-a",
+      { ...lead, verifiedAtEpoch: now.getTime() + 1 }, "save", now))
+      .rejects.toThrow("unavailable");
     expect(send).toHaveBeenCalledTimes(1);
   });
 
