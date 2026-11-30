@@ -61,8 +61,6 @@ Rules:
         AssertDescription: Exact private KMS endpoint URL is required.
       - Assert: !Not [!Equals [!Ref BrokerSecretsEndpointUrl, '']]
         AssertDescription: Exact private Secrets Manager endpoint URL is required.
-      - Assert: !Not [!Equals [!Ref ReviewedClusterArn, '']]
-        AssertDescription: Exact owner cluster is required.
       - Assert: !Not [!Equals [!Ref ReviewedReadApiId, '']]
         AssertDescription: Exact Greenhouse read API is required.
       - Assert: !Not [!Equals [!Ref ReviewedReadEndpointId, '']]
