@@ -121,6 +121,16 @@ describe("private owner material authorization", () => {
     expect(readSigningSecret).toHaveBeenCalledOnce();
   });
 
+  it("rejects the former empty-body key authorization request", async () => {
+    const readSigningSecret = vi.fn(async () => privatePem);
+    const result = await handleOwnerMaterialSign(event, dbWith() as never,
+      { ...config, attestedBy: "owner-1", ownerPublicKeyPem: publicPem },
+      readSigningSecret, async () => true, 1_999);
+    expect(result.statusCode).toBe(403);
+    expect(result.body).toBe("");
+    expect(readSigningSecret).not.toHaveBeenCalled();
+  });
+
   it("denies signing when the exact job seeker's paid access has ended", async () => {
     const readSigningSecret = vi.fn(async () => privatePem);
     const hasActivePaidAccess = vi.fn(async () => false);
@@ -265,7 +275,7 @@ describe("private owner material authorization", () => {
 
   it("sends a canonical payload and accepts only a bounded signature", async () => {
     const target = "https://abcdefghij-vpce-a1b2c3.execute-api.us-east-1.amazonaws.com"
-      + `/staging/owner-material/authorize/${candidateId}/${runId}`;
+      + `/staging/owner-material/sign/${candidateId}/${runId}`;
     const signature = Buffer.alloc(64, 7).toString("base64");
     const fetcher = vi.fn(async (url: URL, init: RequestInit) => {
       expect(url.href).toBe(target);

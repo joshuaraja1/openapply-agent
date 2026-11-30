@@ -26,7 +26,7 @@ task-start reconciliation must revoke that row. Browser tasks must have no
 The material task role should have only:
 
 * `execute-api:Invoke` on the one private signing `POST
-  /staging/owner-material/authorize/{candidateId}/{runId}` method ARN and the
+  /staging/owner-material/sign/{candidateId}/{runId}` method ARN and the
   exact private Greenhouse read methods needed for the run;
 * `lambda:InvokeFunction` on one future owner-material broker ARN, if that
   broker uses Lambda. Do not grant broad Lambda invoke.

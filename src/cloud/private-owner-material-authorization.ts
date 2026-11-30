@@ -50,7 +50,7 @@ export async function signOwnerMaterialCapture(config: PrivateGreenhouseReadConf
   if (Buffer.byteLength(body, "utf8") > 256 * 1024)
     throw new Error("Owner capture payload is oversized");
   const base = new URL(config.privateBaseUrl);
-  const path = `/staging/owner-material/authorize/${candidateId}/${runId}`;
+  const path = `/staging/owner-material/sign/${candidateId}/${runId}`;
   const signer = new SignatureV4({ service: "execute-api", region: config.region,
     credentials: ports.credentials ?? defaultProvider(), sha256: Sha256 });
   const signed = await signer.sign({ method: "POST", protocol: "https:",
@@ -121,11 +121,10 @@ function singleHeader(event: MaterialAuthorizationEvent, name: string): unknown 
   return value;
 }
 
-/** Only the exact started OWNER_TASK row authorizes a pre-secret read. The
- * decision is short lived; the material service rechecks the lease at issue. */
+/** Only the exact started OWNER_TASK row authorizes a signature. This policy
+ * returns no key material and is rechecked for every capture. */
 async function authorizeOwnerMaterialForSignature(event: MaterialAuthorizationEvent,
   db: Pick<DynamoDBDocumentClient, "send">, config: MaterialAuthorizationConfig,
-  readSigningSecret: (secretArn: string) => Promise<string>,
   hasActivePaidAccess: (subjectId: string, nowEpoch: number) => Promise<boolean>,
   nowEpoch = Math.floor(Date.now() / 1_000),
   payload?: ProviderCapturePayload): Promise<{ statusCode: number; body: string;
@@ -238,11 +237,7 @@ async function authorizeOwnerMaterialForSignature(event: MaterialAuthorizationEv
         postUrl: action.postUrl } as FactBackedRun, nowEpoch); }
       catch { return denied; }
     }
-    const signingKey = await readSigningSecret(config.signingSecretArn);
-    if (!signingKey || Buffer.byteLength(signingKey, "utf8") > 16_384) return denied;
-    return { statusCode: 200, body: signingKey,
-      headers: { "cache-control": "no-store", "content-type": "text/plain; charset=utf-8",
-        "x-content-type-options": "nosniff" } };
+    return { statusCode: 200, body: "" };
   } catch { return denied; }
 }
 
@@ -268,10 +263,12 @@ export async function handleOwnerMaterialSign(event: MaterialAuthorizationEvent,
   const parsed = providerCapturePayloadSchema.safeParse(raw);
   if (!parsed.success) return denied;
   const result = await authorizeOwnerMaterialForSignature({ ...event, body: "" },
-    db, config, readSigningSecret, hasActivePaidAccess, nowEpoch, parsed.data);
+    db, config, hasActivePaidAccess, nowEpoch, parsed.data);
   if (result.statusCode !== 200) return denied;
   try {
-    const key = createPrivateKey(result.body);
+    const secret = await readSigningSecret(config.signingSecretArn);
+    if (!secret || Buffer.byteLength(secret, "utf8") > 16_384) return denied;
+    const key = createPrivateKey(secret);
     const expected = createPublicKey(config.ownerPublicKeyPem);
     if (key.asymmetricKeyType !== "ed25519" || expected.asymmetricKeyType !== "ed25519"
       || !createPublicKey(key).export({ type: "spki", format: "der" })
