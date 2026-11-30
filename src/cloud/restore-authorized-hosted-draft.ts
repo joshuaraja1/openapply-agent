@@ -29,7 +29,8 @@ export interface HostedDraftRestoreBinding {
 export async function authorizeHostedDraftRestore(input: HostedDraftRestoreBinding, ports: SiteSessionPorts & {
   loadDraft?(): Promise<HostedHandoffState>;
   /** The private bootstrap derives this scope from IAM and the current intent. */
-  replacement?: { scope: SiteBrowserRelayScope; tasks: Pick<AwsSiteBrowserTasks, "requireStoppedReplacement"> };
+  replacement?: { scope: SiteBrowserRelayScope; sourceHandoffId?: string;
+    tasks: Pick<AwsSiteBrowserTasks, "requireStoppedReplacement"> };
   /** Must check the current task lease, approved source/replacement linkage,
    * current job identity, account status and absence of final submit intent. */
   assertPreSubmitRestoreAllowed(): Promise<void>;
@@ -43,7 +44,8 @@ export async function authorizeHostedDraftRestore(input: HostedDraftRestoreBindi
     if (!active.draft) return;
     const replacement = ports.replacement;
     if (!replacement || replacement.scope.candidateId !== session.candidateId
-      || replacement.scope.siteHost !== session.siteHost) {
+      || replacement.scope.siteHost !== session.siteHost
+      || (replacement.sourceHandoffId !== undefined && replacement.sourceHandoffId !== active.draft.sourceHandoffId)) {
       throw new Error("A distinct replacement browser task is required");
     }
     await replacement.tasks.requireStoppedReplacement({ candidateId: session.candidateId,

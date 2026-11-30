@@ -4,6 +4,7 @@ import type { DynamoSiteConnectIntents } from "../cloud/aws-site-connect-intent.
 import { createPrivateSiteBrowserClient } from "../cloud/private-site-browser-relay.js";
 import { handleSiteBrowserRelayHttp, type SiteBrowserRelayScope } from "./site-browser-relay-http.js";
 import type { VerifySubject } from "./checkout-http.js";
+import { restartHostedSiteDraft } from "./hosted-site-draft-restart.js";
 
 /** AWS gateway composition. Its task certificate lookup must consume only
  * trust records published by verified task bootstrap and scoped to the live
@@ -23,6 +24,7 @@ export function createAwsSiteBrowserRelay(deps: {
   saveFixture?(candidateId: string, handoffId: string,
     capture: (scope: SiteBrowserRelayScope) => Promise<string>):
       Promise<{ state: "stopping" } | { state: "restarting"; handoffId: string }>;
+  hostedDraft?: Omit<Parameters<typeof restartHostedSiteDraft>[2], "captureConsentedDraft" | "assertCandidateActive">;
 }) {
   async function readOwner(candidateId: string, handoffId: string) {
     await deps.assertCandidateActive(candidateId);
@@ -44,17 +46,7 @@ export function createAwsSiteBrowserRelay(deps: {
       return { address, fingerprint: intent.ownerRelayFingerprint, certificate: intent.ownerRelayCertificate };
     },
   });
-  const handle = (request: Request) => handleSiteBrowserRelayHttp(request, {
-    appOrigin: deps.appOrigin, issuer: deps.issuer, verifySubject: deps.verifySubject,
-    ports: { ...privateRelay, readOwner, ...(deps.sandbox ? { sandbox: deps.sandbox } : {}), ...(deps.saveFixture ? {
-      saveFixture: (candidateId: string, handoffId: string) =>
-        deps.saveFixture!(candidateId, handoffId, privateRelay.fixtureDraft),
-    } : {}) },
-  });
-  // Trusted service port only. The public HTTP handler exposes no capture
-  // operation or portable browser state.
-  return Object.assign(handle, {
-    async captureConsentedDraft(scope: SiteBrowserRelayScope, draft: Omit<
+  async function captureConsentedDraft(scope: SiteBrowserRelayScope, draft: Omit<
       Parameters<typeof privateRelay.capture>[1], "publicKey" | "nonce">) {
       const intent = await readOwner(scope.candidateId, scope.handoffId);
       if (!intent || intent.state !== "consented" || intent.ownerTaskArn !== scope.ownerTaskArn
@@ -71,6 +63,19 @@ export function createAwsSiteBrowserRelay(deps: {
         throw new Error("Site capture consent changed");
       }
       return capture;
-    },
+  }
+  const { hostedDraft, saveFixture } = deps;
+  const handle = (request: Request) => handleSiteBrowserRelayHttp(request, {
+    appOrigin: deps.appOrigin, issuer: deps.issuer, verifySubject: deps.verifySubject,
+    ports: { ...privateRelay, readOwner, ...(deps.sandbox ? { sandbox: deps.sandbox } : {}), ...(saveFixture ? {
+      saveFixture: (candidateId: string, handoffId: string) =>
+        saveFixture(candidateId, handoffId, privateRelay.fixtureDraft),
+    } : {}), ...(hostedDraft ? {
+      saveHosted: (candidateId: string, handoffId: string) => restartHostedSiteDraft(candidateId, handoffId, {
+        ...hostedDraft, captureConsentedDraft, assertCandidateActive: deps.assertCandidateActive,
+      }),
+    } : {}) },
   });
+  // Trusted service port only. HTTP never returns the capture payload.
+  return Object.assign(handle, { captureConsentedDraft });
 }

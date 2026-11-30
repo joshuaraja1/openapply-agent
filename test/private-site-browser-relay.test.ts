@@ -36,6 +36,7 @@ it("releases a hosted checkpoint only to its registered replacement and rechecks
     taskRoleArn: "arn:aws:iam::123456789012:role/openapply-site-browser" };
   const scope = { candidateId, handoffId, siteHost, ownerTaskArn: taskArn };
   const intent = { ...scope, pk: `CANDIDATE#${candidateId}`, sk: `CONNECT#${handoffId}`, state: "pending" as const,
+    restoreFrom: { handoffId: sourceHandoffId, artifactId, revision: 1 },
     createdAtEpoch: epoch, expiresAtEpoch: epoch + 600, ttlEpoch: epoch + 86400, ownerRelayFingerprint: "fixture" };
   const requireStoppedReplacement = vi.fn(async () => {});
   const binding = { session, sourceRunId, job, expectedFormUrl: formUrl, resumeSha256 };

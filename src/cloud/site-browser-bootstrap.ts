@@ -63,11 +63,13 @@ export async function registerSiteBrowserTask(event: {
     await ports.tasks.relayAddress(scope);
     if (request.kind === "restore-hosted-draft" || request.kind === "assert-hosted-restore") {
       if (!ports.hostedRestore || intent.siteHost === "site-browser-fixture.example.test"
-        || intent.ownerTaskArn !== taskArn || !intent.ownerRelayFingerprint) return result(403);
+        || intent.ownerTaskArn !== taskArn || !intent.ownerRelayFingerprint || !intent.restoreFrom) return result(403);
       const { binding, ports: trusted } = await ports.hostedRestore(scope);
-      if (binding.session.candidateId !== candidateId || binding.session.siteHost !== scope.siteHost) return result(403);
+      if (binding.session.candidateId !== candidateId || binding.session.siteHost !== scope.siteHost
+        || binding.session.artifactId !== intent.restoreFrom.artifactId
+        || binding.session.revision !== intent.restoreFrom.revision) return result(403);
       const { draft } = await authorizeHostedDraftRestore(binding, {
-        ...trusted, replacement: { scope, tasks: trusted.tasks },
+        ...trusted, replacement: { scope, tasks: trusted.tasks, sourceHandoffId: intent.restoreFrom.handoffId },
       });
       const body = JSON.stringify(draft);
       if (request.kind === "assert-hosted-restore") {

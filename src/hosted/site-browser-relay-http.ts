@@ -30,6 +30,7 @@ interface SiteBrowserRelayPorts {
     Promise<"available" | "unavailable" | "stopping" | { handoffId: string; restored: boolean }>;
   saveFixture?(candidateId: string, handoffId: string):
     Promise<{ state: "stopping" } | { state: "restarting"; handoffId: string }>;
+  saveHosted?: NonNullable<SiteBrowserRelayPorts["saveFixture"]>;
 }
 
 const responseHeaders = {
@@ -78,7 +79,7 @@ export async function handleSiteBrowserRelayHttp(request: Request, deps: {
   if ((!id.success && !sandbox) || (sandbox && !deps.ports.sandbox) || url.search || url.hash) return empty(404);
   const exactHandoffId = id.data ?? "";
   const readOnly = request.method === "GET";
-  if (saving && !deps.ports.saveFixture) return empty(404);
+  if (saving && !deps.ports.saveFixture && !deps.ports.saveHosted) return empty(404);
   if (saving && request.method !== "POST") return empty(405);
   if (!readOnly && request.method !== "POST") return empty(405);
   const origin = request.headers.get("origin");
@@ -120,9 +121,13 @@ export async function handleSiteBrowserRelayHttp(request: Request, deps: {
     try { input = await readInput(request); }
     catch { return empty(400); }
     if (saving) {
-      if (!z.strictObject({ acknowledgement: z.literal("Save fictional draft") }).safeParse(input).success) return empty(400);
+      const choice = z.strictObject({ acknowledgement: z.enum(["Save fictional draft", "Save hosted draft and restart"]) })
+        .safeParse(input);
+      if (!choice.success) return empty(400);
+      const save = choice.data.acknowledgement === "Save fictional draft" ? deps.ports.saveFixture : deps.ports.saveHosted;
+      if (!save) return empty(404);
       try {
-        const result = await deps.ports.saveFixture!(candidateId, exactHandoffId);
+        const result = await save(candidateId, exactHandoffId);
         return Response.json(result, { status: 202, headers: responseHeaders });
       } catch { return empty(503); }
     }

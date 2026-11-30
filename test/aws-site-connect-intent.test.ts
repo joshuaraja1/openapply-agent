@@ -47,6 +47,37 @@ describe("site connection intent", () => {
     expect(starts[1]).toEqual(starts[0]);
   });
 
+  it("reserves one successor only for the saved source and active artifact", async () => {
+    let row: Record<string, unknown> | undefined;
+    const send = vi.fn(async (command: unknown) => {
+      if (command instanceof GetCommand) return row ? { Item: row } : {};
+      if (!(command instanceof TransactWriteCommand)) throw new Error("Unexpected command");
+      const [deletion, source, session, replacement] = command.input.TransactItems ?? [];
+      expect(deletion?.ConditionCheck?.Key?.sk).toBe("DELETED");
+      expect(source?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({ ":saved": "saved", ":task": arn });
+      expect(session?.ConditionCheck?.ExpressionAttributeValues).toMatchObject({ ":artifact": artifact, ":revision": 2 });
+      if (row) throw new Error("already reserved");
+      row = replacement?.Put?.Item;
+      return {};
+    });
+    const siteHost = "jobs.example.com";
+    const artifact = "00000000-0000-4000-8000-000000000003";
+    const arn = "arn:aws:ecs:us-east-1:123456789012:task/reviewed/abc123";
+    const source = { pk: `CANDIDATE#${candidate}`, sk: `CONNECT#${handoff}`, candidateId: candidate,
+      handoffId: handoff, siteHost, state: "saved" as const, ownerTaskArn: arn, artifactId: artifact,
+      createdAtEpoch: now - 100, expiresAtEpoch: now + 500, ttlEpoch: now + 86300 };
+    const intents = new DynamoSiteConnectIntents({ send } as never,
+      "openapply-staging-site-sessions", "staging-ledger");
+    await expect(intents.beginSavedReplacement({ ...source, state: "saving" }, 2, now)).rejects.toThrow("unavailable");
+    const [first, repeat] = await Promise.all([
+      intents.beginSavedReplacement(source, 2, now), intents.beginSavedReplacement(source, 2, now + 1),
+    ]);
+    expect(first).toEqual(repeat);
+    expect(first.handoffId).not.toBe(handoff);
+    expect(first.restoreFrom).toEqual({ handoffId: handoff, artifactId: artifact, revision: 2 });
+    await expect(intents.beginSavedReplacement(source, 3, now)).rejects.toThrow("unavailable");
+  });
+
   it("checks candidate, handoff, host, one-time state and expiry on explicit consent", async () => {
     const send = vi.fn(async (_command: unknown) => ({}));
     const intents = new DynamoSiteConnectIntents({ send } as unknown as DynamoDBDocumentClient,

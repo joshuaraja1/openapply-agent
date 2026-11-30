@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand,
   type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
@@ -22,6 +22,8 @@ const rowSchema = z.strictObject({ pk: z.string(), sk: z.string(),
   capturePublicKey: z.string().optional(),
   captureNonce: z.string().optional(), consentedAtEpoch: z.number().int().positive().optional(),
   artifactId: uuid.optional(), savedAtEpoch: z.number().int().positive().optional(),
+  restoreFrom: z.strictObject({ handoffId: uuid, artifactId: uuid,
+    revision: z.number().int().positive() }).optional(),
   lifecycleState: z.literal("SAVING").optional(),
   lifecycleDueEpoch: z.number().int().positive().optional() });
 export type SiteConnectIntent = z.infer<typeof rowSchema>;
@@ -100,6 +102,7 @@ export class DynamoSiteConnectIntents {
     const row = rowSchema.parse(raw);
     if (row.pk !== lookup.pk || row.sk !== lookup.sk || row.candidateId !== candidateId
       || row.handoffId !== handoffId || canonicalSiteHost(row.siteHost) !== row.siteHost
+      || (row.restoreFrom && row.restoreFrom.handoffId === handoffId)
       || row.expiresAtEpoch <= row.createdAtEpoch
       || row.expiresAtEpoch - row.createdAtEpoch !== 600
       || row.ttlEpoch < row.expiresAtEpoch
@@ -131,6 +134,59 @@ export class DynamoSiteConnectIntents {
       throw new Error("Site connection intent is invalid");
     }
     return row;
+  }
+
+  /** Reserve exactly one successor after Save has confirmed the old task
+   * stopped. Retries use the same handoff and ECS idempotency token. */
+  async beginSavedReplacement(source: SiteConnectIntent, revision: number,
+    nowEpoch = Math.floor(Date.now() / 1000)): Promise<SiteConnectIntent> {
+    if (!this.deletionTable || source.state !== "saved" || !source.artifactId || !source.ownerTaskArn
+      || source.restoreFrom || !Number.isSafeInteger(revision) || revision < 1
+      || !Number.isSafeInteger(nowEpoch) || nowEpoch < 1) {
+      throw new Error("Saved browser replacement is unavailable");
+    }
+    const binding = { handoffId: source.handoffId, artifactId: source.artifactId, revision };
+    const hash = createHash("sha256").update("openapply-hosted-draft-replacement-v1\0")
+      .update(JSON.stringify([source.candidateId, source.siteHost, binding.handoffId, binding.artifactId])).digest("hex");
+    const handoffId = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+    const lookup = key(source.candidateId, handoffId);
+    const host = canonicalSiteHost(source.siteHost);
+    const existing = async () => {
+      const row = await this.read(source.candidateId, handoffId);
+      if (row && (row.siteHost !== host || row.state !== "pending" || row.expiresAtEpoch <= nowEpoch
+        || row.restoreFrom?.handoffId !== binding.handoffId || row.restoreFrom.artifactId !== binding.artifactId
+        || row.restoreFrom.revision !== revision)) throw new Error("Saved browser successor is unavailable");
+      return row;
+    };
+    const prior = await existing();
+    if (prior) return prior;
+    try {
+      await this.db.send(new TransactWriteCommand({ TransactItems: [
+        { ConditionCheck: { TableName: this.deletionTable, Key: { pk: lookup.pk, sk: "DELETED" },
+          ConditionExpression: "attribute_not_exists(pk)" } },
+        { ConditionCheck: { TableName: this.table, Key: key(source.candidateId, source.handoffId),
+          ConditionExpression: "#state=:saved AND artifactId=:artifact AND ownerTaskArn=:task AND siteHost=:host",
+          ExpressionAttributeNames: { "#state": "state" },
+          ExpressionAttributeValues: { ":saved": "saved", ":artifact": binding.artifactId,
+            ":task": source.ownerTaskArn, ":host": host } } },
+        { ConditionCheck: { TableName: this.table, Key: { pk: lookup.pk, sk: `SITE#${host}` },
+          ConditionExpression: "#state=:active AND artifactId=:artifact AND revision=:revision AND expiresAtEpoch>:now",
+          ExpressionAttributeNames: { "#state": "state" },
+          ExpressionAttributeValues: { ":active": "active", ":artifact": binding.artifactId,
+            ":revision": revision, ":now": nowEpoch } } },
+        { Put: { TableName: this.table, Item: { ...lookup, candidateId: source.candidateId, handoffId,
+          siteHost: host, state: "pending", restoreFrom: binding, createdAtEpoch: nowEpoch,
+          expiresAtEpoch: nowEpoch + 600, ttlEpoch: nowEpoch + 86400 },
+        ConditionExpression: "attribute_not_exists(pk)" } },
+      ] }));
+    } catch (error) {
+      const raced = await existing();
+      if (raced) return raced;
+      throw error;
+    }
+    const created = await existing();
+    if (!created) throw new Error("Saved browser successor could not be confirmed");
+    return created;
   }
 
   /** A trusted launcher binds the exact ECS task before the job seeker can
