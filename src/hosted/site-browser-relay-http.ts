@@ -26,6 +26,8 @@ interface SiteBrowserRelayPorts {
   /** Deliver to the exact private task, which must also authorize the command. */
   screen(scope: SiteBrowserRelayScope): Promise<Uint8Array>;
   input(scope: SiteBrowserRelayScope, command: SiteBrowserInput): Promise<void>;
+  sandbox?(candidateId: string, launch: boolean):
+    Promise<"available" | "unavailable" | "stopping" | { handoffId: string; restored: boolean }>;
   saveFixture?(candidateId: string, handoffId: string):
     Promise<{ state: "stopping" } | { state: "restarting"; handoffId: string }>;
 }
@@ -69,11 +71,12 @@ export async function handleSiteBrowserRelayHttp(request: Request, deps: {
   ports: SiteBrowserRelayPorts; nowEpoch?: () => number;
 }): Promise<Response> {
   const url = new URL(request.url);
+  const sandbox = url.pathname === "/api/site-browser-sandbox";
   const route = handoffPath.exec(url.pathname);
   const id = handoffId.safeParse(route?.[1]);
   const saving = route?.[2] === "/save";
-  if (!id.success || url.search || url.hash) return empty(404);
-  const exactHandoffId = id.data;
+  if ((!id.success && !sandbox) || (sandbox && !deps.ports.sandbox) || url.search || url.hash) return empty(404);
+  const exactHandoffId = id.data ?? "";
   const readOnly = request.method === "GET";
   if (saving && !deps.ports.saveFixture) return empty(404);
   if (saving && request.method !== "POST") return empty(405);
@@ -87,6 +90,20 @@ export async function handleSiteBrowserRelayHttp(request: Request, deps: {
   let candidateId: string;
   try { candidateId = candidateIdForSubject(deps.issuer, await deps.verifySubject(token)); }
   catch { return empty(401); }
+  if (sandbox) {
+    if (!readOnly) {
+      if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") ?? "")) return empty(415);
+      try { z.strictObject({}).parse(await readInput(request)); }
+      catch { return empty(400); }
+    }
+    try {
+      const result = await deps.ports.sandbox!(candidateId, !readOnly);
+      if (result === "unavailable") return empty(404);
+      if (result === "available") return empty(204);
+      return Response.json(result === "stopping" ? { state: "stopping" } : result,
+        { status: 202, headers: responseHeaders });
+    } catch { return empty(503); }
+  }
   const currentEpoch = deps.nowEpoch ?? (() => Math.floor(Date.now() / 1000));
   async function activeOwner() {
     const intent = await deps.ports.readOwner(candidateId, exactHandoffId);

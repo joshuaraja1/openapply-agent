@@ -17,6 +17,10 @@ Parameters:
   FixtureCandidateId:
     Type: String
     AllowedPattern: '[a-f0-9-]{36}'
+  FixtureSandboxId:
+    Type: String
+    Default: ''
+    AllowedPattern: '([a-f0-9-]{36})?'
   CognitoIssuer: { Type: String }
   CognitoClientId: { Type: String }
   CognitoJwksUrl: { Type: String }
@@ -109,6 +113,7 @@ Resources:
           COGNITO_CLIENT_ID: !Ref CognitoClientId
           COGNITO_JWKS_URL: !Ref CognitoJwksUrl
           FIXTURE_CANDIDATE_ID: !Ref FixtureCandidateId
+          FIXTURE_SANDBOX_ID: !Ref FixtureSandboxId
           RUN_LEDGER_TABLE: !Ref RunLedgerName
           SITE_BROWSER_TABLE: !Ref RegistryName
           SITE_BROWSER_CLUSTER: !Ref ClusterArn
@@ -146,6 +151,25 @@ Resources:
       ApiId: !Ref RelayApi
       RouteKey: 'POST /api/site-browser/{handoffId}/save'
       Target: !Sub 'integrations/${RelayIntegration}'
+  SandboxRead:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref RelayApi
+      RouteKey: 'GET /api/site-browser-sandbox'
+      Target: !Sub 'integrations/${RelayIntegration}'
+  SandboxStart:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref RelayApi
+      RouteKey: 'POST /api/site-browser-sandbox'
+      Target: !Sub 'integrations/${RelayIntegration}'
+  SandboxInvoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref RelayFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RelayApi}/*/*/api/site-browser-sandbox'
   RelayInvoke:
     Type: AWS::Lambda::Permission
     Properties:

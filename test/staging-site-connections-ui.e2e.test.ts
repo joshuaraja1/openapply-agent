@@ -69,12 +69,10 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("staging site connect
           if (new Headers(init?.headers).get("authorization") !== "Bearer signed.in.token") {
             return new Response(null, { status: 401 });
           }
-          if (url === "/api/candidates/site-connections") {
-            return Response.json({ supportedSites: [{ name: "Sandbox", host: "site-browser-fixture.example.test" }],
-              connections: [] });
-          }
-          if (url === "/api/candidates/site-connections/connect") {
-            return Response.json({ handoffPath: "/site-connect/00000000-0000-4000-8000-000000000123" });
+          if (url === "/api/site-browser-sandbox") {
+            return init?.method === "POST"
+              ? Response.json({ handoffId: "00000000-0000-4000-8000-000000000123", restored: false }, { status: 202 })
+              : new Response(null, { status: 204 });
           }
           if (String(url).endsWith("/save")) {
             return Response.json(++saves === 1 ? { state: "stopping" }
@@ -92,15 +90,14 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("staging site connect
         };
       });
       await page.addScriptTag({ type: "module", content:
-        `${source}\nattachSiteConnections({ getIdToken: () => "signed.in.token" }, true);` });
-      await page.locator("#site-connections-choice").selectOption("site-browser-fixture.example.test");
-      await page.getByRole("button", { name: "Connect site" }).click();
+        `${source}\nattachSiteBrowserSandbox({ getIdToken: () => "signed.in.token" });` });
+      await page.getByRole("button", { name: "Open sandbox" }).click();
       await page.getByText("Private browser ready for site-browser-fixture.example.test.").waitFor();
       const screen = page.locator("#site-browser-screen");
       await screen.focus();
       await screen.press("X");
       await screen.press("Y");
-      await page.getByRole("button", { name: "Save site session" }).click();
+      await page.getByRole("button", { name: "Save and restart" }).click();
       await page.getByText("Draft saved. Waiting for the browser to restart…").waitFor();
       await page.waitForFunction(() =>
         (window as unknown as { relayCalls: Array<{ url: string }> }).relayCalls.some(call =>
@@ -112,6 +109,8 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("staging site connect
         { kind: "text", text: "X" }, { kind: "text", text: "Y" },
         { acknowledgement: "Save fictional draft" }, { acknowledgement: "Save fictional draft" },
       ]);
+      await page.getByText("Saved draft restored in a new cloud browser.").waitFor();
+      expect(await page.getByRole("button", { name: "Save and restart" }).isDisabled()).toBe(true);
       expect(page.url()).toBe("about:blank");
     } finally { await browser.close(); }
   });

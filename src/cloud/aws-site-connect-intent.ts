@@ -63,6 +63,35 @@ export class DynamoSiteConnectIntents {
     return handoffId;
   }
 
+  /** A staging sandbox admission has one server-configured ID. Concurrent
+   * clicks converge on the same intent and never allocate a second slot. */
+  async beginSandbox(candidateId: string, handoffId: string, siteHost: string,
+    nowEpoch = Math.floor(Date.now() / 1000)): Promise<SiteConnectIntent> {
+    if (!this.deletionTable || !Number.isSafeInteger(nowEpoch) || nowEpoch < 1) {
+      throw new Error("Sandbox admission is unavailable");
+    }
+    const host = canonicalSiteHost(siteHost);
+    const lookup = key(candidateId, handoffId);
+    const existing = await this.read(candidateId, handoffId);
+    if (existing && existing.siteHost === host) return existing;
+    try {
+      await this.db.send(new TransactWriteCommand({ TransactItems: [
+        { ConditionCheck: { TableName: this.deletionTable, Key: { pk: lookup.pk, sk: "DELETED" },
+          ConditionExpression: "attribute_not_exists(pk)" } },
+        { Put: { TableName: this.table, Item: { ...lookup, candidateId, handoffId, siteHost: host,
+          state: "pending", createdAtEpoch: nowEpoch, expiresAtEpoch: nowEpoch + 600, ttlEpoch: nowEpoch + 86400 },
+        ConditionExpression: "attribute_not_exists(pk)" } },
+      ] }));
+    } catch (error) {
+      const current = await this.read(candidateId, handoffId);
+      if (current?.siteHost === host) return current;
+      throw error;
+    }
+    const created = await this.read(candidateId, handoffId);
+    if (!created || created.siteHost !== host) throw new Error("Sandbox admission could not be confirmed");
+    return created;
+  }
+
   async read(candidateId: string, handoffId: string): Promise<SiteConnectIntent | null> {
     const lookup = key(candidateId, handoffId);
     const raw = (await this.db.send(new GetCommand({ TableName: this.table,

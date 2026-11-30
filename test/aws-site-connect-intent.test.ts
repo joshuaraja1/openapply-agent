@@ -27,6 +27,26 @@ describe("site connection intent", () => {
     expect(JSON.stringify(command.input.Item)).not.toMatch(/cookie|password|browserState/i);
   });
 
+  it("keeps concurrent sandbox starts on one deletion-fenced intent", async () => {
+    let row: Record<string, unknown> | undefined;
+    const send = vi.fn(async (command: unknown) => {
+      if (command instanceof GetCommand) return row ? { Item: row } : {};
+      if (!(command instanceof TransactWriteCommand)) throw new Error("Unexpected command");
+      const [fence, write] = command.input.TransactItems ?? [];
+      expect(fence?.ConditionCheck).toMatchObject({ TableName: "staging-ledger",
+        Key: { pk: `CANDIDATE#${candidate}`, sk: "DELETED" } });
+      if (row) throw new Error("already created");
+      row = write?.Put?.Item;
+      return {};
+    });
+    const intents = new DynamoSiteConnectIntents({ send } as never,
+      "openapply-staging-site-sessions", "staging-ledger");
+    const starts = await Promise.all([intents.beginSandbox(candidate, handoff, "jobs.example.test", now),
+      intents.beginSandbox(candidate, handoff, "jobs.example.test", now)]);
+    expect(starts[0]).toMatchObject({ handoffId: handoff, expiresAtEpoch: now + 600 });
+    expect(starts[1]).toEqual(starts[0]);
+  });
+
   it("checks candidate, handoff, host, one-time state and expiry on explicit consent", async () => {
     const send = vi.fn(async (_command: unknown) => ({}));
     const intents = new DynamoSiteConnectIntents({ send } as unknown as DynamoDBDocumentClient,

@@ -18,6 +18,8 @@ export function createAwsSiteBrowserRelay(deps: {
   tls: Pick<ConnectionOptions, "key" | "cert" | "ca">;
   serverName: string;
   port: number;
+  sandbox?(candidateId: string, launch: boolean):
+    Promise<"available" | "unavailable" | "stopping" | { handoffId: string; restored: boolean }>;
   saveFixture?(candidateId: string, handoffId: string,
     capture: (scope: SiteBrowserRelayScope) => Promise<string>):
       Promise<{ state: "stopping" } | { state: "restarting"; handoffId: string }>;
@@ -43,7 +45,7 @@ export function createAwsSiteBrowserRelay(deps: {
   });
   return (request: Request) => handleSiteBrowserRelayHttp(request, {
     appOrigin: deps.appOrigin, issuer: deps.issuer, verifySubject: deps.verifySubject,
-    ports: { ...privateRelay, readOwner, ...(deps.saveFixture ? {
+    ports: { ...privateRelay, readOwner, ...(deps.sandbox ? { sandbox: deps.sandbox } : {}), ...(deps.saveFixture ? {
       saveFixture: (candidateId: string, handoffId: string) =>
         deps.saveFixture!(candidateId, handoffId, privateRelay.fixtureDraft),
     } : {}) },

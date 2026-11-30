@@ -155,6 +155,52 @@ export function attachSiteConnections(auth, relayEnabled = false) {
   void load();
 }
 
+export async function attachSiteBrowserSandbox(auth) {
+  const section = document.querySelector('#site-browser-sandbox');
+  const status = document.querySelector('#site-browser-sandbox-status');
+  const button = document.querySelector('#site-browser-sandbox-open');
+  const route = '/api/site-browser-sandbox';
+  function token() {
+    const value = auth.getIdToken();
+    if (!value) throw new Error('Sign in again to continue.');
+    return value;
+  }
+  try {
+    const response = await fetch(route, { cache: 'no-store', signal: AbortSignal.timeout(12000),
+      headers: { Authorization: `Bearer ${token()}` } });
+    if (response.status !== 204) return;
+  } catch { return; }
+  section.append(document.querySelector('#site-browser'));
+  const relay = attachPrivateBrowserView(token);
+  section.hidden = false;
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    status.textContent = 'Starting the sandbox…';
+    try {
+      const deadline = Date.now() + 180_000;
+      while (Date.now() < deadline) {
+        const response = await fetch(route, { method: 'POST', cache: 'no-store',
+          signal: AbortSignal.timeout(12000), headers: { Authorization: `Bearer ${token()}`,
+            'Content-Type': 'application/json' }, body: '{}' });
+        if (response.status !== 202) throw new Error();
+        const result = await response.json();
+        if (uuid.test(result.handoffId) && typeof result.restored === 'boolean') {
+          relay.open(result.handoffId, 'site-browser-fixture.example.test', result.restored);
+          status.textContent = '';
+          button.textContent = 'Reopen sandbox';
+          return;
+        }
+        if (result.state !== 'stopping') throw new Error();
+        status.textContent = 'Waiting for the browser to restart…';
+        await new Promise(resolve => setTimeout(resolve, 2000));
+      }
+      throw new Error();
+    } catch {
+      status.textContent = 'The sandbox could not open. Sign in again or try reopening it.';
+    } finally { button.disabled = false; }
+  });
+}
+
 function attachPrivateBrowserView(token) {
   const view = document.querySelector('#site-browser');
   const screen = document.querySelector('#site-browser-screen');
@@ -204,8 +250,9 @@ function attachPrivateBrowserView(token) {
         screen.height = frame.height;
         context.drawImage(frame, 0, 0);
         screen.hidden = false;
-        save.disabled = false;
-        if (!sending) status.textContent = session.ready ? '' : `Private browser ready for ${session.host}.`;
+        save.disabled = session.restored;
+        if (!sending) status.textContent = session.restored ? 'Saved draft restored in a new cloud browser.'
+          : session.ready ? '' : `Private browser ready for ${session.host}.`;
         session.ready = true;
       } finally { frame.close(); }
     } catch {
@@ -269,7 +316,7 @@ function attachPrivateBrowserView(token) {
   document.querySelector('#site-browser-close').addEventListener('click', clearView);
   save.addEventListener('click', async () => {
     const session = active;
-    if (!session || session.saving || screen.hidden) return;
+    if (!session || session.saving || session.restored || screen.hidden) return;
     session.saving = true;
     save.disabled = true;
     screen.hidden = true;
@@ -287,7 +334,7 @@ function attachPrivateBrowserView(token) {
           if (response.status !== 202) throw new Error();
           const result = await response.json();
           if (result.state === 'restarting' && uuid.test(result.handoffId)) {
-            open(result.handoffId, session.host);
+            open(result.handoffId, session.host, true);
             return;
           }
           if (result.state !== 'stopping') throw new Error();
@@ -310,11 +357,12 @@ function attachPrivateBrowserView(token) {
     }
   });
   window.addEventListener('pagehide', clearView);
-  function open(id, host) {
+  function open(id, host, restored = false) {
     clearView();
     const session = { id, host, path: `/api/site-browser/${id}`, abort: new AbortController(),
-      input: Promise.resolve(), queued: 0, saving: false, ready: false };
+      input: Promise.resolve(), queued: 0, saving: false, ready: false, restored };
     active = session;
+    save.textContent = host === 'site-browser-fixture.example.test' ? 'Save and restart' : 'Save site session';
     view.hidden = false;
     status.textContent = `Opening ${host}…`;
     void refresh(session);

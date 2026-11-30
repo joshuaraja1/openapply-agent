@@ -30,7 +30,8 @@ const worker = {
       const jobs = url.pathname === '/api/jobs/matches';
       const savedJobs = url.pathname === '/api/jobs/saved';
       const jobChoice = url.pathname === '/api/jobs/choice';
-      const siteBrowser = siteBrowserPath.test(url.pathname);
+      const siteBrowserSandbox = url.pathname === '/api/site-browser-sandbox';
+      const siteBrowser = siteBrowserSandbox || siteBrowserPath.test(url.pathname);
       const siteBrowserSave = siteBrowser && url.pathname.endsWith('/save');
       if (siteBrowser && (env.SITE_BROWSER_RELAY_ENABLED !== 'true'
         || (siteBrowserSave && request.method !== 'POST'))) {
@@ -179,13 +180,13 @@ const worker = {
             await response.body?.cancel();
             return new Response(null, { status: response.status, headers: securityHeaders });
           }
-          if (siteBrowserSave && response.status === 202
+          if ((siteBrowserSave || siteBrowserSandbox) && response.status === 202
             && response.headers.get('content-type')?.startsWith('application/json')) {
             return new Response(response.body, { status: 202, headers: {
               ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8',
             } });
           }
-          if (!readOnly && response.status === 204) {
+          if ((!readOnly || siteBrowserSandbox) && response.status === 204) {
             return new Response(null, { status: 204, headers: securityHeaders });
           }
           if (readOnly && response.status === 200 && response.headers.get('content-type') === 'image/jpeg') {

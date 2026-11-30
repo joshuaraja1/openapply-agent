@@ -8,7 +8,7 @@ import { attachJobMatches } from '/jobs.js';
 import { attachSavedJobs } from '/saved-jobs.js';
 import { attachApplicationHandoffs } from '/handoffs.js';
 import { attachApplicationBoard } from '/application-board.js';
-import { attachSiteConnections } from '/site-connections.js';
+import { attachSiteBrowserSandbox, attachSiteConnections } from '/site-connections.js';
 import { attachDashboardShell } from '/dashboard-shell.js';
 
 const status = document.querySelector('#status');
@@ -72,6 +72,7 @@ try {
       if (config.deletionEnabled === true) attachCandidateDeletion(auth);
       if (config.voiceEnabled === true) attachVoiceControls(auth);
       attachDashboardShell();
+      if (config.siteBrowserSandboxEnabled === true) void attachSiteBrowserSandbox(auth);
     } catch {
       status.textContent = 'Sign-in failed or expired. Please try again.';
       signIn.hidden = false;
