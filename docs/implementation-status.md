@@ -24,6 +24,8 @@ The architecture document's Temporal/PostgreSQL/Next.js/Docker Compose stack is 
 
 ## Phase progress
 
+- A paused active preview can now be stopped by the Fargate sweeper in code. The slot stays reserved until ECS confirms the stop. The existing reconciliation path can requeue a run without submission intent, and the durable pause holds it until resume. This restarts preparation from approved inputs and does not restore an open browser checkpoint. It is undeployed and has only mocked ECS coverage.
+
 - The hosted dispatch API supports an optional exact run ID in code. It can pause a queued application before a browser reservation and resume it using its control revision. Scheduler and submit-intent checks now honor both account and run controls. The change has not been deployed. The dashboard can select a queued application and route audio and keyboard commands to that exact run when run voice is enabled. Active browser checkpointing, follow-up search context, and the actual two-task restart drill remain outstanding.
 
 - Issue #481 has a staging scheduler read and a transactional submit-intent check for a candidate's DynamoDB dispatch control. Existing accounts without a control record remain eligible. The journal test proves pause blocks a new intent and resume preserves duplicate protection across journal instances. The signed-in writer and hosted voice controls were deployed to staging and passed disposable-account voice pause and resume tests with MP4 and WebM. The Fargate replacement test and production rollout remain outstanding. See [staging voice control](staging-voice-control.md).

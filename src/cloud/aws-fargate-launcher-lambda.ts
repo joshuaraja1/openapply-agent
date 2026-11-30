@@ -135,8 +135,10 @@ async function sweepHandler(config: FargateLaunchConfig) {
   const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
   const store = new DynamoFargateLaunchStore(db, config.ledgerTable);
   const ecs = new ECSClient({});
+  const dispatchStore = new DynamoApplicationDispatchStore(db, config.ledgerTable);
   const activeSlots = await store.readActiveSlots(32);
   const sweep = await Promise.all(activeSlots.map(slot => sweepFargateSlot(config, { store, ecs,
+    shouldPausePreview: (candidateId, runId) => dispatchStore.isRunPaused(candidateId, runId),
     async onStopped(candidateId, runId, generation) {
       const outcome = await reconcileStoppedDispatch(candidateId, runId, generation, {
         dispatch: new DynamoApplicationDispatchStore(db, config.ledgerTable),
@@ -151,7 +153,6 @@ async function sweepHandler(config: FargateLaunchConfig) {
     const eligible = authorization(db, config.ledgerTable);
     const authorizeLaunch = queuedAuthorization(db, config.ledgerTable, eligible);
     const dispatch: string[] = [];
-    const dispatchStore = new DynamoApplicationDispatchStore(db, config.ledgerTable);
     for (let index = 0; index < (config.maxConcurrentTasks ?? 1); index++) {
       const outcome = await dispatchOnePendingApplication({
         store: dispatchStore,

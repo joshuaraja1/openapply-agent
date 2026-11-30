@@ -57,7 +57,11 @@ export class DynamoApplicationDispatchStore {
     const result = await this.db.send(new GetCommand({ TableName: this.table,
       Key: { pk, sk: "DISPATCH_CONTROL" }, ConsistentRead: true }));
     if (result.Item && result.Item.paused !== false) return true;
-    if (!runId) return false;
+    return runId ? this.isRunPaused(candidateId, runId) : false;
+  }
+
+  async isRunPaused(candidateId: string, runId: string): Promise<boolean> {
+    const pk = `CANDIDATE#${uuid.parse(candidateId)}`;
     const run = await this.db.send(new GetCommand({ TableName: this.table,
       Key: { pk, sk: `DISPATCH_CONTROL#${uuid.parse(runId)}` }, ConsistentRead: true }));
     return run.Item !== undefined && run.Item.paused !== false;
