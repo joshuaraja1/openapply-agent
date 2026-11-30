@@ -1,4 +1,7 @@
-import { captureHostedDraftCheckpoint } from "../src/browser/hosted-draft-checkpoint.js";
+import { generateKeyPairSync } from "node:crypto";
+import { captureHostedSiteOwner } from "../src/browser/hosted-site-owner-capture.js";
+import type { SiteConnectIntent } from "../src/cloud/aws-site-connect-intent.js";
+import { verifySiteCaptureProof } from "../src/cloud/site-capture-attestation.js";
 import { AgentBrowser } from "../src/browser/actions.js";
 import { captureApprovedHandoffTextEdits } from "../src/cloud/handoff-text-edits.js";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -95,10 +98,34 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")("read-only hosted hand
         if (!answer) throw new Error("Fixture answer field is missing");
         const edited = await browser.act(answer.ref, "fill", "Fictional unsaved answer");
         expect(captureApprovedHandoffTextEdits(baseline, edited, []).textEdits).toEqual([]);
-        checkpoint = await captureHostedDraftCheckpoint({ context: owner.context,
-          baseline, edited, approvedNames: ["answer"], expectedFormUrl: formUrl,
-          binding: { candidateId, runId, job, resumeSha256: "a".repeat(64) },
-        });
+        const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+        const handoffId = "00000000-0000-4000-8000-000000000003";
+        const createdAtEpoch = Math.floor(Date.now() / 1000);
+        const scope = { candidateId, handoffId, siteHost: expected.employerHost,
+          ownerTaskArn: "arn:aws:ecs:us-east-1:123456789012:task/fixture/abc123",
+          capturePublicKey: publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
+          captureNonce: "1".repeat(64),
+        };
+        const intent: SiteConnectIntent = { ...scope,
+          pk: `CANDIDATE#${candidateId}`, sk: `CONNECT#${handoffId}`, state: "consented",
+          createdAtEpoch, expiresAtEpoch: createdAtEpoch + 600,
+          ttlEpoch: createdAtEpoch + 86400,
+        };
+        const captureInput = {
+          owner: scope, privateKey, requireConsentedOwner: async () => intent,
+          context: owner.context, browser, draft: { baseline, approvedNames: ["answer"],
+            expectedFormUrl: formUrl, binding: { runId, job, resumeSha256: "a".repeat(64) } },
+        };
+        let consentChecks = 0;
+        await expect(captureHostedSiteOwner({ ...captureInput, requireConsentedOwner: async () =>
+          ++consentChecks === 1 ? intent : { ...intent, ownerTaskArn: intent.ownerTaskArn + "changed" },
+        })).rejects.toThrow("consent is unavailable");
+        const { draftCheckpoint, siteCapture } = await captureHostedSiteOwner(captureInput);
+        expect(siteCapture.browserState).toEqual(draftCheckpoint.browserState);
+        expect(() => verifySiteCaptureProof(siteCapture, { candidateId, handoffId, siteHost: intent.siteHost,
+          taskArn: scope.ownerTaskArn, publicKey: scope.capturePublicKey, nonce: scope.captureNonce,
+        })).not.toThrow();
+        checkpoint = draftCheckpoint;
       } finally { await owner.close(); }
       const restored = await inspectReadOnlyHandoff({ state: checkpoint, expected,
         privateBrowserDirectory: join(root, "replacement") }, launch);

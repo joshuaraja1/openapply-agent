@@ -24,7 +24,7 @@ The architecture document's Temporal/PostgreSQL/Next.js/Docker Compose stack is 
 
 ## Phase progress
 
-- The draft checkpoint helper captures exact-host browser state and explicitly approved unsaved text edits bound to the posting, run, and form manifest. A local Chromium test captures a fictional session cookie and a real text edit, closes the owner browser, restores both in a fresh browser, and rejects replay when the form changes. The helper is not called by a hosted sign-in task. The private interactive sign-in route, deployment, and two-task authenticated session restore remain open.
+- The private browser-owner capture operation checks the exact task and consent before and after capture, signs the exact-host session, and produces a run-scoped checkpoint for approved unsaved text. Local Chromium tests restore the fictional cookie and edit in a fresh browser and reject changed consent or a changed form. Staging still needs an authenticated live browser relay, owner-task launch and stop wiring, and a private task-to-broker path for the signed session and run checkpoint. The staging sign-in and two-task authenticated restore are pending.
 
 - A linked replacement preview can now read the encrypted handoff through its lease-scoped broker, verify the posting and checkpoint age, recheck submit intent, and reopen the saved requisition step using newly reviewed profile answers. This does not replay the old login or unsaved field edits. The change is undeployed and has not been proven across live ECS tasks.
 
