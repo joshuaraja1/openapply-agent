@@ -1,3 +1,4 @@
+import { attachVoiceControls } from '/voice-controls.js';
 import { createCognitoBrowserAuth } from '/cognito-browser-auth.js';
 import { stripeTestCheckoutUrl } from '/checkout-url.mjs';
 import { attachCandidateSetup } from '/onboarding.js';
@@ -69,6 +70,7 @@ try {
         attachApplicationHandoffs(auth);
       if (config.siteConnectionsEnabled === true) attachSiteConnections(auth);
       if (config.deletionEnabled === true) attachCandidateDeletion(auth);
+      if (config.voiceEnabled === true) attachVoiceControls(auth);
       attachDashboardShell();
     } catch {
       status.textContent = 'Sign-in failed or expired. Please try again.';

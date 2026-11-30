@@ -1,3 +1,5 @@
+import { transcribeDispatchCommand } from './voice.mjs';
+
 const securityHeaders = {
   'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' https://*.amazoncognito.com; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
   'Referrer-Policy': 'no-referrer',
@@ -5,9 +7,10 @@ const securityHeaders = {
   'Cache-Control': 'no-store',
 };
 
-export default {
+const worker = {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === '/api/voice/command') return transcribeDispatchCommand(request, env, securityHeaders, status => worker.fetch(status, env));
     if (url.pathname.startsWith('/api/')) {
       const onboarding = url.pathname === '/api/candidates/onboarding';
       const plan = url.pathname === '/api/candidates/plan';
@@ -182,3 +185,5 @@ export default {
     return new Response(asset.body, { status: asset.status, headers });
   },
 };
+
+export default worker;
