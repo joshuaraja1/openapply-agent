@@ -85,7 +85,10 @@ async function runAcl(path: string, action: "secure" | "assert" | "seal-inherite
     await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
       Buffer.from(aclScript, "utf16le").toString("base64")], {
       env,
-      timeout: 15_000, maxBuffer: 16_384,
+      // Hosted Windows runners can take more than 15 seconds to start PowerShell
+      // under concurrent jobs. Retain the fail-closed ACL check, with a bounded
+      // startup budget that fits the 120-second browser acceptance test.
+      timeout: 45_000, maxBuffer: 16_384,
     });
   } catch {
     throw new Error("Windows private path ACL is unsafe or could not be checked");
