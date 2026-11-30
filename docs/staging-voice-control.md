@@ -50,3 +50,26 @@ routes. Each test removed its control record and disposable Cognito identity.
 These tests exercised real cloud transcription and DynamoDB writes. They
 did not enqueue an application or replace an ECS task. The microphone UI and
 the two-task restart drill still need end-to-end verification.
+
+
+## Two-task fictional fixture
+
+The `fictional-replacement` browser task mode runs one application in two
+sequential tasks. Give both tasks a disposable shared directory mounted at the
+same absolute path through `OPENAPPLY_FIXTURE_SHARED_DIR`. Use a fresh directory
+for every drill. The shared files contain only a fictional PDF and SQLite
+journal. The journal uses rollback mode, and only one task should access it at
+a time.
+
+Set `OPENAPPLY_CLOUD_ACCEPTANCE_ONLY=1` and
+`OPENAPPLY_SUBMISSION_MODE=disabled` on both tasks. Start with
+`OPENAPPLY_FIXTURE_PHASE=park`. Wait for exit 0 and the `WAITING_HUMAN` record.
+Start a distinct task with `OPENAPPLY_FIXTURE_PHASE=resume` and the same mount.
+Require exit 0, a `SUBMITTED` record, one receipt, and one simulated submission
+request. Record both ECS task IDs before removing the fixture directory.
+
+The simulated employer runs on loopback inside each task. The replacement
+recreates the fixture employer draft and matches the saved PDF hash before
+completing the simulated intervention. This verifies workflow checkpoint
+transfer and does not exercise the hosted broker, browser cookie import, or
+the public employer submission path.

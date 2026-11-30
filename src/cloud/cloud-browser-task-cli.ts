@@ -33,6 +33,18 @@ export async function runCloudBrowserTask(): Promise<"smoke" | string> {
   const mode = process.env.OPENAPPLY_CLOUD_TASK_MODE ?? "smoke";
   if (mode === "smoke") { await runBrowserSmoke(); return "smoke"; }
   if (mode === "fixture") { await runSyntheticBrowserFixture(); return "fixture"; }
+  if (mode === "fictional-replacement") {
+    if (process.env.OPENAPPLY_CLOUD_ACCEPTANCE_ONLY !== "1"
+      || process.env.OPENAPPLY_SUBMISSION_MODE !== "disabled") {
+      throw new Error("Fictional replacement mode is disabled");
+    }
+    const phase = required("OPENAPPLY_FIXTURE_PHASE");
+    if (phase !== "park" && phase !== "resume") throw new Error("Invalid fictional replacement phase");
+    const { runReplacementFixture } = await import("../demo/replacement-fixture.js");
+    const result = await runReplacementFixture(required("OPENAPPLY_FIXTURE_SHARED_DIR"), phase);
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    return result.stage;
+  }
   if (mode === "fictional-acceptance") {
     if (process.env.OPENAPPLY_CLOUD_ACCEPTANCE_ONLY !== "1"
       || process.env.OPENAPPLY_SUBMISSION_MODE !== "disabled") {
