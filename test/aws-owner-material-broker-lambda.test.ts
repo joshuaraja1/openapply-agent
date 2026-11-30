@@ -35,6 +35,9 @@ const privatePem = privateKey.export({ type: "pkcs8", format: "pem" }).toString(
 const publicPem = publicKey.export({ type: "spki", format: "pem" }).toString();
 const secretArn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:openapply/staging/owner-material/key-a1b2c3";
 const config = { region: "us-east-1", ledgerTable: "openapply-staging-run-ledger",
+  kmsEndpointUrl: "https://vpce-a1b2c3-def.kms.us-east-1.vpce.amazonaws.com",
+  secretsEndpointUrl:
+    "https://vpce-d4e5f6-abc.secretsmanager.us-east-1.vpce.amazonaws.com",
   entitlementTable: "openapply-staging-entitlements", artifactBucket: "openapply-staging-artifacts",
   kmsKeyArn: "arn:aws:kms:us-east-1:123456789012:key/11111111-1111-4111-8111-111111111111",
   taskRoleArn: roleArn, reviewedTaskRoleArn: roleArn,
@@ -284,6 +287,9 @@ describe("disabled owner material Lambda route dispatch", () => {
       ENTITLEMENT_TABLE_NAME: config.entitlementTable,
       ARTIFACT_BUCKET_NAME: config.artifactBucket,
       ARTIFACT_KMS_KEY_ARN: config.kmsKeyArn,
+      BROKER_KMS_ENDPOINT_URL: "https://vpce-a1b2c3-def.kms.us-east-1.vpce.amazonaws.com",
+      BROKER_SECRETS_ENDPOINT_URL:
+        "https://vpce-d4e5f6-abc.secretsmanager.us-east-1.vpce.amazonaws.com",
       MATERIAL_TASK_ROLE_ARN: config.taskRoleArn,
       MATERIAL_TASK_DEFINITION_ARN: config.taskDefinitionArn,
       MATERIAL_CLUSTER_ARN: config.clusterArn,
@@ -293,6 +299,13 @@ describe("disabled owner material Lambda route dispatch", () => {
       REVIEWER_PUBLIC_KEYS_BASE64: Buffer.from(JSON.stringify({
         "reviewer-1": publicPem })).toString("base64") };
     expect(ownerMaterialLambdaConfig(env).ownerPublicKeyPem).toBe(publicPem);
+    expect(ownerMaterialLambdaConfig(env).kmsEndpointUrl)
+      .toBe("https://vpce-a1b2c3-def.kms.us-east-1.vpce.amazonaws.com");
+    expect(() => ownerMaterialLambdaConfig({ ...env,
+      BROKER_KMS_ENDPOINT_URL: "https://kms.us-east-1.amazonaws.com" })).toThrow();
+    expect(() => ownerMaterialLambdaConfig({ ...env,
+      BROKER_SECRETS_ENDPOINT_URL:
+        "https://vpce-d4e5f6-abc.secretsmanager.us-west-2.vpce.amazonaws.com" })).toThrow();
     expect(() => ownerMaterialLambdaConfig({ ...env,
       OPENAPPLY_OWNER_MATERIAL_BROKER_ENABLED: "0" })).toThrow();
     expect(() => ownerMaterialLambdaConfig({ ...env,

@@ -19,6 +19,8 @@ describe("disabled owner-material broker infrastructure skeleton", () => {
     expect(template).toContain("AllowedPattern: '^$|^sha256:[a-f0-9]{64}$'");
     expect(resource("MaterialTask")).toContain("${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/openapply-staging-browser@${ReviewedImageDigest}");
     expect(template).toContain("LambdaCodeObjectVersion");
+    expect(template).toContain("BROKER_KMS_ENDPOINT_URL: !Ref BrokerKmsEndpointUrl");
+    expect(template).toContain("BROKER_SECRETS_ENDPOINT_URL: !Ref BrokerSecretsEndpointUrl");
     expect(template).not.toContain("ReviewedLambdaZipSha256");
     expect(template).toContain("RuleCondition: !Equals [!Ref EnableOwnerMaterialBroker, 'true']");
     expect(template).toContain("OWNER_PUBLIC_KEY_PEM_BASE64: !Ref OwnerPublicKeyPemBase64");
@@ -39,6 +41,7 @@ describe("disabled owner-material broker infrastructure skeleton", () => {
     expect(taskPolicy).toContain("${ReviewedReadApiId}/staging/HEAD/greenhouse/*/*");
     expect(brokerRole).toContain("Resource: !Ref SigningSecretArn");
     expect(brokerRole).toContain("Resource: !Ref ArtifactKmsKeyArn");
+    expect(brokerRole).toContain("Action: dynamodb:DescribeEndpoints");
     expect(brokerRole).toContain("/${RunLedgerTableName}");
     expect(brokerRole).toContain("dynamodb:ConditionCheckItem");
     expect(brokerRole).not.toContain("dynamodb:TransactWriteItems");
