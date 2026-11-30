@@ -11,10 +11,12 @@ on:
       - "src/demo/**"
       - "src/auth/verification-service.ts"
       - "src/auth/gmail-watch*.ts"
+      - "src/browser/trusted-greenhouse-submit-bridge.ts"
       - "src/storage/**"
       - "test/*demo*"
       - "test/fixture-browser.e2e.test.ts"
       - "test/gmail-watch.test.ts"
+      - "test/trusted-greenhouse-submit-bridge.e2e.test.ts"
   push:
     branches: [main]
     paths:
@@ -26,10 +28,12 @@ on:
       - "src/demo/**"
       - "src/auth/verification-service.ts"
       - "src/auth/gmail-watch*.ts"
+      - "src/browser/trusted-greenhouse-submit-bridge.ts"
       - "src/storage/**"
       - "test/*demo*"
       - "test/fixture-browser.e2e.test.ts"
       - "test/gmail-watch.test.ts"
+      - "test/trusted-greenhouse-submit-bridge.e2e.test.ts"
 
 permissions:
   contents: read
@@ -61,6 +65,7 @@ jobs:
           test/local-demo-email-retry.test.ts
           test/verification-service.test.ts
           test/gmail-watch.test.ts
+          test/trusted-greenhouse-submit-bridge.e2e.test.ts
         env:
           OPENAPPLY_BROWSER_E2E: "1"
       - run: docker compose -f compose.demo.yaml build
