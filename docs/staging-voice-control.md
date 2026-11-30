@@ -96,3 +96,12 @@ journal, logged `SUBMITTED`, and reported one simulated submission request
 and receipt `FIX-97e3a06131ee`. Both tasks exited 0. This was the isolated
 fixture task definition. The hosted application worker and dashboard were
 outside this deployment.
+
+A second staging run built source `8525420` with CodeBuild
+`531d115a-e56c-4379-980a-85f397c9df85` and used a fresh EFS access point.
+Task `fbf168c1f59e4fa580fbd0c0bc91e8cc` saved the fictional Chromium
+session marker and parked. Task `7779d67b20cb4b979cf83674227a152d`
+restored the marker in a fresh Chromium process and logged one simulated
+submission with receipt `FIX-97e3a06131ee`. Both tasks exited 0. The marker
+is test data, and the simulated employer is local to each task. This does
+not exercise the real employer session or unsaved form edits.
