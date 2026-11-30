@@ -4,14 +4,20 @@ Description: Private staging CodeBuild project for an immutable OpenApply browse
 Parameters:
   SourceBucket:
     Type: String
+    AllowedPattern: '^openapply-staging-lambda-[0-9]{12}-us-east-1$'
   SourceKey:
     Type: String
+    AllowedPattern: '^browser-image/source-[a-f0-9]{40}-[a-f0-9]{64}[.]zip$'
   RepositoryName:
     Type: String
     Default: openapply-staging-browser
+    AllowedValues: [openapply-staging-browser]
   SourceRevision:
     Type: String
-    AllowedPattern: '^[a-f0-9]{7,40}$'
+    AllowedPattern: '^[a-f0-9]{40}$'
+  SourceSha256:
+    Type: String
+    AllowedPattern: '^[a-f0-9]{64}$'
 
 Resources:
   BuildLogGroup:
@@ -52,12 +58,32 @@ Resources:
     Type: AWS::CodeBuild::Project
     Properties:
       Name: openapply-staging-browser-image
-      Description: Builds a reviewed staging image from a pinned source archive.
+      Description: Builds a reviewed staging image from a hash-verified source archive.
       ServiceRole: !GetAtt BuildRole.Arn
       Source:
-        Type: S3
-        Location: !Sub '${SourceBucket}/${SourceKey}'
-        BuildSpec: deploy/aws/browser-image-buildspec.yml
+        Type: NO_SOURCE
+        # Build commands are stack-owned; the uploaded archive cannot replace them.
+        BuildSpec: !Sub |
+          version: 0.2
+          phases:
+            pre_build:
+              commands:
+                - test "${SourceBucket}" = "openapply-staging-lambda-${AWS::AccountId}-${AWS::Region}"
+                - test "${SourceKey}" = "browser-image/source-${SourceRevision}-${SourceSha256}.zip"
+                - aws s3api get-object --bucket "${SourceBucket}" --key "${SourceKey}" /tmp/openapply-browser-source.zip >/dev/null
+                - echo "${SourceSha256}  /tmp/openapply-browser-source.zip" | sha256sum -c -
+                - mkdir -p /tmp/openapply-verified-browser-source
+                - unzip -q /tmp/openapply-browser-source.zip -d /tmp/openapply-verified-browser-source
+                - test "$(cat /tmp/openapply-verified-browser-source/SOURCE_REVISION)" = "$SOURCE_REV"
+                - test -f /tmp/openapply-verified-browser-source/cloud/browser/Dockerfile
+                - aws ecr get-login-password | docker login --username AWS --password-stdin "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com"
+            build:
+              commands:
+                - docker build --pull --platform linux/amd64 -f /tmp/openapply-verified-browser-source/cloud/browser/Dockerfile -t "$REPOSITORY_URI:$SOURCE_REV" /tmp/openapply-verified-browser-source
+            post_build:
+              commands:
+                - docker push "$REPOSITORY_URI:$SOURCE_REV"
+                - aws ecr describe-images --repository-name "$REPOSITORY_NAME" --image-ids imageTag="$SOURCE_REV" --query 'imageDetails[0].imageDigest' --output text
       Artifacts: { Type: NO_ARTIFACTS }
       Environment:
         Type: LINUX_CONTAINER
@@ -67,6 +93,7 @@ Resources:
         PrivilegedMode: true
         EnvironmentVariables:
           - { Name: REPOSITORY_URI, Value: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${RepositoryName}' }
+          - { Name: REPOSITORY_NAME, Value: !Ref RepositoryName }
           - { Name: SOURCE_REV, Value: !Ref SourceRevision }
       LogsConfig:
         CloudWatchLogs:
