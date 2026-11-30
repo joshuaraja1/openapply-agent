@@ -7,6 +7,8 @@ const securityHeaders = {
   'Cache-Control': 'no-store',
 };
 
+const siteBrowserPath = /^\/api\/site-browser\/[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+
 const worker = {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -28,6 +30,10 @@ const worker = {
       const jobs = url.pathname === '/api/jobs/matches';
       const savedJobs = url.pathname === '/api/jobs/saved';
       const jobChoice = url.pathname === '/api/jobs/choice';
+      const siteBrowser = siteBrowserPath.test(url.pathname);
+      if (siteBrowser && (env.SITE_CONNECTIONS_ENABLED !== 'true' || env.SITE_BROWSER_RELAY_ENABLED !== 'true')) {
+        return new Response(null, { status: 404, headers: securityHeaders });
+      }
       const siteConnections = url.pathname === '/api/candidates/site-connections';
       const siteConnectionAction = url.pathname === '/api/candidates/site-connections/connect'
         || url.pathname === '/api/candidates/site-connections/disconnect'
@@ -59,17 +65,18 @@ const worker = {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }
       const readOnly = jobs || profiles || savedJobs || handoffs || board || siteConnections
-        || (questionApprovals && request.method === 'GET');
+        || ((questionApprovals || siteBrowser) && request.method === 'GET');
       if ((!onboarding && !plan && !profiles && !deletion && !runCreation && !reviewedRetry
         && !preintentRecovery && !handoffs && !board && !dispatchControl
         && !questionApprovals && !enqueue && !jobs && !savedJobs && !jobChoice
-        && !siteConnections && !siteConnectionAction
+        && !siteConnections && !siteConnectionAction && !siteBrowser
         && url.pathname !== '/api/billing/checkout')
-        || (questionApprovals ? !['GET', 'POST'].includes(request.method)
+        || ((questionApprovals || siteBrowser) ? !['GET', 'POST'].includes(request.method)
           : request.method !== (readOnly ? 'GET' : 'POST'))) {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }
-      const apiOrigin = onboarding || plan || profiles || deletion || jobs || savedJobs || jobChoice || questionApprovals
+      const apiOrigin = siteBrowser ? env.SITE_BROWSER_RELAY_API_ORIGIN
+        : onboarding || plan || profiles || deletion || jobs || savedJobs || jobChoice || questionApprovals
         || siteConnections || siteConnectionAction
         ? env.ONBOARDING_API_ORIGIN : env.AWS_API_ORIGIN;
       if (!apiOrigin) {
@@ -107,7 +114,7 @@ const worker = {
           && !/^[A-Za-z0-9_-]{24,2048}$/.test(url.searchParams.get('cursor') ?? '')))) {
         return new Response('Invalid cursor', { status: 400, headers: securityHeaders });
       }
-      if ((siteConnections || siteConnectionAction) && url.search) {
+      if ((siteConnections || siteConnectionAction || siteBrowser) && url.search) {
         return new Response('Invalid request', { status: 400, headers: securityHeaders });
       }
       if (questionApprovals) {
@@ -140,7 +147,7 @@ const worker = {
           if (done) break;
           size += value.byteLength;
           if (size > (onboarding ? 7_500_000 : questionApprovals ? 4096
-            : siteConnectionAction ? 512 : runCreation || reviewedRetry || preintentRecovery ? 2048 : 1024)) {
+            : siteBrowser ? 8192 : siteConnectionAction ? 512 : runCreation || reviewedRetry || preintentRecovery ? 2048 : 1024)) {
             await reader.cancel();
             return new Response('Request too large', { status: 413, headers: securityHeaders });
           }
@@ -164,6 +171,22 @@ const worker = {
         });
         if (response.status >= 300 && response.status < 400) {
           return new Response('Unexpected API redirect', { status: 502, headers: securityHeaders });
+        }
+        if (siteBrowser) {
+          if (response.status >= 400) {
+            await response.body?.cancel();
+            return new Response(null, { status: response.status, headers: securityHeaders });
+          }
+          if (!readOnly && response.status === 204) {
+            return new Response(null, { status: 204, headers: securityHeaders });
+          }
+          if (readOnly && response.status === 200 && response.headers.get('content-type') === 'image/jpeg') {
+            return new Response(response.body, { status: 200, headers: {
+              ...securityHeaders, 'Cache-Control': 'no-store, private', 'Content-Type': 'image/jpeg',
+            } });
+          }
+          await response.body?.cancel();
+          return new Response(null, { status: 502, headers: securityHeaders });
         }
         const headers = new Headers(securityHeaders);
         headers.set('Content-Type', 'application/json; charset=utf-8');

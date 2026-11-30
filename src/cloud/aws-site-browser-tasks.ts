@@ -1,0 +1,92 @@
+import { createHash } from "node:crypto";
+import { DescribeTasksCommand, ListTasksCommand, RunTaskCommand, StopTaskCommand,
+  type ECSClient, type Task } from "@aws-sdk/client-ecs";
+import type { SiteConnectIntent } from "./aws-site-connect-intent.js";
+import { canonicalSiteHost } from "./hosted-site-session.js";
+
+type SiteBrowserTaskConfig = {
+  clusterArn: string;
+  taskDefinitionArn: string;
+  privateSubnet: string;
+  securityGroup: string;
+};
+type HandoffScope = Pick<SiteConnectIntent, "candidateId" | "handoffId" | "siteHost" | "expiresAtEpoch">;
+
+export class AwsSiteBrowserTasks {
+  private readonly taskPrefix: string;
+
+  constructor(private readonly ecs: Pick<ECSClient, "send">, private readonly config: SiteBrowserTaskConfig) {
+    const cluster = /^(arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}):cluster\/([a-zA-Z0-9_-]+)$/.exec(config.clusterArn);
+    if (!cluster || !/^subnet-[a-f0-9]+$/.test(config.privateSubnet)
+      || !/^sg-[a-f0-9]+$/.test(config.securityGroup)
+      || !/^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task-definition\/[a-zA-Z0-9_-]+:[1-9][0-9]*$/.test(config.taskDefinitionArn)
+      || !config.taskDefinitionArn.startsWith(cluster[1] + ":task-definition/")) {
+      throw new Error("Invalid private browser task configuration");
+    }
+    this.taskPrefix = `${cluster[1]}:task/${cluster[2]}/`;
+  }
+
+  private startedBy(scope: HandoffScope): string {
+    return "sc-" + createHash("sha256")
+      .update(JSON.stringify([scope.candidateId, scope.handoffId, canonicalSiteHost(scope.siteHost)]))
+      .digest("hex").slice(0, 32);
+  }
+
+  private ownsTask(task: Task, scope: HandoffScope): boolean {
+    return !!task.taskArn?.startsWith(this.taskPrefix) && task.clusterArn === this.config.clusterArn
+      && task.taskDefinitionArn === this.config.taskDefinitionArn && task.startedBy === this.startedBy(scope);
+  }
+
+  /** The caller must check the account and reserve the exact intent first.
+   * Retrying the same handoff always sends the same ECS token and inputs. */
+  async launch(intent: SiteConnectIntent, nowEpoch = Math.floor(Date.now() / 1000)): Promise<string> {
+    if (intent.state !== "pending" || intent.ownerTaskArn || intent.expiresAtEpoch <= nowEpoch) {
+      throw new Error("Browser handoff cannot start");
+    }
+    const startedBy = this.startedBy(intent);
+    const result = await this.ecs.send(new RunTaskCommand({
+      cluster: this.config.clusterArn, taskDefinition: this.config.taskDefinitionArn,
+      launchType: "FARGATE", count: 1, startedBy, clientToken: startedBy, enableExecuteCommand: false,
+      networkConfiguration: { awsvpcConfiguration: {
+        subnets: [this.config.privateSubnet], securityGroups: [this.config.securityGroup],
+        assignPublicIp: "DISABLED",
+      } },
+      overrides: { containerOverrides: [{ name: "site-browser", environment: [
+        { name: "OPENAPPLY_CANDIDATE_ID", value: intent.candidateId },
+        { name: "OPENAPPLY_SITE_HANDOFF_ID", value: intent.handoffId },
+        { name: "OPENAPPLY_SITE_HOST", value: intent.siteHost },
+        { name: "OPENAPPLY_SITE_HANDOFF_EXPIRES_EPOCH", value: String(intent.expiresAtEpoch) },
+      ] }] },
+    }));
+    const task = result.tasks?.[0];
+    if (result.failures?.length || result.tasks?.length !== 1 || !task?.taskArn || !this.ownsTask(task, intent)) {
+      throw new Error("Browser task launch requires reconciliation");
+    }
+    return task.taskArn;
+  }
+
+  /** The cleanup caller fences input and relaunch before stopping. A lost
+   * launch reply can be reconciled by startedBy. No task listing is taken as
+   * proof of stop, since the ECS index is eventually consistent. */
+  async stop(scope: HandoffScope, knownTaskArn?: string): Promise<"pending" | "stopped"> {
+    let arn = knownTaskArn;
+    if (!arn) {
+      const listed = await this.ecs.send(new ListTasksCommand({
+        cluster: this.config.clusterArn, startedBy: this.startedBy(scope),
+      }));
+      if (listed.nextToken || listed.taskArns?.length !== 1) return "pending";
+      arn = listed.taskArns[0];
+    }
+    if (!arn?.startsWith(this.taskPrefix)) throw new Error("Browser task is outside the private cluster");
+    const result = await this.ecs.send(new DescribeTasksCommand({ cluster: this.config.clusterArn, tasks: [arn] }));
+    const task = result.tasks?.[0];
+    if (result.failures?.length || result.tasks?.length !== 1 || !task) return "pending";
+    if (task.taskArn !== arn || !this.ownsTask(task, scope)) throw new Error("Browser task scope changed");
+    if (task.lastStatus === "STOPPED") return "stopped";
+    if (task.desiredStatus !== "STOPPED") {
+      await this.ecs.send(new StopTaskCommand({ cluster: this.config.clusterArn, task: arn,
+        reason: "OpenApply private browser handoff ended" }));
+    }
+    return "pending";
+  }
+}
