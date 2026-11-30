@@ -32,3 +32,34 @@ export function captureApprovedHandoffTextEdits(before: BrowserSnapshot, after: 
   }
   return { formManifestHash: before.formManifestHash, textEdits };
 }
+
+/** Recheck the exact form and field after each edit, before another value
+ * is exposed to the page. The caller supplies its live browser/lease fence. */
+export async function restoreApprovedHandoffTextEdits(state: Pick<HostedHandoffState,
+  "formUrl" | "formManifestHash" | "textEdits">, initial: BrowserSnapshot, ports: {
+  assertActive(): void | Promise<void>;
+  fill(ref: string, value: string): Promise<BrowserSnapshot>;
+}): Promise<BrowserSnapshot> {
+  const edits = state.textEdits ?? [];
+  let snapshot = initial;
+  const assertForm = () => {
+    if (snapshot.url !== state.formUrl || (edits.length && snapshot.formManifestHash !== state.formManifestHash)) {
+      throw new Error("Handoff form no longer matches the approved edits");
+    }
+  };
+  await ports.assertActive();
+  assertForm();
+  for (const edit of edits) {
+    const target = exactHandoffTextField(snapshot, edit.htmlName);
+    snapshot = await ports.fill(target.ref, edit.value);
+    await ports.assertActive();
+    assertForm();
+    if (exactHandoffTextField(snapshot, edit.htmlName).value !== edit.value) {
+      throw new Error("Handoff did not preserve the approved edit");
+    }
+  }
+  if (edits.some(edit => exactHandoffTextField(snapshot, edit.htmlName).value !== edit.value)) {
+    throw new Error("Handoff did not preserve all approved edits");
+  }
+  return snapshot;
+}

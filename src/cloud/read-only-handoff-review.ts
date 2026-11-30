@@ -1,4 +1,4 @@
-import { exactHandoffTextField } from "./handoff-text-edits.js";
+import { restoreApprovedHandoffTextEdits } from "./handoff-text-edits.js";
 import type { BrowserContext } from "playwright";
 import { lstat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
@@ -93,25 +93,13 @@ export async function inspectReadOnlyHandoff(input: ReadOnlyHandoffReviewInput,
       await route.fallback();
     });
     await context.addCookies(state.browserState.cookies as Parameters<BrowserContext["addCookies"]>[0]);
-    let snapshot = await browser.navigate(state.formUrl);
-    browser.assertReadOnlyManualReview();
-    if (blockedActiveRequest || snapshot.url !== state.formUrl
-      || new URL(snapshot.url).origin !== origin) {
-      throw new Error("Handoff employer form changed on reopen");
-    }
-    const edits = state.textEdits ?? [];
-    if (edits.length && snapshot.formManifestHash !== state.formManifestHash) {
-      throw new Error("Handoff form no longer matches the approved edits");
-    }
-    for (const edit of edits) {
-      const target = exactHandoffTextField(snapshot, edit.htmlName);
-      snapshot = await browser.act(target.ref, "fill", edit.value);
-      browser.assertReadOnlyManualReview();
-      if (blockedActiveRequest || snapshot.url !== state.formUrl
-        || snapshot.formManifestHash !== state.formManifestHash) {
-        throw new Error("Handoff form changed while restoring an edit");
-      }
-    }
-    return snapshot;
+    const snapshot = await browser.navigate(state.formUrl);
+    return await restoreApprovedHandoffTextEdits(state, snapshot, {
+      assertActive() {
+        browser.assertReadOnlyManualReview();
+        if (blockedActiveRequest) throw new Error("Handoff employer form changed on reopen");
+      },
+      fill: (ref, value) => browser.act(ref, "fill", value),
+    });
   } finally { await runtime.close(); }
 }
