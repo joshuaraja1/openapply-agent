@@ -44,6 +44,8 @@ export interface AwsTrustedOwnerMaterialConfig {
   /** Exact private API endpoint for the separately isolated owner task. Omit to
    * leave real owner capture disabled. Never accept this from a browser run. */
   privateRead?: PrivateGreenhouseReadConfig;
+  /** Distinct private API used only for brokered material signing and data operations. */
+  privateBroker?: PrivateGreenhouseReadConfig;
 }
 
 export interface TrustedOwnerMaterialTestPorts {

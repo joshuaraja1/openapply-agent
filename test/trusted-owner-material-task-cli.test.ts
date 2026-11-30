@@ -20,6 +20,9 @@ const env: NodeJS.ProcessEnv = {
   OPENAPPLY_PRIVATE_READ_BASE_URL:
     "https://abcdefghij-vpce-a1b2c3.execute-api.us-east-1.amazonaws.com/staging",
   OPENAPPLY_PRIVATE_READ_ENDPOINT_ID: "vpce-a1b2c3",
+  OPENAPPLY_PRIVATE_BROKER_BASE_URL:
+    "https://klmnopqrst-vpce-d4e5f6.execute-api.us-east-1.amazonaws.com/staging",
+  OPENAPPLY_PRIVATE_BROKER_ENDPOINT_ID: "vpce-d4e5f6",
   AWS_REGION: "us-east-1",
   OPENAPPLY_OWNER_TASK_DEFINITION_ARN: definitionArn,
   OPENAPPLY_OWNER_CLUSTER_ARN: clusterArn,
@@ -55,7 +58,8 @@ describe("trusted owner material task entry", () => {
   it("checks ECS identity and passes a per-payload broker signer, never a key", async () => {
     const metadataFetch = vi.fn(async (target: string) => metadataResponse(target));
     const issue = vi.fn(async (_config: unknown, _candidateId: string, _runId: string) => {});
-    const signCapture = vi.fn(async () => "signature");
+    const signCapture = vi.fn(async (_config: unknown, _scope: unknown,
+      _payload: unknown) => "signature");
     expect(await runTrustedOwnerMaterialTask(env, {
       metadataFetch: metadataFetch as typeof fetch, signCapture,
       issue,
@@ -71,11 +75,17 @@ describe("trusted owner material task entry", () => {
       taskArn: `arn:aws:ecs:us-east-1:123456789012:task/reviewed/${taskId}`,
       signingSecretArn: env.OPENAPPLY_OWNER_SIGNING_SECRET_ARN,
     }, { candidateId: env.OPENAPPLY_CANDIDATE_ID });
+    expect(signCapture.mock.calls[0]?.[0]).toEqual({
+      privateBaseUrl: env.OPENAPPLY_PRIVATE_BROKER_BASE_URL,
+      endpointId: env.OPENAPPLY_PRIVATE_BROKER_ENDPOINT_ID,
+      region: "us-east-1",
+    });
     expect(issue).toHaveBeenCalledWith(expect.objectContaining({
       attestedBy: "owner-1", signCapture: expect.any(Function),
       expectedScope: { candidateId: env.OPENAPPLY_CANDIDATE_ID,
         runId: env.OPENAPPLY_RUN_ID, leaseToken: env.OPENAPPLY_LEASE_TOKEN },
       privateRead: expect.objectContaining({ endpointId: "vpce-a1b2c3" }),
+      privateBroker: expect.objectContaining({ endpointId: "vpce-d4e5f6" }),
     }), env.OPENAPPLY_CANDIDATE_ID, env.OPENAPPLY_RUN_ID);
   });
 
@@ -91,6 +101,11 @@ describe("trusted owner material task entry", () => {
       OPENAPPLY_OWNER_PUBLIC_KEYS_BASE64: "not-base64" })).toThrow();
     expect(() => trustedOwnerMaterialEnvironment({ ...env,
       OPENAPPLY_PRIVATE_READ_BASE_URL: "https://example.com/staging" })).toThrow();
+    expect(() => trustedOwnerMaterialEnvironment({ ...env,
+      OPENAPPLY_PRIVATE_BROKER_BASE_URL: env.OPENAPPLY_PRIVATE_READ_BASE_URL,
+      OPENAPPLY_PRIVATE_BROKER_ENDPOINT_ID: env.OPENAPPLY_PRIVATE_READ_ENDPOINT_ID })).toThrow();
+    expect(() => trustedOwnerMaterialEnvironment({ ...env,
+      OPENAPPLY_PRIVATE_BROKER_BASE_URL: "https://example.com/staging" })).toThrow();
     expect(() => trustedOwnerMaterialEnvironment({ ...env,
       OPENAPPLY_RUN_LEDGER_TABLE: "another-table" })).toThrow();
   });

@@ -94,6 +94,14 @@ export function trustedOwnerMaterialEnvironment(env: NodeJS.ProcessEnv):
     endpointId: required(env, "OPENAPPLY_PRIVATE_READ_ENDPOINT_ID"), region,
   };
   validatePrivateGreenhouseReadConfig(privateRead);
+  const privateBroker = {
+    privateBaseUrl: required(env, "OPENAPPLY_PRIVATE_BROKER_BASE_URL"),
+    endpointId: required(env, "OPENAPPLY_PRIVATE_BROKER_ENDPOINT_ID"), region,
+  };
+  validatePrivateGreenhouseReadConfig(privateBroker);
+  if (new URL(privateRead.privateBaseUrl).hostname
+    === new URL(privateBroker.privateBaseUrl).hostname)
+    throw new Error("Trusted owner read and broker endpoints must differ");
   const ledgerTable = required(env, "OPENAPPLY_RUN_LEDGER_TABLE");
   const entitlementTable = required(env, "OPENAPPLY_ENTITLEMENT_TABLE");
   if (ledgerTable !== "openapply-staging-run-ledger"
@@ -111,7 +119,7 @@ export function trustedOwnerMaterialEnvironment(env: NodeJS.ProcessEnv):
     privateRoot: required(env, "OPENAPPLY_PRIVATE_WORK_ROOT"),
     tectonicBinary: required(env, "OPENAPPLY_TECTONIC_BIN"),
     tectonicCache: required(env, "OPENAPPLY_TECTONIC_CACHE"),
-    attestedBy, ownerPublicKeys, reviewerPublicKeys, privateRead,
+    attestedBy, ownerPublicKeys, reviewerPublicKeys, privateRead, privateBroker,
   };
   return { ...config.expectedScope, signingSecretArn,
     metadataTaskUrl: ownerTaskMetadataUrl(env),
@@ -144,7 +152,7 @@ export async function runTrustedOwnerMaterialTask(
     metadataTaskUrl: input.metadataTaskUrl }, ports.metadataFetch);
   const config: AwsTrustedOwnerMaterialConfig = { ...input.config,
     signCapture: payload => (ports.signCapture ?? signOwnerMaterialCapture)(
-      input.config.privateRead!, { candidateId: input.candidateId, runId: input.runId,
+      input.config.privateBroker!, { candidateId: input.candidateId, runId: input.runId,
         leaseToken: input.leaseToken, taskArn,
         signingSecretArn: input.signingSecretArn }, payload) };
   if (ports.issue) await ports.issue(config, input.candidateId, input.runId);
