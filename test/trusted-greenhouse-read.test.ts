@@ -89,8 +89,6 @@ describe("trusted Greenhouse posting read binding", () => {
     const materialRole = ownerTaskRoleArn.replace("owner-read", "owner-material");
     f.patch(pk, `OWNER_TASK#${runId}`, { purpose: "provider-material",
       taskDefinitionArn: materialDefinition, taskRoleArn: materialRole });
-    f.put({ pk, sk: jobKey, state: "submit_intent", runId, ownerToken: leaseToken,
-      consentVersion: 1, receiptArtifactId: "00000000-0000-4000-8000-000000000005" });
     const reader = new DynamoTrustedGreenhouseReadBinding(
       { send: f.send } as unknown as DynamoDBDocumentClient,
       "openapply-staging-run-ledger", "openapply-staging-entitlements",
@@ -99,21 +97,17 @@ describe("trusted Greenhouse posting read binding", () => {
     await expect(reader.load(candidateId, runId, leaseToken, ownerTaskInstanceArn))
       .resolves.toMatchObject({ taskDefinitionArn: materialDefinition,
         taskArn: ownerTaskInstanceArn, jobKey, leadId, leaseToken });
-    const intent = f.rows.get(`${pk}|${jobKey}`)!;
-    f.rows.delete(`${pk}|${jobKey}`);
+    f.put({ pk, sk: jobKey, state: "submit_intent", runId, ownerToken: leaseToken,
+      consentVersion: 1, receiptArtifactId: "00000000-0000-4000-8000-000000000005" });
     await expect(reader.load(candidateId, runId, leaseToken, ownerTaskInstanceArn))
       .resolves.toBeNull();
-    f.put(intent);
+    f.rows.delete(`${pk}|${jobKey}`);
     const oldReader = new DynamoTrustedGreenhouseReadBinding(
       { send: f.send } as unknown as DynamoDBDocumentClient,
       "openapply-staging-run-ledger", "openapply-staging-entitlements",
       ownerTaskDefinitionArn, ownerTaskRoleArn, [reviewer], () => nowEpoch * 1000);
     await expect(oldReader.load(candidateId, runId, leaseToken, ownerTaskInstanceArn))
       .resolves.toBeNull();
-    f.patch(pk, jobKey, { receiptSha256: "a".repeat(64) });
-    await expect(reader.load(candidateId, runId, leaseToken, ownerTaskInstanceArn))
-      .resolves.toBeNull();
-    f.patch(pk, jobKey, { receiptSha256: undefined });
     f.patch(pk, "LEASE", { ownerToken: runId });
     await expect(reader.load(candidateId, runId, leaseToken, ownerTaskInstanceArn))
       .resolves.toBeNull();

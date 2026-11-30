@@ -128,16 +128,7 @@ export class DynamoTrustedGreenhouseReadBinding {
     const lease = leaseRow.safeParse(leaseRaw);
     const permit = permitRow.safeParse(permitRaw);
     const lead = leadRow.safeParse(leadRaw);
-    const materialOwner = ownerTask.success && ownerTask.data.purpose === "provider-material";
-    const intentAllowed = materialOwner
-      ? intentRaw?.state === "submit_intent" && intentRaw.runId === runId
-        && intentRaw.ownerToken === leaseToken
-        && intentRaw.consentVersion === identity.consentVersion
-        && uuid.safeParse(intentRaw.receiptArtifactId).success
-        && intentRaw.receiptSha256 === undefined
-        && intentRaw.exactJobConfirmed !== true
-      : !intentRaw;
-    if (!intentAllowed || !task.success || !ownerTask.success || !consent.success || !dispatch.success
+    if (intentRaw || !task.success || !ownerTask.success || !consent.success || !dispatch.success
       || !lease.success || !permit.success || !lead.success) return null;
     const p = permit.data;
     const l = lead.data;
