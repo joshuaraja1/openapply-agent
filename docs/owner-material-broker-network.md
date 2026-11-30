@@ -13,7 +13,9 @@ group accepts HTTPS only from the broker group. The existing broker IAM role
 still controls operations and the per-run broker still enforces tenant/run
 scope; endpoint policy alone does not supply that authorization.
 
-The template defaults to zero resources. `BrokerSubnetId` and
+The template defaults to zero resources. The staging network was provisioned
+on 2026-11-30 with an explicit reviewed enablement; see
+`docs/aws-owner-material-network-evidence-2026-11-30.md`. `BrokerSubnetId` and
 `BrokerSecurityGroupId`, `BrokerKmsEndpointUrl`, and
 `BrokerSecretsEndpointUrl` are outputs only after explicit reviewed enablement
 and are inputs to `owner-material-broker-staging.yaml`. The Lambda configuration
@@ -26,9 +28,9 @@ and DNS hostnames are enabled, the S3 and DynamoDB prefix lists match the
 region, the exact table/bucket/key/secret identifiers are correct, and the
 change set creates no public route or broad security-group rule. A live
 staging probe must prove S3, DynamoDB, KMS, and Secrets Manager access from
-the broker subnet and deny public egress. CloudFormation validation and
-template tests alone do not prove network connectivity. This stack has not
-been provisioned, and no material task or real employer submission is enabled.
+the broker subnet and deny public egress. The temporary in-subnet TLS probe
+passed, including denied public egress. The actual broker SDK operations
+and material ECS task remain untested; no real employer submission is enabled.
 
 The ledger endpoint policy includes item-level `PutItem`, `UpdateItem`, and
 `ConditionCheckItem` for the separate material reserve/commit branch.
