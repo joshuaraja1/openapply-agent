@@ -27,6 +27,15 @@ function fixture(send: (command: GetCommand | TransactWriteCommand) => Promise<u
 }
 
 describe("Dynamo trusted run creator", () => {
+  it("treats a missing or malformed crashed-run row as unavailable", async () => {
+    const missing = fixture(async () => ({ Item: undefined }));
+    await expect(missing.port.loadCrashedRun(candidateId, runId))
+      .rejects.toThrow("Crashed run unavailable");
+    const malformed = fixture(async () => ({ Item: { pk, sk: `RUN#${runId}`,
+      ...record, jobKey: "JOB#wrong" } }));
+    await expect(malformed.port.loadCrashedRun(candidateId, runId))
+      .rejects.toThrow("Crashed run unavailable");
+  });
   it("loads only a reviewed, ready application profile marker", async () => {
     const { port } = fixture(async () => ({ Item: { pk, sk: `PROFILE#${artifactId}`,
       status: "verified", candidateId, artifactId, subjectId: "subject",

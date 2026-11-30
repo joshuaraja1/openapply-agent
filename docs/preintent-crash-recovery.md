@@ -24,8 +24,10 @@ The signed-in `POST /api/applications/preintent-recovery` endpoint now calls
 this transaction through the existing run-creator Lambda. It requires the
 same-origin Cognito identity, the old and new run IDs, and the literal
 acknowledgement `Retry this exact job with my approved profile`. API Gateway
-and the Cloudflare front door route the call; Cloudflare's
-`APPLICATION_PREINTENT_RECOVERY_ENABLED` switch defaults off. The endpoint
+and the Cloudflare front door route the call only when their separate
+`EnablePreIntentRecovery` and `APPLICATION_PREINTENT_RECOVERY_ENABLED`
+switches are enabled; both default off. The Lambda also checks its own switch,
+so a direct API Gateway request cannot bypass the server-side gate. The endpoint
 returns the new run ID, which still needs the ordinary enqueue action.
 
 This endpoint applies to an unexpected **pre-intent crash**, not a deliberate

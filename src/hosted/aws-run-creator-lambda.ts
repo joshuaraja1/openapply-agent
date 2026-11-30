@@ -127,10 +127,12 @@ function runtime() {
     appOrigin, issuer, verifySubject,
     list: (candidateId, subjectId, cursor) => boardStore.list(candidateId, subjectId, cursor),
   });
-  return { handleRequest: (request: Request) => {
+  return { handleRequest: async (request: Request) => {
     const path = new URL(request.url).pathname;
     return path === "/api/applications/reviewed-retry" ? retry(request)
-      : path === "/api/applications/preintent-recovery" ? recovery(request)
+      : path === "/api/applications/preintent-recovery"
+        ? process.env.PREINTENT_RECOVERY_ENABLED === "true" ? recovery(request)
+          : new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } })
       : path === "/api/applications/handoffs" ? handoffs(request)
         : path === "/api/applications/board" ? board(request) : createRun(request);
   },
