@@ -8,6 +8,16 @@ import { artifactObjectKey, providerInputsObjectKey,
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const taskArn = z.string().regex(/^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task\/[A-Za-z0-9_-]+\/[a-f0-9]{32}$/);
 const secret = "Owner material broker scope was rejected";
+const baseOperation = { candidateId: uuid, runId: uuid,
+  leaseToken: uuid, taskArn };
+const operationSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.enum(["load-run", "reserve-attempt", "commit-materials"]),
+    ...baseOperation }),
+  z.strictObject({ kind: z.enum(["read-profile", "read-provider-inputs", "read-verified-pdf",
+    "create-provider-inputs", "create-verified-pdf"]), ...baseOperation,
+    artifactId: uuid, objectKey: z.string().min(1),
+    encryptionContext: z.record(z.string(), z.string()) }),
+]);
 
 export interface OwnerMaterialBrokerBinding {
   candidateId: string;
@@ -32,6 +42,9 @@ export type OwnerMaterialBrokerOperation =
  * OWNER_TASK and lease rows before each irreversible operation. */
 export function authorizeOwnerMaterialOperation(binding: OwnerMaterialBrokerBinding,
   operation: OwnerMaterialBrokerOperation, nowEpoch: number): Readonly<OwnerMaterialBrokerOperation> {
+  const parsed = operationSchema.safeParse(operation);
+  if (!parsed.success) throw new Error(secret);
+  operation = parsed.data;
   const candidateId = uuid.parse(binding.candidateId);
   const runId = uuid.parse(binding.runId);
   const leaseToken = uuid.parse(binding.leaseToken);

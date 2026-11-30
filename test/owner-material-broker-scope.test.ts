@@ -61,4 +61,16 @@ describe("tenant-scoped material broker operation contract", () => {
     ]) expect(() => authorizeOwnerMaterialOperation(binding,
       { ...operation, encryptionContext }, 1_999)).toThrow();
   });
+
+  it("rejects malformed or unknown operations received from JSON", () => {
+    for (const raw of [
+      { ...base, kind: "delete-object" },
+      { ...base, kind: "read-profile" },
+      { ...base, kind: "load-run", objectKey: "candidates/another/artifacts/file" },
+      { ...base, kind: "create-verified-pdf", artifactId,
+        objectKey: `candidates/${candidateId}/runs/${runId}/verified-job-pdfs/${artifactId}`,
+        encryptionContext: context(artifactId, "verified-job-pdf"), extra: "ignored?" },
+    ]) expect(() => authorizeOwnerMaterialOperation(binding,
+      raw as OwnerMaterialBrokerOperation, 1_999)).toThrow();
+  });
 });
