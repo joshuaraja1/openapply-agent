@@ -1,6 +1,7 @@
 import { ECSClient } from "@aws-sdk/client-ecs";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import { AwsSiteBrowserFixtureDrafts } from "./aws-site-browser-fixture-drafts.js";
 import { AwsSiteBrowserTasks } from "./aws-site-browser-tasks.js";
 import { DynamoSiteConnectIntents } from "./aws-site-connect-intent.js";
 import { registerSiteBrowserTask } from "./site-browser-bootstrap.js";
@@ -26,7 +27,9 @@ export async function handler(event: Parameters<typeof registerSiteBrowserTask>[
   });
   const ledger = required("RUN_LEDGER_TABLE");
   const deletions = new DynamoOnboardingMarkers(db, ledger);
-  const intents = new DynamoSiteConnectIntents(db, required("SITE_BROWSER_TABLE"), ledger);
+  const table = required("SITE_BROWSER_TABLE");
+  const intents = new DynamoSiteConnectIntents(db, table, ledger);
+  const drafts = new AwsSiteBrowserFixtureDrafts(db, table, ledger);
   return registerSiteBrowserTask(event, { clusterArn, taskRoleArn: required("SITE_BROWSER_ROLE_ARN"),
     privateVpceId: required("SITE_BROWSER_VPCE_ID") }, {
     intents: {
@@ -37,7 +40,9 @@ export async function handler(event: Parameters<typeof registerSiteBrowserTask>[
       bindOwnerTask: intents.bindOwnerTask.bind(intents),
       bindOwnerRelayCertificate: intents.bindOwnerRelayCertificate.bind(intents),
     },
-    tasks, async assertCandidateActive(candidateId) {
+    tasks, async restoreFixtureDraft(candidateId, handoffId, now) {
+      return (await drafts.read(candidateId, handoffId, now))?.value;
+    }, async assertCandidateActive(candidateId) {
       if (await deletions.isDeleted(candidateId)) throw new Error("Candidate is unavailable");
     },
   });

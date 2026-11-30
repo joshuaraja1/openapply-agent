@@ -279,6 +279,24 @@ function attachPrivateBrowserView(token) {
     status.textContent = 'Requesting a session save…';
     try {
       await session.input;
+      if (session.host === 'site-browser-fixture.example.test') {
+        const deadline = Date.now() + 180_000;
+        while (active === session && Date.now() < deadline) {
+          const response = await request(session, 'POST', { acknowledgement: 'Save fictional draft' },
+            session.path + '/save');
+          if (response.status !== 202) throw new Error();
+          const result = await response.json();
+          if (result.state === 'restarting' && uuid.test(result.handoffId)) {
+            open(result.handoffId, session.host);
+            return;
+          }
+          if (result.state !== 'stopping') throw new Error();
+          status.textContent = 'Draft saved. Waiting for the browser to restart…';
+          await new Promise(resolve => setTimeout(resolve, 2000));
+        }
+        if (active === session) throw new Error();
+        return;
+      }
       const response = await request(session, 'POST', { handoffId: session.id, siteHost: session.host,
         acknowledgement: 'Save this site session' }, '/api/candidates/site-connections/save');
       if (response.status !== 202 || (await response.json()).state !== 'consented') throw new Error();
@@ -292,7 +310,7 @@ function attachPrivateBrowserView(token) {
     }
   });
   window.addEventListener('pagehide', clearView);
-  return { open(id, host) {
+  function open(id, host) {
     clearView();
     const session = { id, host, path: `/api/site-browser/${id}`, abort: new AbortController(),
       input: Promise.resolve(), queued: 0, saving: false, ready: false };
@@ -300,5 +318,6 @@ function attachPrivateBrowserView(token) {
     view.hidden = false;
     status.textContent = `Opening ${host}…`;
     void refresh(session);
-  } };
+  }
+  return { open };
 }

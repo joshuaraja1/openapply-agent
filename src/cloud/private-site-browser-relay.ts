@@ -8,6 +8,7 @@ import { siteBrowserInput, type SiteBrowserInput, type SiteBrowserRelayScope }
 const scopeSchema = z.strictObject({ candidateId: z.uuid(), handoffId: z.uuid(),
   ownerTaskArn: z.string().max(256), siteHost: z.string().max(253) });
 const commandSchema = z.discriminatedUnion("operation", [
+  z.strictObject({ operation: z.literal("fixture-draft"), scope: scopeSchema }),
   z.strictObject({ operation: z.literal("screen"), scope: scopeSchema }),
   z.strictObject({ operation: z.literal("input"), scope: scopeSchema, command: siteBrowserInput }),
 ]);
@@ -61,6 +62,9 @@ export function createPrivateSiteBrowserClient(options: {
           } else if (command.operation === "screen" && response.statusCode === 200
             && response.headers["content-type"] === "image/jpeg") {
             void readBounded(response, maxFrameBytes).then(resolve, reject);
+          } else if (command.operation === "fixture-draft" && response.statusCode === 200
+            && response.headers["content-type"] === "application/json") {
+            void readBounded(response, 8192).then(resolve, reject);
           } else {
             response.destroy();
             reject(new Error("Private browser response is unavailable"));
@@ -72,6 +76,11 @@ export function createPrivateSiteBrowserClient(options: {
     } finally { payload.fill(0); }
   }
   return {
+    async fixtureDraft(scope: SiteBrowserRelayScope): Promise<string> {
+      const bytes = await send({ operation: "fixture-draft", scope });
+      try { return z.strictObject({ value: z.string().max(1024) }).parse(JSON.parse(bytes.toString("utf8"))).value; }
+      finally { bytes.fill(0); }
+    },
     screen: (scope: SiteBrowserRelayScope) => send({ operation: "screen", scope }),
     async input(scope: SiteBrowserRelayScope, command: SiteBrowserInput): Promise<void> {
       await send({ operation: "input", scope, command });
@@ -86,6 +95,7 @@ export function createPrivateSiteBrowserServer(config: {
   brokerFingerprint: string;
   owner: {
     screen(scope: SiteBrowserRelayScope): Promise<Uint8Array>;
+    fixtureDraft?(scope: SiteBrowserRelayScope): Promise<string>;
     input(scope: SiteBrowserRelayScope, command: SiteBrowserInput): Promise<void>;
   };
 }) {
@@ -113,6 +123,12 @@ export function createPrivateSiteBrowserServer(config: {
       if (parsed.operation === "input") {
         await config.owner.input(parsed.scope, parsed.command);
         res.writeHead(204).end();
+        return;
+      }
+      if (parsed.operation === "fixture-draft") {
+        const value = await config.owner.fixtureDraft?.(parsed.scope);
+        if (typeof value !== "string" || value.length > 1024) throw new Error("Fixture draft is unavailable");
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ value }));
         return;
       }
       const image = await config.owner.screen(parsed.scope);

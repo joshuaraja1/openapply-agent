@@ -51,7 +51,7 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("staging site connect
       expect(page.url()).toBe("about:blank");
     } finally { await browser.close(); }
   });
-  it("opens the browser in the signed-in tab and sends save consent after edits", async () => {
+  it("opens the replacement browser after queued edits and checkpoint polling", async () => {
     const browser = await chromium.launch({ headless: true });
     try {
       const page = await browser.newPage();
@@ -61,6 +61,7 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("staging site connect
       const source = await readFile("cloud/staging-login/site-connections.js", "utf8");
       await page.setContent(html);
       await page.evaluate(() => {
+        let saves = 0;
         const calls: Array<{ url: string; body: string }> = [];
         Object.assign(window, { relayCalls: calls });
         window.fetch = async (url, init) => {
@@ -69,14 +70,15 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("staging site connect
             return new Response(null, { status: 401 });
           }
           if (url === "/api/candidates/site-connections") {
-            return Response.json({ supportedSites: [{ name: "Sandbox", host: "jobs.example.test" }],
+            return Response.json({ supportedSites: [{ name: "Sandbox", host: "site-browser-fixture.example.test" }],
               connections: [] });
           }
           if (url === "/api/candidates/site-connections/connect") {
             return Response.json({ handoffPath: "/site-connect/00000000-0000-4000-8000-000000000123" });
           }
-          if (url === "/api/candidates/site-connections/save") {
-            return Response.json({ state: "consented" }, { status: 202 });
+          if (String(url).endsWith("/save")) {
+            return Response.json(++saves === 1 ? { state: "stopping" }
+              : { state: "restarting", handoffId: "00000000-0000-4000-8000-000000000226" }, { status: 202 });
           }
           if (String(url).startsWith("/api/site-browser/")) {
             if (init?.method === "POST") return new Response(null, { status: 204 });
@@ -91,22 +93,25 @@ describe.skipIf(process.env.OPENAPPLY_BROWSER_E2E !== "1")("staging site connect
       });
       await page.addScriptTag({ type: "module", content:
         `${source}\nattachSiteConnections({ getIdToken: () => "signed.in.token" }, true);` });
-      await page.locator("#site-connections-choice").selectOption("jobs.example.test");
+      await page.locator("#site-connections-choice").selectOption("site-browser-fixture.example.test");
       await page.getByRole("button", { name: "Connect site" }).click();
-      await page.getByText("Private browser ready for jobs.example.test.").waitFor();
+      await page.getByText("Private browser ready for site-browser-fixture.example.test.").waitFor();
       const screen = page.locator("#site-browser-screen");
       await screen.focus();
       await screen.press("X");
       await screen.press("Y");
       await page.getByRole("button", { name: "Save site session" }).click();
-      await page.getByText("Save approved.", { exact: false }).waitFor();
+      await page.getByText("Draft saved. Waiting for the browser to restart…").waitFor();
+      await page.waitForFunction(() =>
+        (window as unknown as { relayCalls: Array<{ url: string }> }).relayCalls.some(call =>
+          call.url === "/api/site-browser/00000000-0000-4000-8000-000000000226"));
       const calls = await page.evaluate(() =>
         (window as unknown as { relayCalls: Array<{ url: string; body: string }> }).relayCalls);
       const writes = calls.filter(call => call.body).map(call => JSON.parse(call.body));
-      expect(writes.slice(-3)).toEqual([{ kind: "text", text: "X" }, { kind: "text", text: "Y" }, {
-        handoffId: "00000000-0000-4000-8000-000000000123", siteHost: "jobs.example.test",
-        acknowledgement: "Save this site session",
-      }]);
+      expect(writes.slice(-4)).toEqual([
+        { kind: "text", text: "X" }, { kind: "text", text: "Y" },
+        { acknowledgement: "Save fictional draft" }, { acknowledgement: "Save fictional draft" },
+      ]);
       expect(page.url()).toBe("about:blank");
     } finally { await browser.close(); }
   });

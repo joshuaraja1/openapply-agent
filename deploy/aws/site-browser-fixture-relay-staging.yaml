@@ -6,6 +6,8 @@ Parameters:
   TaskSecurityGroup: { Type: 'AWS::EC2::SecurityGroup::Id' }
   ClusterArn: { Type: String }
   TaskDefinitionArn: { Type: String }
+  TaskRoleArn: { Type: String }
+  TaskExecutionRoleArn: { Type: String }
   RegistryName: { Type: String, Default: openapply-staging-site-sessions }
   RunLedgerName: { Type: String, Default: openapply-staging-run-ledger }
   BrokerTlsSecretArn: { Type: String }
@@ -55,7 +57,7 @@ Resources:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
-                Action: dynamodb:GetItem
+                Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem]
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RegistryName}'
                   - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerName}'
@@ -63,7 +65,23 @@ Resources:
                   ForAllValues:StringEquals:
                     dynamodb:LeadingKeys: [!Sub 'CANDIDATE#${FixtureCandidateId}']
               - Effect: Allow
-                Action: ecs:DescribeTasks
+                Action: [dynamodb:UpdateItem, dynamodb:PutItem]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RegistryName}'
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [!Sub 'CANDIDATE#${FixtureCandidateId}']
+              - Effect: Allow
+                Action: ecs:RunTask
+                Resource: !Ref TaskDefinitionArn
+                Condition:
+                  ArnEquals: { 'ecs:cluster': !Ref ClusterArn }
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: [!Ref TaskRoleArn, !Ref TaskExecutionRoleArn]
+                Condition:
+                  StringEquals: { 'iam:PassedToService': ecs-tasks.amazonaws.com }
+              - Effect: Allow
+                Action: [ecs:DescribeTasks, ecs:StopTask]
                 Resource: !Sub
                   - 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${ClusterName}/*'
                   - ClusterName: !Select [1, !Split ['/', !Ref ClusterArn]]
@@ -121,6 +139,12 @@ Resources:
     Properties:
       ApiId: !Ref RelayApi
       RouteKey: 'POST /api/site-browser/{handoffId}'
+      Target: !Sub 'integrations/${RelayIntegration}'
+  RelaySave:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref RelayApi
+      RouteKey: 'POST /api/site-browser/{handoffId}/save'
       Target: !Sub 'integrations/${RelayIntegration}'
   RelayInvoke:
     Type: AWS::Lambda::Permission

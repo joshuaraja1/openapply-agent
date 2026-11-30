@@ -2,7 +2,7 @@ import type { ConnectionOptions } from "node:tls";
 import type { AwsSiteBrowserTasks } from "../cloud/aws-site-browser-tasks.js";
 import type { DynamoSiteConnectIntents } from "../cloud/aws-site-connect-intent.js";
 import { createPrivateSiteBrowserClient } from "../cloud/private-site-browser-relay.js";
-import { handleSiteBrowserRelayHttp } from "./site-browser-relay-http.js";
+import { handleSiteBrowserRelayHttp, type SiteBrowserRelayScope } from "./site-browser-relay-http.js";
 import type { VerifySubject } from "./checkout-http.js";
 
 /** AWS gateway composition. Its task certificate lookup must consume only
@@ -18,6 +18,9 @@ export function createAwsSiteBrowserRelay(deps: {
   tls: Pick<ConnectionOptions, "key" | "cert" | "ca">;
   serverName: string;
   port: number;
+  saveFixture?(candidateId: string, handoffId: string,
+    capture: (scope: SiteBrowserRelayScope) => Promise<string>):
+      Promise<{ state: "stopping" } | { state: "restarting"; handoffId: string }>;
 }) {
   async function readOwner(candidateId: string, handoffId: string) {
     await deps.assertCandidateActive(candidateId);
@@ -40,6 +43,9 @@ export function createAwsSiteBrowserRelay(deps: {
   });
   return (request: Request) => handleSiteBrowserRelayHttp(request, {
     appOrigin: deps.appOrigin, issuer: deps.issuer, verifySubject: deps.verifySubject,
-    ports: { ...privateRelay, readOwner },
+    ports: { ...privateRelay, readOwner, ...(deps.saveFixture ? {
+      saveFixture: (candidateId: string, handoffId: string) =>
+        deps.saveFixture!(candidateId, handoffId, privateRelay.fixtureDraft),
+    } : {}) },
   });
 }

@@ -16,6 +16,7 @@ export async function startPrivateSiteBrowserOwner(options: OwnerOptions & {
   register(input: { candidateId: string; handoffId: string; certificate: string;
     capturePublicKey: string; captureNonce: string }): Promise<void>;
   closeBrowser(): Promise<void>;
+  captureFixtureDraft?(): Promise<string>;
 }) {
   const lifetime = options.expiresAtEpoch * 1000 - Date.now();
   if (!Number.isSafeInteger(lifetime) || lifetime <= 0 || lifetime > 600_000
@@ -23,6 +24,19 @@ export async function startPrivateSiteBrowserOwner(options: OwnerOptions & {
     throw new Error("Private browser owner configuration is invalid");
   }
   const owner = createSiteBrowserOwnerRelay(options);
+  const { captureFixtureDraft } = options;
+  const fixtureDraft = captureFixtureDraft && (async (scope: OwnerOptions["scope"]) => {
+    const expected = options.scope;
+    if (expected.siteHost !== "site-browser-fixture.example.test"
+      || scope.siteHost !== expected.siteHost || scope.ownerTaskArn !== expected.ownerTaskArn
+      || scope.candidateId !== expected.candidateId || scope.handoffId !== expected.handoffId) {
+      throw new Error("Fictional draft is outside the task scope");
+    }
+    await options.requirePending(expected);
+    await owner.freeze();
+    await options.requirePending(expected);
+    return captureFixtureDraft();
+  });
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const capturePublicKey = publicKey.export({ format: "der", type: "spki" }).toString("base64url");
   const captureNonce = randomBytes(32).toString("hex");
@@ -48,7 +62,7 @@ export async function startPrivateSiteBrowserOwner(options: OwnerOptions & {
     try {
       server = createPrivateSiteBrowserServer({
         tls: { key, cert, ca: options.brokerCertificate },
-        brokerFingerprint: options.brokerFingerprint, owner,
+        brokerFingerprint: options.brokerFingerprint, owner: { ...owner, ...(fixtureDraft ? { fixtureDraft } : {}) },
       });
     } finally { key.fill(0); }
     const relay = server;

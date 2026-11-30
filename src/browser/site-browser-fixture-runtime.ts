@@ -33,7 +33,11 @@ export async function createBrowserServer(input: {
   const closed = new Promise<void>(resolve => { done = resolve; });
   const owner = await startPrivateSiteBrowserOwner({ page: input.browser.page, port: 9443, ...input.tls,
     scope: input.scope, expiresAtEpoch: input.expiresAtEpoch, register: input.register,
-    requirePending: input.requirePending, async closeBrowser() {
+    requirePending: input.requirePending,
+    async captureFixtureDraft() {
+      if (input.browser.page.url() !== fixtureUrl) throw new Error("Fixture form changed");
+      return input.browser.page.locator('textarea[name="answer"]').inputValue();
+    }, async closeBrowser() {
       try { await input.browser.close(); } finally { done(); }
     },
   });

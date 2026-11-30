@@ -3,7 +3,7 @@ import type { SiteConnectIntent } from "../cloud/aws-site-connect-intent.js";
 import { candidateIdForSubject } from "../cloud/hosted-run-creator.js";
 import type { VerifySubject } from "./checkout-http.js";
 
-const handoffPath = /^\/api\/site-browser\/([a-f0-9-]+)$/;
+const handoffPath = /^\/api\/site-browser\/([a-f0-9-]+)(\/save)?$/;
 const handoffId = z.uuid().refine(value => value === value.toLowerCase());
 const maxCommandBytes = 8192;
 const maxScreenBytes = 1024 * 1024;
@@ -26,6 +26,8 @@ interface SiteBrowserRelayPorts {
   /** Deliver to the exact private task, which must also authorize the command. */
   screen(scope: SiteBrowserRelayScope): Promise<Uint8Array>;
   input(scope: SiteBrowserRelayScope, command: SiteBrowserInput): Promise<void>;
+  saveFixture?(candidateId: string, handoffId: string):
+    Promise<{ state: "stopping" } | { state: "restarting"; handoffId: string }>;
 }
 
 const responseHeaders = {
@@ -39,7 +41,7 @@ function empty(status: number): Response {
   return new Response(null, { status, headers: responseHeaders });
 }
 
-async function readInput(request: Request): Promise<SiteBrowserInput> {
+async function readInput(request: Request): Promise<unknown> {
   const reader = request.body?.getReader();
   if (!reader) throw new Error("Missing browser input");
   const bytes = new Uint8Array(maxCommandBytes);
@@ -52,8 +54,7 @@ async function readInput(request: Request): Promise<SiteBrowserInput> {
       bytes.set(value, length);
       length += value.length;
     }
-    return siteBrowserInput.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true })
-      .decode(bytes.subarray(0, length))));
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length)));
   } finally {
     bytes.fill(0);
     await reader.cancel().catch(() => {});
@@ -68,10 +69,14 @@ export async function handleSiteBrowserRelayHttp(request: Request, deps: {
   ports: SiteBrowserRelayPorts; nowEpoch?: () => number;
 }): Promise<Response> {
   const url = new URL(request.url);
-  const id = handoffId.safeParse(handoffPath.exec(url.pathname)?.[1]);
+  const route = handoffPath.exec(url.pathname);
+  const id = handoffId.safeParse(route?.[1]);
+  const saving = route?.[2] === "/save";
   if (!id.success || url.search || url.hash) return empty(404);
   const exactHandoffId = id.data;
   const readOnly = request.method === "GET";
+  if (saving && !deps.ports.saveFixture) return empty(404);
+  if (saving && request.method !== "POST") return empty(405);
   if (!readOnly && request.method !== "POST") return empty(405);
   const origin = request.headers.get("origin");
   if (origin !== deps.appOrigin && !(readOnly && origin === null
@@ -94,8 +99,19 @@ export async function handleSiteBrowserRelayHttp(request: Request, deps: {
   let command: SiteBrowserInput | undefined;
   if (!readOnly) {
     if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") ?? "")) return empty(415);
-    try { command = await readInput(request); }
+    let input: unknown;
+    try { input = await readInput(request); }
     catch { return empty(400); }
+    if (saving) {
+      if (!z.strictObject({ acknowledgement: z.literal("Save fictional draft") }).safeParse(input).success) return empty(400);
+      try {
+        const result = await deps.ports.saveFixture!(candidateId, exactHandoffId);
+        return Response.json(result, { status: 202, headers: responseHeaders });
+      } catch { return empty(503); }
+    }
+    const parsed = siteBrowserInput.safeParse(input);
+    if (!parsed.success) return empty(400);
+    command = parsed.data;
   }
   try {
     const scope = await activeOwner();

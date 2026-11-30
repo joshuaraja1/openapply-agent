@@ -9,6 +9,7 @@ const payload = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("register").optional(), candidateId: uuid, handoffId: uuid,
     certificate: z.string().max(2048), capturePublicKey: z.string().length(59), captureNonce: z.string().length(64) }),
   z.strictObject({ kind: z.literal("status"), candidateId: uuid, handoffId: uuid }),
+  z.strictObject({ kind: z.literal("restore"), candidateId: uuid, handoffId: uuid }),
 ]);
 
 /** Private REST API with AWS_IAM. IAM request context must be supplied by API
@@ -20,6 +21,7 @@ export async function registerSiteBrowserTask(event: {
   intents: Pick<DynamoSiteConnectIntents, "read" | "bindOwnerTask" | "bindOwnerRelayCertificate">;
   tasks: Pick<AwsSiteBrowserTasks, "relayAddress">;
   assertCandidateActive(candidateId: string): Promise<void>;
+  restoreFixtureDraft?(candidateId: string, handoffId: string, now: number): Promise<string | undefined>;
 }, now = new Date()): Promise<{ statusCode: number; headers: Record<string, string>; body: string }> {
   const result = (statusCode: number) => ({ statusCode, body: "", headers: { "cache-control": "no-store" } });
   if (event.httpMethod !== "POST" || event.isBase64Encoded || typeof event.body !== "string"
@@ -45,6 +47,13 @@ export async function registerSiteBrowserTask(event: {
       || intent.state !== "pending" || intent.expiresAtEpoch <= epoch
       || (intent.ownerTaskArn && intent.ownerTaskArn !== taskArn)) return result(403);
     await ports.tasks.relayAddress({ candidateId, handoffId, siteHost: intent.siteHost, ownerTaskArn: taskArn });
+    if (request.kind === "restore") {
+      if (!ports.restoreFixtureDraft || intent.siteHost !== "site-browser-fixture.example.test") return result(403);
+      const value = await ports.restoreFixtureDraft(candidateId, handoffId, epoch);
+      return value === undefined ? result(204) : { statusCode: 200,
+        headers: { "cache-control": "no-store", "content-type": "application/json" },
+        body: JSON.stringify({ value }) };
+    }
     if (request.kind === "status") {
       return result(intent.ownerTaskArn === taskArn && intent.ownerRelayFingerprint ? 204 : 403);
     }

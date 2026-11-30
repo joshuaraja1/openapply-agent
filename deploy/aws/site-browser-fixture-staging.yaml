@@ -232,6 +232,8 @@ Resources:
           ThrottlingRateLimit: 2
           ThrottlingBurstLimit: 4
 Outputs:
+  TaskRoleArn: { Value: !GetAtt TaskRole.Arn }
+  ExecutionRoleArn: { Value: !GetAtt ExecutionRole.Arn }
   ClusterArn: { Value: !Ref ClusterArn }
   PrivateSubnet: { Value: !Ref PrivateSubnet }
   RegistryName: { Value: !Ref RegistryName }

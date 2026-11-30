@@ -1,4 +1,4 @@
-import { X509Certificate } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import { createBrowserServer, startFixtureSiteBrowser } from "../browser/site-browser-fixture-runtime.js";
 import { ownerTaskMetadataUrl, verifyOwnerTaskMetadata } from "./owner-read-task-cli.js";
 import { createSignedSiteBrowserBootstrap } from "./signed-site-browser-bootstrap-client.js";
@@ -23,13 +23,21 @@ export async function runSiteBrowserFixtureTask(env: NodeJS.ProcessEnv = process
     endpointId: required("OPENAPPLY_SITE_BOOTSTRAP_VPCE"), region: required("AWS_REGION") });
   const brokerCertificate = new X509Certificate(Buffer.from(required("OPENAPPLY_SITE_BROKER_CERT_B64"),
     "base64")).toString();
+  const saved = await send({ kind: "restore", candidateId, handoffId });
   const browser = await startFixtureSiteBrowser();
   try {
+    if (saved !== undefined) {
+      const answer = browser.page.locator('textarea[name="answer"]');
+      if (await answer.inputValue() !== "") throw new Error("Fixture replacement form is not fresh");
+      await answer.fill(saved);
+      if (await answer.inputValue() !== saved) throw new Error("Fixture restore did not preserve the edit");
+      process.stdout.write(`Fictional draft restored sha256:${createHash("sha256").update(saved).digest("hex")}\n`);
+    }
     const relay = await createBrowserServer({ browser, tls: { brokerCertificate,
       brokerFingerprint: new X509Certificate(brokerCertificate).fingerprint256 },
       scope: { candidateId, handoffId, ownerTaskArn: taskArn, siteHost: env.OPENAPPLY_SITE_HOST },
-      expiresAtEpoch, register: input => send({ ...input, kind: "register" }),
-      requirePending: () => send({ kind: "status", candidateId, handoffId }),
+      expiresAtEpoch, async register(input) { await send({ ...input, kind: "register" }); },
+      async requirePending() { await send({ kind: "status", candidateId, handoffId }); },
     });
     process.stdout.write("Private site-browser fixture registered\n");
     await relay.closed;

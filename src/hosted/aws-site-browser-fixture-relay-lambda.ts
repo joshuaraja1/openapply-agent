@@ -4,6 +4,7 @@ import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { ECSClient } from "@aws-sdk/client-ecs";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { z } from "zod";
+import { AwsSiteBrowserFixtureDrafts, fixtureSiteHost } from "../cloud/aws-site-browser-fixture-drafts.js";
 import { AwsSiteBrowserTasks } from "../cloud/aws-site-browser-tasks.js";
 import { DynamoSiteConnectIntents } from "../cloud/aws-site-connect-intent.js";
 import { siteBrowserServerName } from "../cloud/site-browser-certificate.js";
@@ -22,7 +23,6 @@ const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const ecs = new ECSClient({});
 const secrets = new SecretsManagerClient({});
 const candidate = z.uuid();
-const fixtureHost = "site-browser-fixture.example.test";
 
 async function runtime() {
   if (required("SITE_BROWSER_RELAY_FIXTURE_ONLY") !== "true") throw new Error("Private fixture relay is disabled");
@@ -33,7 +33,14 @@ async function runtime() {
   const configuredFixtureCandidate = candidate.parse(required("FIXTURE_CANDIDATE_ID"));
   const ledger = required("RUN_LEDGER_TABLE");
   const deletions = new DynamoOnboardingMarkers(db, ledger);
-  const registry = new DynamoSiteConnectIntents(db, required("SITE_BROWSER_TABLE"), ledger);
+  const table = required("SITE_BROWSER_TABLE");
+  const registry = new DynamoSiteConnectIntents(db, table, ledger);
+  const drafts = new AwsSiteBrowserFixtureDrafts(db, table, ledger);
+  async function assertCandidateActive(candidateId: string) {
+    if (candidateId !== configuredFixtureCandidate || await deletions.isDeleted(candidateId)) {
+      throw new Error("Candidate is unavailable");
+    }
+  }
   const tasks = new AwsSiteBrowserTasks(ecs, { clusterArn: required("SITE_BROWSER_CLUSTER"),
     taskDefinitionArn: required("SITE_BROWSER_DEFINITION"), privateSubnet: required("SITE_BROWSER_SUBNET"),
     securityGroup: required("SITE_BROWSER_SECURITY_GROUP") });
@@ -47,12 +54,34 @@ async function runtime() {
     verifySubject: verifier, tasks, tls, port: 9443, serverName: siteBrowserServerName,
     intents: { async read(candidateId, handoffId) {
       const row = await registry.read(candidateId, handoffId);
-      return row?.siteHost === fixtureHost ? row : null;
+      return row?.siteHost === fixtureSiteHost ? row : null;
     } },
-    async assertCandidateActive(candidateId) {
-      if (candidateId !== configuredFixtureCandidate || await deletions.isDeleted(candidateId)) {
-        throw new Error("Candidate is unavailable");
+    assertCandidateActive,
+    async saveFixture(candidateId, handoffId, capture) {
+      await assertCandidateActive(candidateId);
+      const original = await registry.read(candidateId, handoffId);
+      if (!original || original.siteHost !== fixtureSiteHost || !original.ownerTaskArn) {
+        throw new Error("Fictional handoff is unavailable");
       }
+      const now = Math.floor(Date.now() / 1000);
+      let checkpoint = await drafts.readForSave(candidateId, handoffId, now);
+      if (!checkpoint) {
+        const value = await capture({ candidateId, handoffId, siteHost: fixtureSiteHost,
+          ownerTaskArn: original.ownerTaskArn });
+        try { checkpoint = await drafts.save(original, value, now); }
+        catch (error) {
+          checkpoint = await drafts.readForSave(candidateId, handoffId, now);
+          if (!checkpoint) throw error;
+        }
+      }
+      if (checkpoint.originalTask !== original.ownerTaskArn) throw new Error("Fictional checkpoint scope changed");
+      if (await tasks.stop(original, checkpoint.originalTask) !== "stopped") return { state: "stopping" };
+      await assertCandidateActive(candidateId);
+      const replacement = await registry.read(candidateId, checkpoint.replacementId);
+      if (!replacement || replacement.siteHost !== fixtureSiteHost || replacement.state !== "pending"
+        || replacement.expiresAtEpoch <= Math.floor(Date.now() / 1000)) throw new Error("Replacement unavailable");
+      if (!replacement.ownerTaskArn) await tasks.launch(replacement);
+      return { state: "restarting", handoffId: replacement.handoffId };
     },
   }), processReady: async () => ({ processed: 0, deferred: 0 }) };
 }

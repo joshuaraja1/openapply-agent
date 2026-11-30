@@ -7,7 +7,7 @@ const securityHeaders = {
   'Cache-Control': 'no-store',
 };
 
-const siteBrowserPath = /^\/api\/site-browser\/[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const siteBrowserPath = /^\/api\/site-browser\/[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}(?:\/save)?$/;
 
 const worker = {
   async fetch(request, env) {
@@ -31,7 +31,9 @@ const worker = {
       const savedJobs = url.pathname === '/api/jobs/saved';
       const jobChoice = url.pathname === '/api/jobs/choice';
       const siteBrowser = siteBrowserPath.test(url.pathname);
-      if (siteBrowser && env.SITE_BROWSER_RELAY_ENABLED !== 'true') {
+      const siteBrowserSave = siteBrowser && url.pathname.endsWith('/save');
+      if (siteBrowser && (env.SITE_BROWSER_RELAY_ENABLED !== 'true'
+        || (siteBrowserSave && request.method !== 'POST'))) {
         return new Response(null, { status: 404, headers: securityHeaders });
       }
       const siteConnections = url.pathname === '/api/candidates/site-connections';
@@ -176,6 +178,12 @@ const worker = {
           if (response.status >= 400) {
             await response.body?.cancel();
             return new Response(null, { status: response.status, headers: securityHeaders });
+          }
+          if (siteBrowserSave && response.status === 202
+            && response.headers.get('content-type')?.startsWith('application/json')) {
+            return new Response(response.body, { status: 202, headers: {
+              ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8',
+            } });
           }
           if (!readOnly && response.status === 204) {
             return new Response(null, { status: 204, headers: securityHeaders });
