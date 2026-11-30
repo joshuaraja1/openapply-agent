@@ -1,6 +1,6 @@
 /** Disabled-by-default, one-run entry for the isolated provider-material owner.
  * No candidate data, signing key, URL, or artifact identifier is logged. */
-import { createPrivateKey, createPublicKey } from "node:crypto";
+import { createPublicKey } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -10,7 +10,7 @@ import { ownerTaskMetadataUrl, verifyOwnerTaskMetadata }
   from "./owner-read-task-cli.js";
 import { validatePrivateGreenhouseReadConfig }
   from "./signed-private-greenhouse-read-client.js";
-import { authorizeOwnerMaterialBeforeSecret }
+import { signOwnerMaterialCapture }
   from "./private-owner-material-authorization.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
@@ -60,7 +60,7 @@ export interface TrustedOwnerMaterialTaskEnvironment {
   metadataTaskUrl: string;
   expectedTaskDefinitionArn: string;
   expectedClusterArn: string;
-  config: Omit<AwsTrustedOwnerMaterialConfig, "ownerPrivateKeyPem">;
+  config: Omit<AwsTrustedOwnerMaterialConfig, "ownerPrivateKeyPem" | "signCapture">;
 }
 
 export function trustedOwnerMaterialEnvironment(env: NodeJS.ProcessEnv):
@@ -121,7 +121,7 @@ export function trustedOwnerMaterialEnvironment(env: NodeJS.ProcessEnv):
 
 export interface TrustedOwnerMaterialTaskPorts {
   metadataFetch?: typeof fetch;
-  authorizeBeforeSecret?: typeof authorizeOwnerMaterialBeforeSecret;
+  signCapture?: typeof signOwnerMaterialCapture;
   issue?(config: AwsTrustedOwnerMaterialConfig,
     candidateId: string, runId: string): Promise<void>;
 }
@@ -132,7 +132,7 @@ export interface TrustedOwnerMaterialTaskPorts {
 export async function runTrustedOwnerMaterialTask(
   env: NodeJS.ProcessEnv = process.env,
   ports: TrustedOwnerMaterialTaskPorts = {}): Promise<"issued"> {
-  if ((ports.issue || ports.metadataFetch || ports.authorizeBeforeSecret)
+  if ((ports.issue || ports.metadataFetch || ports.signCapture)
     && process.env.NODE_ENV !== "test")
     throw new Error("Trusted owner test ports are unavailable");
   const input = trustedOwnerMaterialEnvironment(env);
@@ -142,18 +142,11 @@ export async function runTrustedOwnerMaterialTask(
     expectedTaskDefinitionArn: input.expectedTaskDefinitionArn,
     expectedClusterArn: input.expectedClusterArn,
     metadataTaskUrl: input.metadataTaskUrl }, ports.metadataFetch);
-  const ownerPrivateKeyPem = await (ports.authorizeBeforeSecret ?? authorizeOwnerMaterialBeforeSecret)(
-    input.config.privateRead!, { candidateId: input.candidateId, runId: input.runId,
-      leaseToken: input.leaseToken, taskArn, signingSecretArn: input.signingSecretArn });
-  if (!ownerPrivateKeyPem || ownerPrivateKeyPem.length > 16_384)
-    throw new Error("Trusted owner signing secret is unavailable");
-  const privateKey = createPrivateKey(ownerPrivateKeyPem);
-  const pinnedKey = input.config.ownerPublicKeys.get(input.config.attestedBy);
-  if (privateKey.asymmetricKeyType !== "ed25519" || !pinnedKey
-    || !createPublicKey(privateKey).export({ type: "spki", format: "der" })
-      .equals(createPublicKey(pinnedKey).export({ type: "spki", format: "der" })))
-    throw new Error("Trusted owner signing identity is unavailable");
-  const config: AwsTrustedOwnerMaterialConfig = { ...input.config, ownerPrivateKeyPem };
+  const config: AwsTrustedOwnerMaterialConfig = { ...input.config,
+    signCapture: payload => (ports.signCapture ?? signOwnerMaterialCapture)(
+      input.config.privateRead!, { candidateId: input.candidateId, runId: input.runId,
+        leaseToken: input.leaseToken, taskArn,
+        signingSecretArn: input.signingSecretArn }, payload) };
   if (ports.issue) await ports.issue(config, input.candidateId, input.runId);
   else await createAwsTrustedOwnerMaterialService(config).issue(input.candidateId, input.runId);
   return "issued";

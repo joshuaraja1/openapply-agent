@@ -6,10 +6,15 @@ import { GetCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { SignatureV4 } from "@smithy/signature-v4";
 import type { AwsCredentialIdentity, Provider } from "@smithy/types";
 import { z } from "zod";
+import { createPrivateKey, createPublicKey, sign } from "node:crypto";
 import { validatePrivateGreenhouseReadConfig,
   type PrivateGreenhouseReadConfig } from "./signed-private-greenhouse-read-client.js";
 import { exactClassicGreenhousePost } from "./reviewed-form-action.js";
 import { officialLeadReviewFingerprint } from "./real-submission-permit.js";
+import { assertProviderCaptureBinding, canonicalProviderCapture,
+  providerCapturePayloadSchema, type ProviderCapturePayload }
+  from "./provider-material-attestation.js";
+import type { FactBackedRun } from "./fact-backed-form-manifest.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const taskArn = z.string().regex(/^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task\/[A-Za-z0-9_-]+\/[a-f0-9]{32}$/);
@@ -28,60 +33,61 @@ export interface MaterialAuthorizationScope {
   signingSecretArn: string;
 }
 
-/** The request contains no applicant data. The task ARN is only a claimed hint;
- * the server derives the authenticated task ID from API Gateway's IAM context. */
-export async function authorizeOwnerMaterialBeforeSecret(
-  config: PrivateGreenhouseReadConfig, scope: MaterialAuthorizationScope,
-  ports: { credentials?: Provider<AwsCredentialIdentity>; fetcher?: typeof fetch } = {}): Promise<string> {
+/** Production task receives one signature, never a reusable private key. */
+export async function signOwnerMaterialCapture(config: PrivateGreenhouseReadConfig,
+  scope: MaterialAuthorizationScope, payload: ProviderCapturePayload,
+  ports: { credentials?: Provider<AwsCredentialIdentity>; fetcher?: typeof fetch } = {}):
+  Promise<string> {
   validatePrivateGreenhouseReadConfig(config);
   const candidateId = uuid.parse(scope.candidateId);
   const runId = uuid.parse(scope.runId);
   const leaseToken = uuid.parse(scope.leaseToken);
   const observedTaskArn = taskArn.parse(scope.taskArn);
-  const secretArn = z.string().regex(/^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:\d{12}:secret:openapply\/staging\/owner-material\/[A-Za-z0-9_-]+-[A-Za-z0-9]{6}$/).parse(scope.signingSecretArn);
+  const signingSecretArn = z.string().regex(/^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:\d{12}:secret:openapply\/staging\/owner-material\/[A-Za-z0-9_-]+-[A-Za-z0-9]{6}$/).parse(scope.signingSecretArn);
+  if (payload.candidateId !== candidateId || payload.runId !== runId
+    || payload.leaseToken !== leaseToken) throw new Error("Owner capture scope changed");
+  const body = JSON.stringify(providerCapturePayloadSchema.parse(payload));
+  if (Buffer.byteLength(body, "utf8") > 256 * 1024)
+    throw new Error("Owner capture payload is oversized");
   const base = new URL(config.privateBaseUrl);
   const path = `/staging/owner-material/authorize/${candidateId}/${runId}`;
   const signer = new SignatureV4({ service: "execute-api", region: config.region,
     credentials: ports.credentials ?? defaultProvider(), sha256: Sha256 });
   const signed = await signer.sign({ method: "POST", protocol: "https:",
-    hostname: base.hostname, path, headers: { host: base.hostname,
+    hostname: base.hostname, path, body, headers: { host: base.hostname,
       "x-openapply-lease-token": leaseToken,
       "x-openapply-task-arn": observedTaskArn,
-      "x-openapply-signing-secret-arn": secretArn,
-      "content-type": "application/octet-stream" }, body: "" });
+      "x-openapply-signing-secret-arn": signingSecretArn,
+      "content-type": "application/json" } });
   const target = new URL(path, base.origin);
   const response = await (ports.fetcher ?? fetch)(target, { method: "POST",
-    headers: signed.headers, body: "", redirect: "manual", credentials: "omit",
+    headers: signed.headers, body, redirect: "manual", credentials: "omit",
     cache: "no-store", signal: AbortSignal.timeout(10_000) });
-  const length = response.headers.get("content-length");
   if (response.status !== 200 || response.url !== target.href
     || response.headers.get("content-type")?.split(";", 1)[0] !== "text/plain"
-    || (length !== null && (!/^\d+$/.test(length) || Number(length) > 16_384))) {
+    || (response.headers.get("content-length") !== null
+      && response.headers.get("content-length") !== "88")) {
     await response.body?.cancel().catch(() => {});
-    throw new Error("Trusted owner pre-secret authorization was rejected");
+    throw new Error("Owner capture signature was rejected");
   }
   const reader = response.body?.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
-    if (!reader) throw new Error("Trusted owner signing secret is unavailable");
+    if (!reader) throw new Error("Owner capture signature was rejected");
     for (;;) {
       const part = await reader.read();
       if (part.done) break;
       total += part.value.byteLength;
-      if (total > 16_384) throw new Error("Trusted owner signing secret is unavailable");
+      if (total > 88) throw new Error("Owner capture signature was rejected");
       chunks.push(part.value);
     }
   } finally { await reader?.cancel().catch(() => {}); }
-  const body = Buffer.concat(chunks, total);
-  try {
-    if (!body.byteLength)
-      throw new Error("Trusted owner signing secret is unavailable");
-    return new TextDecoder("utf-8", { fatal: true }).decode(body);
-  } finally {
-    body.fill(0);
-    for (const chunk of chunks) chunk.fill(0);
-  }
+  const signature = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, total));
+  if (!/^[A-Za-z0-9+/]{86}==$/.test(signature)
+    || Buffer.from(signature, "base64").byteLength !== 64)
+    throw new Error("Owner capture signature was rejected");
+  return signature;
 }
 
 export interface MaterialAuthorizationEvent {
@@ -100,6 +106,7 @@ export interface MaterialAuthorizationConfig {
   reviewedClusterArn: string;
   privateVpceId: string;
   signingSecretArn: string;
+  attestedBy?: string;
 }
 
 function singleHeader(event: MaterialAuthorizationEvent, name: string): unknown {
@@ -116,10 +123,12 @@ function singleHeader(event: MaterialAuthorizationEvent, name: string): unknown 
 
 /** Only the exact started OWNER_TASK row authorizes a pre-secret read. The
  * decision is short lived; the material service rechecks the lease at issue. */
-export async function handleOwnerMaterialAuthorization(event: MaterialAuthorizationEvent,
+async function authorizeOwnerMaterialForSignature(event: MaterialAuthorizationEvent,
   db: Pick<DynamoDBDocumentClient, "send">, config: MaterialAuthorizationConfig,
   readSigningSecret: (secretArn: string) => Promise<string>,
-  nowEpoch = Math.floor(Date.now() / 1_000)): Promise<{ statusCode: number; body: string;
+  hasActivePaidAccess: (subjectId: string, nowEpoch: number) => Promise<boolean>,
+  nowEpoch = Math.floor(Date.now() / 1_000),
+  payload?: ProviderCapturePayload): Promise<{ statusCode: number; body: string;
     headers?: Record<string, string> }> {
   const denied = { statusCode: 403, body: "" };
   if (event.httpMethod !== "POST"
@@ -176,6 +185,7 @@ export async function handleOwnerMaterialAuthorization(event: MaterialAuthorizat
       || deleted || lease?.ownerToken !== leaseToken.data || lease?.runId !== runId.data
       || !Number.isSafeInteger(lease?.expiresAt) || lease.expiresAt <= nowEpoch
       || run?.candidateId !== candidateId.data || run?.runId !== runId.data
+      || typeof run?.subjectId !== "string" || !run.subjectId
       || !Number.isSafeInteger(run?.consentVersion) || run.consentVersion < 1
       || run.jobKey !== task.data.jobKey || run.leadId !== task.data.leadId
       || run.consentVersion !== task.data.consentVersion
@@ -213,10 +223,64 @@ export async function handleOwnerMaterialAuthorization(event: MaterialAuthorizat
       || !uuid.safeParse(intent.receiptArtifactId).success
       || intent.receiptSha256 !== undefined || intent.exactJobConfirmed === true)
       return denied;
+    if (!await hasActivePaidAccess(run.subjectId, nowEpoch)) return denied;
+    if (payload) {
+      if (payload.attestedBy !== config.attestedBy
+        || payload.candidateId !== candidateId.data
+        || payload.runId !== runId.data
+        || payload.leaseToken !== leaseToken.data
+        || payload.jobKey !== run.jobKey || payload.leadId !== run.leadId
+        || payload.consentVersion !== run.consentVersion
+        || payload.postUrl !== action.postUrl) return denied;
+      try { assertProviderCaptureBinding(payload, { candidateId: candidateId.data,
+        runId: runId.data, leaseToken: leaseToken.data, leadId: run.leadId,
+        consentVersion: run.consentVersion, job: run.job,
+        postUrl: action.postUrl } as FactBackedRun, nowEpoch); }
+      catch { return denied; }
+    }
     const signingKey = await readSigningSecret(config.signingSecretArn);
     if (!signingKey || Buffer.byteLength(signingKey, "utf8") > 16_384) return denied;
     return { statusCode: 200, body: signingKey,
       headers: { "cache-control": "no-store", "content-type": "text/plain; charset=utf-8",
         "x-content-type-options": "nosniff" } };
+  } catch { return denied; }
+}
+
+export interface MaterialSigningConfig extends MaterialAuthorizationConfig {
+  attestedBy: string;
+  ownerPublicKeyPem: string;
+}
+
+/** The only handler a future API may expose: recheck the exact run for this
+ * signature, sign inside the broker, and return only an Ed25519 signature. */
+export async function handleOwnerMaterialSign(event: MaterialAuthorizationEvent,
+  db: Pick<DynamoDBDocumentClient, "send">, config: MaterialSigningConfig,
+  readSigningSecret: (secretArn: string) => Promise<string>,
+  hasActivePaidAccess: (subjectId: string, nowEpoch: number) => Promise<boolean>,
+  nowEpoch = Math.floor(Date.now() / 1_000)):
+  Promise<{ statusCode: number; body: string; headers?: Record<string, string> }> {
+  const denied = { statusCode: 403, body: "" };
+  if (typeof event.body !== "string" || Buffer.byteLength(event.body, "utf8") > 256 * 1024)
+    return denied;
+  let raw: unknown;
+  try { raw = JSON.parse(event.body); }
+  catch { return denied; }
+  const parsed = providerCapturePayloadSchema.safeParse(raw);
+  if (!parsed.success) return denied;
+  const result = await authorizeOwnerMaterialForSignature({ ...event, body: "" },
+    db, config, readSigningSecret, hasActivePaidAccess, nowEpoch, parsed.data);
+  if (result.statusCode !== 200) return denied;
+  try {
+    const key = createPrivateKey(result.body);
+    const expected = createPublicKey(config.ownerPublicKeyPem);
+    if (key.asymmetricKeyType !== "ed25519" || expected.asymmetricKeyType !== "ed25519"
+      || !createPublicKey(key).export({ type: "spki", format: "der" })
+        .equals(expected.export({ type: "spki", format: "der" }))) return denied;
+    const canonical = canonicalProviderCapture(parsed.data);
+    try {
+      return { statusCode: 200, body: sign(null, canonical, key).toString("base64"),
+        headers: { "cache-control": "no-store", "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff" } };
+    } finally { canonical.fill(0); }
   } catch { return denied; }
 }
