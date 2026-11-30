@@ -1,4 +1,4 @@
-export function attachJobMatches(auth) {
+export function attachJobMatches(auth, enableChoices = false) {
   const section = document.querySelector('#job-matches');
   const list = document.querySelector('#jobs-list');
   const status = document.querySelector('#jobs-status');
@@ -46,6 +46,34 @@ export function attachJobMatches(auth) {
         link.rel = 'noopener noreferrer';
         link.textContent = 'Open official job posting';
         article.append(title, detail, link);
+        if (enableChoices) {
+          const leadId = job.leadId;
+          if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(leadId)) {
+            throw new Error('Invalid verified lead');
+          }
+          const actions = document.createElement('div'); actions.className = 'actions';
+          for (const [action, label] of [['save', 'Save job'], ['dismiss', 'Dismiss match']]) {
+            const button = document.createElement('button');
+            button.type = 'button'; button.className = 'secondary'; button.textContent = label;
+            button.addEventListener('click', async () => {
+              const current = auth.getIdToken();
+              if (!current) { status.textContent = 'Your session expired. Sign in again.'; return; }
+              button.disabled = true;
+              try {
+                const response = await fetch('/api/jobs/choice', { method: 'POST', cache: 'no-store',
+                  headers: { Authorization: `Bearer ${current}`, 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ leadId, action }) });
+                if (!response.ok) throw new Error('Unavailable');
+                if (action === 'dismiss') article.remove();
+                else button.textContent = 'Saved';
+                status.textContent = action === 'save' ? 'Job saved to your list.' : 'Match dismissed.';
+                window.dispatchEvent(new Event('openapply:job-choice'));
+              } catch { status.textContent = 'Job choice could not be saved. Try again.'; button.disabled = false; }
+            });
+            actions.append(button);
+          }
+          article.append(actions);
+        }
         list.append(article);
       }
       nextPage = Number.isInteger(result.nextPage) && result.nextPage > page && result.nextPage <= 9
