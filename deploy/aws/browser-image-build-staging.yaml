@@ -68,6 +68,8 @@ Resources:
           phases:
             pre_build:
               commands:
+                - test "${SourceBucket}" = "openapply-staging-lambda-${AWS::AccountId}-${AWS::Region}"
+                - test "${SourceKey}" = "browser-image/source-${SourceRevision}-${SourceSha256}.zip"
                 - aws s3api get-object --bucket "${SourceBucket}" --key "${SourceKey}" /tmp/openapply-browser-source.zip >/dev/null
                 - echo "${SourceSha256}  /tmp/openapply-browser-source.zip" | sha256sum -c -
                 - mkdir -p /tmp/openapply-verified-browser-source
