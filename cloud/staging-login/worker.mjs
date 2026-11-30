@@ -29,7 +29,8 @@ export default {
       if (jobs && env.JOB_DISCOVERY_ENABLED !== 'true') {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }
-      if ((savedJobs || jobChoice) && env.SAVED_JOBS_ENABLED !== 'true') {
+      if ((savedJobs || jobChoice) && (env.SAVED_JOBS_ENABLED !== 'true'
+        || env.JOB_DISCOVERY_ENABLED !== 'true')) {
         return new Response('Not found', { status: 404, headers: securityHeaders });
       }
       if (deletion && env.CANDIDATE_DELETION_ENABLED !== 'true') {
