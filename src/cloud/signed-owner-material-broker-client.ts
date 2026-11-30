@@ -10,7 +10,7 @@ import { artifactObjectKey, providerInputsObjectKey,
   verifiedJobPdfObjectKey } from "./candidate-vault.js";
 import { validatePrivateGreenhouseReadConfig,
   type PrivateGreenhouseReadConfig } from "./signed-private-greenhouse-read-client.js";
-import type { FactBackedRun, VerifiedProviderMaterials }
+import type { PreIntentMaterialRun, VerifiedProviderMaterials }
   from "./fact-backed-form-manifest.js";
 import type { OfficialLeadRow } from "./official-lead-sync.js";
 import { providerMaterialRecordSha256 } from "./provider-material-operation-id.js";
@@ -100,9 +100,9 @@ export function createBrokeredOwnerMaterialDataPorts(config: PrivateGreenhouseRe
     version: "1", candidateId: scope.candidateId, artifactId,
     ...(purpose ? { purpose } : {}) });
   return {
-    async loadCurrentRun(candidateId: string, runId: string): Promise<FactBackedRun | null> {
+    async loadPreIntentMaterialRun(candidateId: string, runId: string): Promise<PreIntentMaterialRun | null> {
       exact(candidateId, runId);
-      return await call({ kind: "load-run" }) as FactBackedRun | null;
+      return await call({ kind: "load-run" }) as PreIntentMaterialRun | null;
     },
     async loadOfficialLead(leadId: string): Promise<OfficialLeadRow | null> {
       uuid.parse(leadId);

@@ -52,7 +52,7 @@ required before activation. The template remains disabled and unprovisioned.
 `handleAwsOwnerMaterialBrokerRead` is a narrow, real AWS adapter wrapper for
 the first operation: an exact approved-profile read. It strongly loads the
 owner task, deletion, lease, run, consent, permit, browser task, reviewed
-action, official lead, and unconfirmed submit intent; it also requires paid
+action, official lead, and absence of a JOB row; it also requires paid
 access. It uses the existing candidate vault to decrypt the approved profile
 and zeroes its plaintext buffer after a bounded response. Fake AWS adapter
 tests cover a valid read, lease rotation, deletion, wrong profile, and

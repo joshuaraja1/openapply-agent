@@ -33,6 +33,9 @@ export interface FactBackedRun {
   reviewedFromRunId?: string;
 }
 
+/** Material preparation precedes the one-send JOB intent. */
+export type PreIntentMaterialRun = Omit<FactBackedRun, "receiptArtifactId">;
+
 export interface ReviewedApprovalSource {
   candidateId: string; sourceRunId: string; reviewedRetryRunId: string;
   subjectId: string; leadId: string; jobKey: string; consentVersion: number;

@@ -16,7 +16,7 @@ const taskArn = z.string().regex(
   /^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task\/[A-Za-z0-9_-]+\/[a-f0-9]{32}$/);
 const sha = z.string().regex(/^[a-f0-9]{64}$/);
 const ownerRow = z.object({ pk: z.string(), sk: z.string(), candidateId: uuid,
-  runId: uuid, purpose: z.literal("provider-read"),
+  runId: uuid, purpose: z.enum(["provider-read", "provider-material"]),
   leaseToken: uuid, jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/),
   leadId: uuid, consentVersion: z.number().int().positive(),
   state: z.enum(["reserved", "started", "stopped"]),
@@ -36,8 +36,14 @@ export interface OwnerReadLaunchConfig {
   privateReadBaseUrl: string;
   privateEndpointId: string;
   region: string;
-  containerName: "owner-read";
+  containerName: "owner-read" | "owner-material";
   ledgerTable: "openapply-staging-run-ledger";
+  material?: {
+    privateBrokerBaseUrl: string; privateBrokerEndpointId: string;
+    signingSecretArn: string; ownerAttesterId: string;
+    ownerPublicKeysBase64: string; reviewerPublicKeysBase64: string;
+    entitlementTable: string; artifactBucket: string; artifactKmsKeyArn: string;
+  };
 }
 
 export interface OwnerReadLaunchScope {
@@ -65,7 +71,7 @@ function validated(config: OwnerReadLaunchConfig, scope: OwnerReadLaunchScope,
     || !/^sg-[a-f0-9]+$/.test(config.securityGroupId)
     || !/^vpce-[a-f0-9]+$/.test(config.privateEndpointId)
     || !/^[a-z]{2}(?:-gov)?-[a-z]+-\d$/.test(config.region)
-    || config.containerName !== "owner-read"
+    || !["owner-read", "owner-material"].includes(config.containerName)
     || !/^JOB#[a-f0-9]{64}$/.test(scope.jobKey)
     || !uuid.safeParse(scope.leadId).success
     || !uuid.safeParse(scope.leaseToken).success
@@ -77,6 +83,8 @@ function validated(config: OwnerReadLaunchConfig, scope: OwnerReadLaunchScope,
   const browser = config.browserTaskDefinitionArn.match(/^arn:(aws[a-z-]*):ecs:([a-z0-9-]+):(\d{12}):task-definition\//);
   const role = config.taskRoleArn.match(/^arn:(aws[a-z-]*):iam::(\d{12}):role\//);
   const endpoint = new URL(config.privateReadBaseUrl);
+  const material = config.material;
+  const broker = material ? new URL(material.privateBrokerBaseUrl) : null;
   if (!cluster || !owner || !browser || !role
     || cluster[1] !== owner[1] || cluster[1] !== browser[1] || cluster[1] !== role[1]
     || cluster[2] !== config.region || owner[2] !== config.region || browser[2] !== config.region
@@ -84,7 +92,19 @@ function validated(config: OwnerReadLaunchConfig, scope: OwnerReadLaunchScope,
     || endpoint.protocol !== "https:" || endpoint.port || endpoint.username || endpoint.password
     || endpoint.hostname !== endpoint.hostname.toLowerCase()
     || !new RegExp(`^[a-z0-9]{10}-${config.privateEndpointId}\\.execute-api\\.${config.region}\\.amazonaws\\.com$`).test(endpoint.hostname)
-    || endpoint.pathname !== "/staging" || endpoint.search || endpoint.hash) {
+    || endpoint.pathname !== "/staging" || endpoint.search || endpoint.hash
+    || (config.containerName === "owner-read" && material !== undefined)
+    || (config.containerName === "owner-material"
+      && !config.clusterArn.endsWith(":cluster/openapply-staging-owner-material"))
+    || (config.containerName === "owner-material" && (!material || !broker
+      || broker.protocol !== "https:" || broker.port || broker.username || broker.password
+      || !new RegExp(`^[a-z0-9]{10}-${material.privateBrokerEndpointId}\\.execute-api\\.${config.region}\\.amazonaws\\.com$`).test(broker.hostname)
+      || broker.pathname !== "/staging" || broker.search || broker.hash
+      || broker.hostname === endpoint.hostname
+      || !/^vpce-[a-f0-9]+$/.test(material.privateBrokerEndpointId)
+      || !material.signingSecretArn || !material.ownerAttesterId
+      || !material.ownerPublicKeysBase64 || !material.reviewerPublicKeysBase64
+      || !material.entitlementTable || !material.artifactBucket || !material.artifactKmsKeyArn))) {
     throw new Error("Owner read launch binding differs from private API");
   }
   keys(scope);
@@ -95,15 +115,16 @@ function configHash(config: OwnerReadLaunchConfig): string {
     definition: config.taskDefinitionArn, role: config.taskRoleArn,
     browserDefinition: config.browserTaskDefinitionArn, subnet: config.subnetId,
     securityGroup: config.securityGroupId, endpoint: config.privateReadBaseUrl,
-    endpointId: config.privateEndpointId, region: config.region })).digest("hex");
+    endpointId: config.privateEndpointId, region: config.region,
+    ...(config.material ? { material: config.material } : {}) })).digest("hex");
 }
 
-function clientToken(scope: OwnerReadLaunchScope): string {
-  return createHash("sha256").update(`owner-read:${scope.candidateId}:${scope.runId}`).digest("hex");
+function clientToken(scope: OwnerReadLaunchScope, config: OwnerReadLaunchConfig): string {
+  return createHash("sha256").update(`${config.containerName}:${scope.candidateId}:${scope.runId}`).digest("hex");
 }
 
-function startedBy(scope: OwnerReadLaunchScope): string {
-  return createHash("sha256").update(`owner-read-started:${scope.runId}`).digest("hex").slice(0, 32);
+function startedBy(scope: OwnerReadLaunchScope, config: OwnerReadLaunchConfig): string {
+  return createHash("sha256").update(`${config.containerName}-started:${scope.runId}`).digest("hex").slice(0, 32);
 }
 
 function checks(table: string, scope: OwnerReadLaunchScope, config: OwnerReadLaunchConfig,
@@ -147,7 +168,8 @@ function checks(table: string, scope: OwnerReadLaunchScope, config: OwnerReadLau
  * outcome keeps both until a sweep proves the task stopped or never started. */
 export class DynamoOwnerReadLaunchStore {
   constructor(private readonly db: Pick<DynamoDBDocumentClient, "send">,
-    private readonly table = "openapply-staging-run-ledger") {
+    private readonly table = "openapply-staging-run-ledger",
+    private readonly purpose: "provider-read" | "provider-material" = "provider-read") {
     if (table !== "openapply-staging-run-ledger") throw new Error("Owner launch ledger unavailable");
   }
 
@@ -157,7 +179,8 @@ export class DynamoOwnerReadLaunchStore {
       Key: key, ConsistentRead: true }))).Item;
     if (!raw) return null;
     const row = ownerRow.parse(raw);
-    if (row.pk !== key.pk || row.sk !== key.sk) throw new Error("Owner launch row key changed");
+    if (row.pk !== key.pk || row.sk !== key.sk || row.purpose !== this.purpose)
+      throw new Error("Owner launch row binding changed");
     return row;
   }
 
@@ -165,23 +188,28 @@ export class DynamoOwnerReadLaunchStore {
     const raw = (await this.db.send(new GetCommand({ TableName: this.table,
       Key: slot, ConsistentRead: true }))).Item;
     if (!raw) return null;
-    return z.object({ pk: z.literal(slot.pk), sk: z.literal(slot.sk),
+    const parsed = z.object({ pk: z.literal(slot.pk), sk: z.literal(slot.sk),
       candidateId: uuid, runId: uuid, leaseToken: uuid,
       jobKey: z.string().regex(/^JOB#[a-f0-9]{64}$/), leadId: uuid,
-      consentVersion: z.number().int().positive(), clientToken: sha })
+      consentVersion: z.number().int().positive(), clientToken: sha,
+      purpose: z.enum(["provider-read", "provider-material"]).optional() })
       .parse(raw);
+    if ((parsed.purpose ?? "provider-read") !== this.purpose) return null;
+    return parsed;
   }
 
   async reserve(scope: OwnerReadLaunchScope, config: OwnerReadLaunchConfig,
     nowEpoch: number): Promise<"created" | "existing" | "busy"> {
+    if ((config.containerName === "owner-material" ? "provider-material" : "provider-read")
+      !== this.purpose) throw new Error("Owner launch store purpose differs");
     const existing = await this.read(scope);
     if (existing) return "existing";
     const row: OwnerRow = ownerRow.parse({ ...keys(scope), candidateId: scope.candidateId,
       runId: scope.runId, leaseToken: scope.leaseToken, jobKey: scope.jobKey,
       leadId: scope.leadId, consentVersion: scope.consentVersion,
-      purpose: "provider-read", state: "reserved",
+      purpose: this.purpose, state: "reserved",
       taskDefinitionArn: config.taskDefinitionArn, taskRoleArn: config.taskRoleArn,
-      clientToken: clientToken(scope), configHash: configHash(config),
+      clientToken: clientToken(scope, config), configHash: configHash(config),
       reservedAt: nowEpoch, expiresAt: nowEpoch + 600 });
     try {
       await this.db.send(new TransactWriteCommand({ TransactItems: [
@@ -192,7 +220,7 @@ export class DynamoOwnerReadLaunchStore {
           candidateId: scope.candidateId, runId: scope.runId,
           leaseToken: scope.leaseToken, jobKey: scope.jobKey,
           leadId: scope.leadId, consentVersion: scope.consentVersion,
-          clientToken: row.clientToken },
+          clientToken: row.clientToken, purpose: this.purpose },
           ConditionExpression: "attribute_not_exists(pk)" } },
       ] }));
       return "created";
@@ -214,14 +242,14 @@ export class DynamoOwnerReadLaunchStore {
         ConditionExpression: "clientToken=:token AND configHash=:hash AND leaseToken=:lease AND jobKey=:job AND leadId=:lead AND consentVersion=:version AND #state IN (:reserved,:started) AND (attribute_not_exists(taskArn) OR taskArn=:task)",
         ExpressionAttributeNames: { "#state": "state" },
         ExpressionAttributeValues: { ":task": parsed, ":started": "started",
-          ":reserved": "reserved", ":token": clientToken(scope),
+          ":reserved": "reserved", ":token": clientToken(scope, config),
           ":hash": configHash(config), ":lease": scope.leaseToken,
           ":job": scope.jobKey, ":lead": scope.leadId,
           ":version": scope.consentVersion } } },
       { ConditionCheck: { TableName: this.table, Key: slot,
         ConditionExpression: "candidateId=:candidate AND runId=:run AND clientToken=:token",
         ExpressionAttributeValues: { ":candidate": scope.candidateId,
-          ":run": scope.runId, ":token": clientToken(scope) } } },
+          ":run": scope.runId, ":token": clientToken(scope, config) } } },
     ] }));
   }
 
@@ -258,7 +286,7 @@ export async function launchOwnerReadTask(scope: OwnerReadLaunchScope,
   const reserved = await ports.store.reserve(scope, config, nowEpoch);
   if (reserved === "busy") return "capacity_busy";
   const row = await ports.store.read(scope);
-  if (!row || row.clientToken !== clientToken(scope) || row.configHash !== configHash(config)
+  if (!row || row.clientToken !== clientToken(scope, config) || row.configHash !== configHash(config)
     || row.taskDefinitionArn !== config.taskDefinitionArn
     || row.taskRoleArn !== config.taskRoleArn
     || row.leaseToken !== scope.leaseToken || row.jobKey !== scope.jobKey
@@ -271,7 +299,7 @@ export async function launchOwnerReadTask(scope: OwnerReadLaunchScope,
   if (!await ports.authorize(scope)) throw new Error("Owner read launch unauthorized");
   const response = await ports.ecs.send(new RunTaskCommand({ cluster: config.clusterArn,
     taskDefinition: config.taskDefinitionArn, launchType: "FARGATE", count: 1,
-    clientToken: row.clientToken, startedBy: startedBy(scope),
+    clientToken: row.clientToken, startedBy: startedBy(scope, config),
     enableExecuteCommand: false,
     networkConfiguration: { awsvpcConfiguration: {
       subnets: [config.subnetId], securityGroups: [config.securityGroupId],
@@ -285,6 +313,20 @@ export async function launchOwnerReadTask(scope: OwnerReadLaunchScope,
         { name: "OPENAPPLY_OWNER_CLUSTER_ARN", value: config.clusterArn },
         { name: "OPENAPPLY_PRIVATE_READ_BASE_URL", value: config.privateReadBaseUrl },
         { name: "OPENAPPLY_PRIVATE_READ_ENDPOINT_ID", value: config.privateEndpointId },
+        ...(config.material ? [
+          { name: "OPENAPPLY_PRIVATE_BROKER_BASE_URL", value: config.material.privateBrokerBaseUrl },
+          { name: "OPENAPPLY_PRIVATE_BROKER_ENDPOINT_ID", value: config.material.privateBrokerEndpointId },
+          { name: "OPENAPPLY_OWNER_SIGNING_SECRET_ARN", value: config.material.signingSecretArn },
+          { name: "OPENAPPLY_OWNER_ATTESTER_ID", value: config.material.ownerAttesterId },
+          { name: "OPENAPPLY_OWNER_PUBLIC_KEYS_BASE64", value: config.material.ownerPublicKeysBase64 },
+          { name: "OPENAPPLY_REVIEWER_PUBLIC_KEYS_BASE64", value: config.material.reviewerPublicKeysBase64 },
+          { name: "OPENAPPLY_RUN_LEDGER_TABLE", value: config.ledgerTable },
+          { name: "OPENAPPLY_ENTITLEMENT_TABLE", value: config.material.entitlementTable },
+          { name: "OPENAPPLY_ARTIFACT_BUCKET", value: config.material.artifactBucket },
+          { name: "OPENAPPLY_ARTIFACT_KMS_KEY_ARN", value: config.material.artifactKmsKeyArn },
+          { name: "OPENAPPLY_TECTONIC_BIN", value: "/usr/local/bin/tectonic" },
+          { name: "OPENAPPLY_TECTONIC_CACHE", value: "/opt/tectonic-cache" },
+        ] : []),
       ] }] },
   }));
   const task = response.tasks?.[0]?.taskArn;
@@ -309,7 +351,9 @@ export async function stopOwnerReadTask(scope: OwnerReadLaunchScope,
   validated(config, scope, false);
   const row = await ports.store.read(scope);
   if (!row || row.state === "stopped") return "stopped";
-  if (row.clientToken !== clientToken(scope) || row.configHash !== configHash(config)
+  // Public keys and private endpoints can rotate while a task is running.
+  // Stop by its immutable run token; a changed launch config must not strand it.
+  if (row.clientToken !== clientToken(scope, config)
     || row.leaseToken !== scope.leaseToken || row.jobKey !== scope.jobKey
     || row.leadId !== scope.leadId || row.consentVersion !== scope.consentVersion) {
     throw new Error("Owner stop registry changed");
@@ -317,7 +361,7 @@ export async function stopOwnerReadTask(scope: OwnerReadLaunchScope,
   let task = row.taskArn;
   if (!task) {
     const found = await ports.ecs.send(new ListTasksCommand({ cluster: config.clusterArn,
-      startedBy: startedBy(scope) }));
+      startedBy: startedBy(scope, config) }));
     if (found.nextToken || (found.taskArns?.length ?? 0) > 1) {
       throw new Error("Owner ECS tasks need reconciliation");
     }

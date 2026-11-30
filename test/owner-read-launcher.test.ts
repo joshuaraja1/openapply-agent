@@ -60,6 +60,8 @@ describe("owner read launcher", () => {
           `TASK#${scope.runId}`, `CONSENT#${scope.runId}`,
           `DISPATCH#${scope.runId}`, "LEASE",
           `REAL_SUBMISSION_PERMIT#${scope.runId}`, scope.jobKey]));
+        expect(items.find(item => item.ConditionCheck?.Key?.sk === scope.jobKey)
+          ?.ConditionCheck?.ConditionExpression).toBe("attribute_not_exists(pk)");
         expect(items.some(item => item.Put?.Item?.sk === `OWNER_TASK#${scope.runId}`)).toBe(true);
         expect(items.some(item => item.Put?.Item?.sk === "OWNER_READ_SLOT#0")).toBe(true);
         expect((items.find(item => item.Put?.Item?.sk === `OWNER_TASK#${scope.runId}`)

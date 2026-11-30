@@ -24,9 +24,9 @@ to the endpoint-specific KMS and Secrets Manager hosts, and to the regional
 S3 and DynamoDB hosts through the gateway routes. A public
 `example.com:443` connection timed out. The probe made no employer request,
 read no applicant data, and did not invoke the signing secret. The probe
-function and CloudWatch log group were deleted after the test. Its temporary
-IAM role must remain until AWS releases the Lambda-managed ENI; then detach
-`AWSLambdaVPCAccessExecutionRole` and delete the role.
+function and CloudWatch log group were deleted after the test. AWS later
+released the Lambda-managed ENI, and the temporary IAM policy and role were
+also deleted.
 
 This proves the configured DNS, TLS, and route behavior for a disposable
 probe. It does **not** prove that the owner-material broker Lambda can perform

@@ -216,11 +216,7 @@ async function authorizeOwnerMaterialForSignature(event: MaterialAuthorizationEv
       || lead?.canonicalUrl !== permit.reviewedPostingUrl
       || leadFingerprint !== permit.reviewedLeadFingerprint
       || leadFingerprint !== action.reviewedLeadFingerprint
-      || intent?.state !== "submit_intent" || intent.runId !== runId.data
-      || intent.ownerToken !== leaseToken.data
-      || intent.consentVersion !== run.consentVersion
-      || !uuid.safeParse(intent.receiptArtifactId).success
-      || intent.receiptSha256 !== undefined || intent.exactJobConfirmed === true)
+      || intent)
       return denied;
     if (!await hasActivePaidAccess(run.subjectId, nowEpoch)) return denied;
     if (payload) {

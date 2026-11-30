@@ -81,8 +81,6 @@ const rows: Record<string, unknown> = {
     postUrl: `${postingUrl}/apply`, reviewedLeadFingerprint: leadFingerprint },
   [`TASK#${runId}`]: { candidateId, runId, state: "started", realSubmission: true,
     taskDefinitionArn: browserDefinitionArn },
-  [jobKey]: { state: "submit_intent", runId, ownerToken: leaseToken,
-    consentVersion: 1, receiptArtifactId: "66666666-6666-4666-8666-666666666666" },
   VERIFIED: lead,
 };
 
@@ -228,7 +226,7 @@ describe("private owner material authorization", () => {
     expect(readSigningSecret).not.toHaveBeenCalled();
   });
 
-  it("denies stale or malformed exact-job submit intent", async () => {
+  it("denies any preexisting exact-job row", async () => {
     const readSigningSecret = vi.fn(async () => privatePem);
     for (const changed of [{ consentVersion: 2 }, { receiptArtifactId: "bad-id" }]) {
       const result = await handleOwnerMaterialAuthorization(event,

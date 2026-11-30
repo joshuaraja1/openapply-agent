@@ -60,21 +60,30 @@ describe("private Greenhouse read adapter", () => {
     const materialRole = "arn:aws:iam::123456789012:role/openapply-material-task";
     const materialDefinition = taskDefinitionArn.replace("openapply-reviewed:7",
       "openapply-material:9");
+    const materialClusterArn = "arn:aws:ecs:us-east-1:123456789012:cluster/openapply-staging-owner-material";
+    const materialTaskArn = `${materialClusterArn.replace(":cluster/", ":task/")}/${taskId}`;
     const materialConfig = { ...config, materialTaskRoleArn: materialRole,
-      materialTaskDefinitionArn: materialDefinition };
+      materialTaskDefinitionArn: materialDefinition, materialClusterArn };
     const materialEvent = { ...event, requestContext: { identity: {
       vpceId: config.privateVpceId,
       userArn: `arn:aws:sts::123456789012:assumed-role/openapply-material-task/${taskId}`,
     } } };
     const materialRow = { ...task, purpose: "provider-material",
-      taskRoleArn: materialRole, taskDefinitionArn: materialDefinition };
+      taskRoleArn: materialRole, taskDefinitionArn: materialDefinition,
+      taskArn: materialTaskArn };
     const materialDb = { send: async () => ({ Item: materialRow }) } as unknown as typeof db;
     expect(await authenticatePrivateReadCaller(materialEvent, candidateId, runId,
       materialDb, config)).toBeNull();
     expect(await authenticatePrivateReadCaller(materialEvent, candidateId, runId,
-      materialDb, materialConfig)).toEqual({ candidateId, runId, taskArn,
+      materialDb, materialConfig)).toEqual({ candidateId, runId, taskArn: materialTaskArn,
       taskDefinitionArn: materialDefinition });
+    expect(await authenticatePrivateReadCaller(materialEvent, candidateId, runId,
+      materialDb, { ...config, materialTaskRoleArn: materialRole,
+        materialTaskDefinitionArn: materialDefinition })).toBeNull();
+    expect(await authenticatePrivateReadCaller(materialEvent, candidateId, runId,
+      materialDb, { ...materialConfig, materialClusterArn: clusterArn })).toBeNull();
     for (const changed of [
+      { ...materialRow, taskArn },
       { ...materialRow, purpose: "provider-read" },
       { ...materialRow, taskDefinitionArn },
       { ...materialRow, taskRoleArn: roleArn },

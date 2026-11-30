@@ -93,6 +93,7 @@ function fixture() {
     "openapply-staging-run-ledger", "openapply-staging-entitlements",
     vault as never, new Map([["reviewer-1", pem]]), () => now,
     new Map([["owner-1", pem]]));
+  vi.spyOn(ledger, "loadPreIntentMaterialRun").mockResolvedValue(run);
   vi.spyOn(ledger, "loadCurrentRun").mockResolvedValue(run);
   return { ledger, rows, vault, record, send, materialsSha256 };
 }
@@ -117,7 +118,11 @@ describe("provider material ledger reader", () => {
     expect(transaction.input.TransactItems?.[5]?.ConditionCheck?.Key)
       .toEqual({ pk: `CANDIDATE#${candidateId}`,
         sk: `REAL_SUBMISSION_PERMIT#${runId}` });
-    expect(transaction.input.TransactItems?.[6]?.Put?.Item).toMatchObject({
+    expect(transaction.input.TransactItems?.[6]?.ConditionCheck).toMatchObject({
+      Key: { pk: `CANDIDATE#${candidateId}`, sk: jobKey },
+      ConditionExpression: "attribute_not_exists(pk)",
+    });
+    expect(transaction.input.TransactItems?.[7]?.Put?.Item).toMatchObject({
       pk: `CANDIDATE#${candidateId}`,
       sk: `PROVIDER_INPUTS_ATTEMPT#${runId}#${attestationId}`,
       captureArtifactId, fileArtifactId, leaseToken, state: "pending",
@@ -139,6 +144,9 @@ describe("provider material ledger reader", () => {
     await ledger.commitProviderMaterials(record, captureArtifactId, materialsSha256);
     const transaction = send.mock.calls.map(([command]) => command)
       .find(command => command instanceof TransactWriteCommand) as TransactWriteCommand;
+    expect(transaction.input.TransactItems?.find(item =>
+      item.ConditionCheck?.Key?.sk === jobKey)?.ConditionCheck?.ConditionExpression)
+      .toBe("attribute_not_exists(pk)");
     const update = transaction.input.TransactItems?.find(item =>
       item.Update?.Key?.sk === `PROVIDER_INPUTS_ATTEMPT#${runId}#${attestationId}`)?.Update;
     expect(update?.ConditionExpression).toContain("#state=:pending");

@@ -4,7 +4,7 @@ import { greenhouseFormFingerprint, type GreenhouseQuestionSnapshot } from "../b
 import { isExactGreenhouseEmbed } from "../browser/greenhouse-frame.js";
 import { officialJobKey } from "./durable-journal.js";
 import { exactClassicGreenhousePost } from "./reviewed-form-action.js";
-import type { FactBackedRun, VerifiedProviderMaterials } from "./fact-backed-form-manifest.js";
+import type { PreIntentMaterialRun, VerifiedProviderMaterials } from "./fact-backed-form-manifest.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const hex = z.string().regex(/^[a-f0-9]{64}$/);
@@ -50,7 +50,7 @@ export function verifySignedProviderCapture(value: unknown,
 }
 
 export function assertProviderCaptureBinding(payload: ProviderCapturePayload,
-  run: FactBackedRun, nowEpoch: number): void {
+  run: PreIntentMaterialRun, nowEpoch: number): void {
   const snapshot = payload.snapshot as GreenhouseQuestionSnapshot;
   if (!snapshot || typeof snapshot !== "object"
     || payload.candidateId !== run.candidateId || payload.runId !== run.runId
@@ -94,13 +94,13 @@ export interface VerifiedJobPdfSource {
 }
 
 export interface ProviderMaterialWriterPorts {
-  /** Same trusted current-run reader used by the manifest issuer. */
-  loadCurrentRun(candidateId: string, runId: string): Promise<FactBackedRun | null>;
+  /** Trusted pre-intent reader; the manifest issuer uses loadCurrentRun. */
+  loadPreIntentMaterialRun(candidateId: string, runId: string): Promise<PreIntentMaterialRun | null>;
   /** Private owner capture, never an HTTP request from the browser task. */
-  captureSignedProviderInputs(run: FactBackedRun): Promise<SignedProviderCapture>;
+  captureSignedProviderInputs(run: PreIntentMaterialRun): Promise<SignedProviderCapture>;
   /** Must render and verify the exact job PDF from the approved run profile.
    * No implementation exists in the deployed browser preview; fail closed. */
-  renderVerifiedJobPdf?(run: FactBackedRun): Promise<VerifiedJobPdfSource>;
+  renderVerifiedJobPdf?(run: PreIntentMaterialRun): Promise<VerifiedJobPdfSource>;
   putProviderInputs(candidateId: string, runId: string, artifactId: string,
     bytes: Uint8Array, attestationId: string): Promise<void>;
   putVerifiedJobPdf(candidateId: string, runId: string, artifactId: string,
@@ -109,7 +109,7 @@ export interface ProviderMaterialWriterPorts {
   reserveProviderAttempt(record: VerifiedProviderMaterials,
     captureArtifactId: string): Promise<void>;
   /** Atomic create-only row with current run, consent, lease, action, permit,
-   * exact lead, and unconfirmed submit intent conditions. */
+   * exact lead, and absent JOB-row conditions. */
   commitProviderMaterials(record: VerifiedProviderMaterials,
     captureArtifactId: string, materialsSha256: string): Promise<void>;
 }
@@ -120,7 +120,7 @@ export async function issueProviderMaterialAttestation(candidateId: string, runI
   trustedAttesters: ReadonlyMap<string, string>, ports: ProviderMaterialWriterPorts,
   nowEpoch = Math.floor(Date.now() / 1000)): Promise<VerifiedProviderMaterials> {
   uuid.parse(candidateId); uuid.parse(runId);
-  const run = await ports.loadCurrentRun(candidateId, runId);
+  const run = await ports.loadPreIntentMaterialRun(candidateId, runId);
   if (!run || run.candidateId !== candidateId || run.runId !== runId
     || run.job.provider !== "greenhouse" || !uuid.safeParse(run.profileArtifactId).success
     || !uuid.safeParse(run.leaseToken).success || !uuid.safeParse(run.leadId).success

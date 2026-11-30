@@ -67,7 +67,7 @@ function fixture() {
     events.push("lead");
     return { Item: lead };
   }) };
-  const ledger = { loadCurrentRun: vi.fn(async () => { events.push("run"); return run; }),
+  const ledger = { loadPreIntentMaterialRun: vi.fn(async () => { events.push("run"); return run; }),
     reserveProviderAttempt: vi.fn(async () => { events.push("reserve"); }),
     commitProviderMaterials: vi.fn(async () => { events.push("commit"); }) };
   const vault = { read: vi.fn(async () => Buffer.from("unused")),
@@ -174,7 +174,7 @@ describe("private trusted owner material composition", () => {
 
   it("rejects a stale task lease before capture or artifact writes", async () => {
     const f = fixture();
-    f.ledger.loadCurrentRun.mockResolvedValueOnce({ ...run,
+    f.ledger.loadPreIntentMaterialRun.mockResolvedValueOnce({ ...run,
       leaseToken: "00000000-0000-4000-8000-000000000099" });
     await expect(f.service().issue(candidateId, runId))
       .rejects.toThrow("Current exact-job run unavailable");
@@ -188,6 +188,6 @@ describe("private trusted owner material composition", () => {
     await expect(f.service().issue(candidateId,
       "00000000-0000-4000-8000-000000000099"))
       .rejects.toThrow("Owner material run scope changed");
-    expect(f.ledger.loadCurrentRun).not.toHaveBeenCalled();
+    expect(f.ledger.loadPreIntentMaterialRun).not.toHaveBeenCalled();
   });
 });

@@ -42,7 +42,7 @@ function fixture(includePdf = true) {
   const signed = () => ({ payload, signatureBase64: sign(null,
     canonicalProviderCapture(payload), privateKey).toString("base64") });
   const ports: ProviderMaterialWriterPorts = {
-    loadCurrentRun: vi.fn(async () => run),
+    loadPreIntentMaterialRun: vi.fn(async () => run),
     captureSignedProviderInputs: vi.fn(async () => signed()),
     renderVerifiedJobPdf: vi.fn(async () => {
       const bytes = Buffer.from(pdf);

@@ -14,7 +14,7 @@ one-run CLI for an eventual dedicated owner-material container. It requires
 cluster, and link-local task metadata. For each captured payload it calls a
 private, IAM-signed signing endpoint. The broker verifies the authenticated
 ECS task ARN, exact active `OWNER_TASK#run` row, current lease, consent,
-permit, reviewed action, lead, and unconfirmed intent before its role fetches
+permit, reviewed action, lead, and absence of the JOB row before its role fetches
 the Ed25519 signing key from Secrets Manager. It returns only a signature.
 The material task role has no direct secret-read grant; the CLI never receives
 the key. The
@@ -52,9 +52,10 @@ provider-input and verified-PDF object prefixes. The broker must fetch
 the signing key from a separately scoped secret for each signature and rotate the public-key
 allowlist without persisting plaintext key material or logging hidden values.
 
-The ledger's `loadCurrentRun` is the sole run source: it checks deletion,
-paid access, current consent, lease, reviewed action, one-run permit, exact
-lead, and unconfirmed submit intent. The service re-reads the exact official
+The ledger's `loadPreIntentMaterialRun` checks deletion, paid access, current
+consent, lease, reviewed action, one-run permit, exact lead, and absence of the
+JOB row. The manifest issuer separately uses `loadCurrentRun`, which requires
+submit intent and a reserved receipt ID. The service re-reads the exact official
 lead around form capture, uses the trusted offline PDF renderer, reserves an
 orphan-recovery attempt before either ciphertext write, and commits only through
 the ledger's conditional transaction. A changed lead or failed reservation

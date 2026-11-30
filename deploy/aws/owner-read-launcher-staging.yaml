@@ -152,7 +152,6 @@ Resources:
           OWNER_READ_PRIVATE_API_ENDPOINT_ID: !Ref OwnerReadPrivateApiEndpointId
           OWNER_READ_REVIEWER_IDS: !Ref OwnerReadReviewerIds
           ENTITLEMENT_TABLE_NAME: !Ref EntitlementTableName
-          AWS_REGION: !Ref 'AWS::Region'
 
   OwnerReadSweepRule:
     Type: AWS::Events::Rule

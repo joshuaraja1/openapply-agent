@@ -21,6 +21,10 @@ Parameters:
     Default: ''
     AllowedPattern: '^$|^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]+$'
   MaterialTaskDefinitionArn: { Type: String, Default: '' }
+  MaterialClusterArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws[a-z-]*:ecs:[a-z0-9-]+:[0-9]{12}:cluster/openapply-staging-owner-material$'
   ReviewedClusterArn: { Type: String, Default: '' }
   ReviewedOperatorIds: { Type: String, Default: '' }
   RunLedgerTableName:
@@ -76,6 +80,8 @@ Rules:
         AssertDescription: Exact material task role is required.
       - Assert: !Not [!Equals [!Ref MaterialTaskDefinitionArn, '']]
         AssertDescription: Exact material task definition is required.
+      - Assert: !Not [!Equals [!Ref MaterialClusterArn, '']]
+        AssertDescription: Exact material ECS cluster is required.
 
 Resources:
   ApiEndpointSecurityGroup:
@@ -199,6 +205,7 @@ Resources:
           MATERIAL_OWNER_READ_ENABLED: !If [MaterialReadEnabled, '1', '0']
           MATERIAL_TASK_ROLE_ARN: !If [MaterialReadEnabled, !Ref MaterialTaskRoleArn, '']
           MATERIAL_TASK_DEFINITION_ARN: !If [MaterialReadEnabled, !Ref MaterialTaskDefinitionArn, '']
+          MATERIAL_CLUSTER_ARN: !If [MaterialReadEnabled, !Ref MaterialClusterArn, '']
 
   PrivateApi:
     Type: AWS::ApiGateway::RestApi
