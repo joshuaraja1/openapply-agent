@@ -31,6 +31,16 @@ export async function runCloudBrowserTask(): Promise<"smoke" | string> {
   const mode = process.env.OPENAPPLY_CLOUD_TASK_MODE ?? "smoke";
   if (mode === "smoke") { await runBrowserSmoke(); return "smoke"; }
   if (mode === "fixture") { await runSyntheticBrowserFixture(); return "fixture"; }
+  if (mode === "fictional-acceptance") {
+    if (process.env.OPENAPPLY_CLOUD_ACCEPTANCE_ONLY !== "1"
+      || process.env.OPENAPPLY_SUBMISSION_MODE !== "disabled") {
+      throw new Error("Fictional cloud acceptance mode is disabled");
+    }
+    process.env.OPENAPPLY_DEMO_OUTPUT_DIR = "/tmp";
+    const { runFictionalDemo } = await import("../demo/cli.js");
+    await runFictionalDemo();
+    return "fictional-acceptance";
+  }
   if (mode === "preview") {
     if (process.env.OPENAPPLY_CLOUD_PREVIEW_ONLY !== "1"
       || process.env.OPENAPPLY_SUBMISSION_MODE !== "disabled") {

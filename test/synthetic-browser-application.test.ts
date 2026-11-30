@@ -46,6 +46,13 @@ describe("synthetic-only cloud browser adapter", () => {
     vi.stubEnv("OPENAPPLY_CLOUD_TASK_MODE", "synthetic");
     vi.stubEnv("OPENAPPLY_ENABLE_CLOUD_QUEUE_TASK", "0");
     await expect(runCloudBrowserTask()).rejects.toThrow("disabled");
+    vi.stubEnv("OPENAPPLY_CLOUD_TASK_MODE", "fictional-acceptance");
+    vi.stubEnv("OPENAPPLY_CLOUD_ACCEPTANCE_ONLY", undefined);
+    vi.stubEnv("OPENAPPLY_SUBMISSION_MODE", "disabled");
+    await expect(runCloudBrowserTask()).rejects.toThrow("Fictional cloud acceptance mode is disabled");
+    vi.stubEnv("OPENAPPLY_CLOUD_ACCEPTANCE_ONLY", "1");
+    vi.stubEnv("OPENAPPLY_SUBMISSION_MODE", "enabled");
+    await expect(runCloudBrowserTask()).rejects.toThrow("Fictional cloud acceptance mode is disabled");
   });
 
   it("does not allow direct invocation of the legacy Greenhouse runtime", async () => {

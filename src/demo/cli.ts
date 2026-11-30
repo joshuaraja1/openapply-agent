@@ -1,9 +1,11 @@
 import { execFile } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { StoredFakeVerificationMailbox, VerificationService, type VerificationRequest }
   from "../auth/verification-service.js";
@@ -135,7 +137,15 @@ async function demonstrateFakeMailbox(outputDirectory: string): Promise<void> {
   process.stdout.write("Two independent fictional email requests correlated after provider reopen.\n");
 }
 
-async function main(): Promise<void> {
+/** The compiled entry is used by the non-root cloud browser image; local development uses tsx. */
+function workerCommand(databasePath: string, fixtureUrl: string, command: string,
+  args: string[]): string[] {
+  const compiled = fileURLToPath(new URL("./worker-cli.js", import.meta.url));
+  if (existsSync(compiled)) return [compiled, databasePath, fixtureUrl, command, ...args];
+  return ["--import", "tsx", "src/demo/worker-cli.ts", databasePath, fixtureUrl, command, ...args];
+}
+
+export async function runFictionalDemo(): Promise<void> {
   const outputParent = process.env.OPENAPPLY_DEMO_OUTPUT_DIR ?? tmpdir();
   await mkdir(outputParent, { recursive: true, mode: 0o700 });
   const outputDirectory = await mkdtemp(join(outputParent, "openapply-fictional-demo-"));
@@ -157,8 +167,9 @@ async function main(): Promise<void> {
     workflow.enqueue("fictional-user", { id: applicationB, jobId: "fixture-b", applicant, resumePath: resumeBPath });
     workflow.close();
     const worker = async (command: string, ...args: string[]) => {
-      const { stdout } = await execFileAsync(process.execPath, ["--import", "tsx", "src/demo/worker-cli.ts",
-        databasePath, server.baseUrl, command, ...args], { timeout: 45_000, cwd: process.cwd() });
+      const { stdout } = await execFileAsync(process.execPath,
+        workerCommand(databasePath, server.baseUrl, command, args),
+        { timeout: 45_000, cwd: process.cwd() });
       return JSON.parse(stdout) as Array<{ id: string; stage: string }>;
     };
 
@@ -209,4 +220,6 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch(error => { console.error(error); process.exitCode = 1; });
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  runFictionalDemo().catch(error => { console.error(error); process.exitCode = 1; });
+}

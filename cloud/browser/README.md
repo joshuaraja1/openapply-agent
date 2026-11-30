@@ -9,6 +9,18 @@ CI also runs `OPENAPPLY_CLOUD_TASK_MODE=fixture` in the same isolated image.
 That diagnostic exercises the synthetic browser form and receipt verifier
 with disposable hardcoded data, still without AWS or employer traffic.
 
+The image also has a separate **fictional A/B acceptance** mode, disabled by
+default. It runs the compiled local demo in the same non-root image with
+`OPENAPPLY_CLOUD_TASK_MODE=fictional-acceptance`,
+`OPENAPPLY_CLOUD_ACCEPTANCE_ONLY=1`, and
+`OPENAPPLY_SUBMISSION_MODE=disabled`. It starts a loopback fictional ATS,
+parks A for a simulated challenge, submits B to that fixture, restarts the
+worker process, and resumes A once. It creates two job-bound fictional PDFs
+and correlates two fake mailbox requests. No AWS credentials, real applicant,
+real mailbox, or employer connection is used. CI runs this mode with Docker
+networking disabled. It is an image acceptance test, not the hosted production
+application workflow or a deployed Fargate task.
+
 There is an opt-in **synthetic-only** queue mode for a disposable staging
 candidate. Set `OPENAPPLY_CLOUD_TASK_MODE=synthetic`,
 `OPENAPPLY_CLOUD_SYNTHETIC_ONLY=1`, and
