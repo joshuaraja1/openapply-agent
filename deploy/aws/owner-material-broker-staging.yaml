@@ -372,7 +372,6 @@ Resources:
           OWNER_ATTESTER_ID: !Ref OwnerAttesterId
           OWNER_PUBLIC_KEY_PEM_BASE64: !Ref OwnerPublicKeyPemBase64
           OPENAPPLY_OWNER_MATERIAL_BROKER_ENABLED: '1'
-          AWS_REGION: !Ref 'AWS::Region'
           MATERIAL_TASK_ROLE_ARN: !GetAtt MaterialTaskRole.Arn
           MATERIAL_TASK_DEFINITION_ARN: !Ref MaterialTask
           MATERIAL_CLUSTER_ARN: !Ref ReviewedClusterArn
