@@ -54,14 +54,19 @@ function metadataResponse(target: string, overrides: Record<string, unknown> = {
 describe("trusted owner material task entry", () => {
   it("checks ECS identity before fetching the signing key or issuing materials", async () => {
     const metadataFetch = vi.fn(async (target: string) => metadataResponse(target));
-    const readSigningSecret = vi.fn(async () => privatePem);
     const issue = vi.fn(async () => {});
+    const authorizeBeforeSecret = vi.fn(async () => privatePem);
     expect(await runTrustedOwnerMaterialTask(env, {
-      metadataFetch: metadataFetch as typeof fetch, readSigningSecret, issue,
+      metadataFetch: metadataFetch as typeof fetch, authorizeBeforeSecret,
+      issue,
     })).toBe("issued");
     expect(metadataFetch).toHaveBeenCalledOnce();
-    expect(readSigningSecret).toHaveBeenCalledWith(env.OPENAPPLY_OWNER_SIGNING_SECRET_ARN,
-      "us-east-1");
+    expect(authorizeBeforeSecret).toHaveBeenCalledWith(expect.anything(), {
+      candidateId: env.OPENAPPLY_CANDIDATE_ID, runId: env.OPENAPPLY_RUN_ID,
+      leaseToken: env.OPENAPPLY_LEASE_TOKEN,
+      taskArn: `arn:aws:ecs:us-east-1:123456789012:task/reviewed/${taskId}`,
+      signingSecretArn: env.OPENAPPLY_OWNER_SIGNING_SECRET_ARN,
+    });
     expect(issue).toHaveBeenCalledWith(expect.objectContaining({
       attestedBy: "owner-1", ownerPrivateKeyPem: privatePem,
       expectedScope: { candidateId: env.OPENAPPLY_CANDIDATE_ID,
@@ -87,14 +92,12 @@ describe("trusted owner material task entry", () => {
   });
 
   it("does not fetch the signing key when ECS metadata differs", async () => {
-    const readSigningSecret = vi.fn(async () => privatePem);
     const issue = vi.fn(async () => {});
     await expect(runTrustedOwnerMaterialTask(env, {
       metadataFetch: vi.fn(async (target: string) => metadataResponse(target,
         { Cluster: clusterArn.replace("reviewed", "other") })) as typeof fetch,
-      readSigningSecret, issue,
+      authorizeBeforeSecret: vi.fn(async () => privatePem), issue,
     })).rejects.toThrow();
-    expect(readSigningSecret).not.toHaveBeenCalled();
     expect(issue).not.toHaveBeenCalled();
   });
 
@@ -104,8 +107,18 @@ describe("trusted owner material task entry", () => {
     const issue = vi.fn(async () => {});
     await expect(runTrustedOwnerMaterialTask(env, {
       metadataFetch: vi.fn(async (target: string) => metadataResponse(target)) as typeof fetch,
-      readSigningSecret: vi.fn(async () => other), issue,
+      authorizeBeforeSecret: vi.fn(async () => other), issue,
     })).rejects.toThrow("Trusted owner signing identity is unavailable");
+    expect(issue).not.toHaveBeenCalled();
+  });
+
+  it("does not fetch the key when the private exact-task authorization denies", async () => {
+    const issue = vi.fn(async () => {});
+    await expect(runTrustedOwnerMaterialTask(env, {
+      metadataFetch: vi.fn(async (target: string) => metadataResponse(target)) as typeof fetch,
+      authorizeBeforeSecret: vi.fn(async () => { throw new Error("denied"); }),
+      issue,
+    })).rejects.toThrow("denied");
     expect(issue).not.toHaveBeenCalled();
   });
 });

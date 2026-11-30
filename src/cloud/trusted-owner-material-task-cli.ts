@@ -3,7 +3,6 @@
 import { createPrivateKey, createPublicKey } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { z } from "zod";
 import { createAwsTrustedOwnerMaterialService,
   type AwsTrustedOwnerMaterialConfig } from "./aws-trusted-owner-material-service.js";
@@ -11,6 +10,8 @@ import { ownerTaskMetadataUrl, verifyOwnerTaskMetadata }
   from "./owner-read-task-cli.js";
 import { validatePrivateGreenhouseReadConfig }
   from "./signed-private-greenhouse-read-client.js";
+import { authorizeOwnerMaterialBeforeSecret }
+  from "./private-owner-material-authorization.js";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const definitionArnPattern = /^arn:(aws[a-z-]*):ecs:([a-z0-9-]+):(\d{12}):task-definition\/([A-Za-z0-9_-]+):(\d+)$/;
@@ -120,42 +121,30 @@ export function trustedOwnerMaterialEnvironment(env: NodeJS.ProcessEnv):
 
 export interface TrustedOwnerMaterialTaskPorts {
   metadataFetch?: typeof fetch;
-  readSigningSecret?(arn: string, region: string): Promise<string>;
+  authorizeBeforeSecret?: typeof authorizeOwnerMaterialBeforeSecret;
   issue?(config: AwsTrustedOwnerMaterialConfig,
     candidateId: string, runId: string): Promise<void>;
 }
 
-async function readSigningSecret(arn: string, region: string): Promise<string> {
-  const client = new SecretsManagerClient({ region });
-  try {
-    const result = await client.send(new GetSecretValueCommand({ SecretId: arn }));
-    if (result.SecretBinary) {
-      const bytes = Buffer.from(result.SecretBinary);
-      try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
-      finally { bytes.fill(0); }
-    }
-    if (result.SecretString) return result.SecretString;
-    throw new Error("Trusted owner signing secret is unavailable");
-  } finally { client.destroy(); }
-}
-
-/** Identity check precedes secret retrieval; the service checks the live
+/** The private broker authorizes exact task/lease and then retrieves the key.
+ * The material task role has no direct Secrets Manager grant. The service checks the live
  * lease, permit, consent, paid access, and exact job again before issue. */
 export async function runTrustedOwnerMaterialTask(
   env: NodeJS.ProcessEnv = process.env,
   ports: TrustedOwnerMaterialTaskPorts = {}): Promise<"issued"> {
-  if ((ports.readSigningSecret || ports.issue || ports.metadataFetch)
+  if ((ports.issue || ports.metadataFetch || ports.authorizeBeforeSecret)
     && process.env.NODE_ENV !== "test")
     throw new Error("Trusted owner test ports are unavailable");
   const input = trustedOwnerMaterialEnvironment(env);
-  await verifyOwnerTaskMetadata({ config: input.config.privateRead!,
+  const taskArn = await verifyOwnerTaskMetadata({ config: input.config.privateRead!,
     scope: { candidateId: input.candidateId, runId: input.runId,
       leaseToken: input.leaseToken },
     expectedTaskDefinitionArn: input.expectedTaskDefinitionArn,
     expectedClusterArn: input.expectedClusterArn,
     metadataTaskUrl: input.metadataTaskUrl }, ports.metadataFetch);
-  const ownerPrivateKeyPem = await (ports.readSigningSecret ?? readSigningSecret)(
-    input.signingSecretArn, input.config.region);
+  const ownerPrivateKeyPem = await (ports.authorizeBeforeSecret ?? authorizeOwnerMaterialBeforeSecret)(
+    input.config.privateRead!, { candidateId: input.candidateId, runId: input.runId,
+      leaseToken: input.leaseToken, taskArn, signingSecretArn: input.signingSecretArn });
   if (!ownerPrivateKeyPem || ownerPrivateKeyPem.length > 16_384)
     throw new Error("Trusted owner signing secret is unavailable");
   const privateKey = createPrivateKey(ownerPrivateKeyPem);

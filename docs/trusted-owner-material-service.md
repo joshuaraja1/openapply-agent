@@ -11,8 +11,12 @@ one-run CLI for an eventual dedicated owner-material container. It requires
 `OPENAPPLY_OWNER_TASK_MODE=greenhouse-material`,
 `OPENAPPLY_OWNER_MATERIAL_ENABLED=1`, and
 `OPENAPPLY_SUBMISSION_MODE=disabled`. It checks the exact ECS task definition,
-cluster, and link-local task metadata before fetching the Ed25519 signing key
-from an ARN under `openapply/staging/owner-material/` in Secrets Manager. The
+cluster, and link-local task metadata. It then calls a separate private,
+IAM-signed pre-secret authorization endpoint. That endpoint must verify the
+authenticated ECS task ARN against the exact active `OWNER_TASK#run` row,
+including its lease and expiry, before its broker role fetches the Ed25519
+signing key from an ARN under `openapply/staging/owner-material/` in Secrets Manager.
+The material task role has no direct secret-read grant. The
 secret ARN, task, cluster, KMS key, and region must share the same AWS account
 and partition. The secret's public key must match a pinned owner public key.
 The CLI then issues materials for only the configured candidate, run, and
@@ -25,8 +29,10 @@ private read API base URL and endpoint ID; ledger and entitlement tables;
 artifact bucket and KMS key ARN; private work root and Tectonic paths; owner
 attester ID; and base64-encoded JSON maps of reviewer and owner public PEM
 keys. The private signing key itself is never an environment variable. The
-entry point is **not referenced by a deployed ECS task definition**. A
-separate task role, secret IAM grant, private network confinement, strict
+entry point and pre-secret API are **not referenced by deployed AWS resources**.
+The exact IAM and per-run broker requirements are in
+[`trusted-owner-material-deployment.md`](trusted-owner-material-deployment.md).
+A separate task role, broker-only secret IAM grant, private network confinement, strict
 stop/expiry, and combined end-to-end crash test remain required before any
 staging activation. This CLI does not submit an employer application.
 
@@ -42,7 +48,7 @@ The service accepts a dedicated Ed25519 private key only inside the eventual
 isolated owner process. It checks that key against the pinned owner public key
 before constructing AWS ports. The browser task must not receive that secret,
 the provider attestation table write grant, or direct access to the encrypted
-provider-input and verified-PDF object prefixes. The owner process must fetch
+provider-input and verified-PDF object prefixes. The broker must fetch
 the signing key from a separately scoped secret and rotate the public-key
 allowlist without persisting plaintext key material or logging hidden values.
 

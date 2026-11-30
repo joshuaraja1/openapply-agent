@@ -1,0 +1,90 @@
+import { describe, expect, it, vi } from "vitest";
+import { GetCommand } from "@aws-sdk/lib-dynamodb";
+import { handleOwnerMaterialAuthorization, authorizeOwnerMaterialBeforeSecret }
+  from "../src/cloud/private-owner-material-authorization.js";
+
+const candidateId = "11111111-1111-4111-8111-111111111111";
+const runId = "22222222-2222-4222-8222-222222222222";
+const leaseToken = "33333333-3333-4333-8333-333333333333";
+const taskId = "a".repeat(32);
+const roleArn = "arn:aws:iam::123456789012:role/openapply-owner-material";
+const signingSecretArn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:openapply/staging/owner-material/key-a1b2c3";
+const taskArn = `arn:aws:ecs:us-east-1:123456789012:task/reviewed/${taskId}`;
+const config = {
+  ledgerTable: "openapply-staging-run-ledger", reviewedTaskRoleArn: roleArn,
+  reviewedTaskDefinitionArn:
+    "arn:aws:ecs:us-east-1:123456789012:task-definition/openapply-owner-material:7",
+  reviewedClusterArn: "arn:aws:ecs:us-east-1:123456789012:cluster/reviewed",
+  privateVpceId: "vpce-a1b2c3",
+  signingSecretArn,
+};
+const event = {
+  httpMethod: "POST", body: "",
+  pathParameters: { candidateId, runId },
+  headers: { "x-openapply-lease-token": leaseToken, "x-openapply-task-arn": taskArn,
+    "x-openapply-signing-secret-arn": signingSecretArn },
+  requestContext: { identity: { userArn:
+    `arn:aws:sts::123456789012:assumed-role/openapply-owner-material/${taskId}`,
+    vpceId: "vpce-a1b2c3" } },
+};
+const active = { candidateId, runId, leaseToken, taskArn,
+  state: "started", purpose: "provider-material", taskDefinitionArn: config.reviewedTaskDefinitionArn,
+  taskRoleArn: roleArn, expiresAt: 2_000 };
+
+describe("private owner material authorization", () => {
+  it("authorizes only a strongly consistent active exact-task row", async () => {
+    const send = vi.fn(async (command: GetCommand) => {
+      expect(command.input).toMatchObject({ TableName: config.ledgerTable,
+        Key: { pk: `CANDIDATE#${candidateId}`, sk: `OWNER_TASK#${runId}` },
+        ConsistentRead: true });
+      return { Item: active };
+    });
+    const readSigningSecret = vi.fn(async () => "PRIVATE KEY");
+    expect(await handleOwnerMaterialAuthorization(event, { send } as never, config,
+      readSigningSecret, 1_999)).toMatchObject({ statusCode: 200, body: "PRIVATE KEY" });
+    expect(readSigningSecret).toHaveBeenCalledOnce();
+  });
+
+  it("rejects mismatched task, stale lease, expired task and wrong IAM caller", async () => {
+    const readSigningSecret = vi.fn(async () => "PRIVATE KEY");
+    const check = async (item: unknown, changedEvent = event, now = 1_999) =>
+      handleOwnerMaterialAuthorization(changedEvent, { send: vi.fn(async () => ({ Item: item })) } as never,
+        config, readSigningSecret, now);
+    expect((await check({ ...active, taskArn: taskArn.replace(taskId, "b".repeat(32)) })).statusCode)
+      .toBe(403);
+    expect((await check({ ...active, leaseToken: "44444444-4444-4444-8444-444444444444" })).statusCode)
+      .toBe(403);
+    expect((await check(active, event, 2_000)).statusCode).toBe(403);
+    expect((await check(active, { ...event, requestContext: { identity: { ...event.requestContext.identity,
+      userArn: event.requestContext.identity.userArn.replace(taskId, "b".repeat(32)) } } })).statusCode)
+      .toBe(403);
+    expect((await check(active, { ...event, headers: { ...event.headers,
+      "x-openapply-task-arn": taskArn.replace(taskId, "b".repeat(32)) } })).statusCode)
+      .toBe(403);
+    expect(readSigningSecret).not.toHaveBeenCalled();
+  });
+
+  it("signs the exact private path and sends no identifiers in URL query", async () => {
+    const target = "https://abcdefghij-vpce-a1b2c3.execute-api.us-east-1.amazonaws.com"
+      + `/staging/owner-material/authorize/${candidateId}/${runId}`;
+    const fetcher = vi.fn(async (url: URL, init: RequestInit) => {
+      expect(url.href).toBe(target);
+      expect(init.method).toBe("POST");
+      expect(new Headers(init.headers).get("x-openapply-lease-token")).toBe(leaseToken);
+      expect(new Headers(init.headers).get("x-openapply-task-arn")).toBe(taskArn);
+      expect(new Headers(init.headers).get("x-openapply-signing-secret-arn"))
+        .toBe(signingSecretArn);
+      const response = new Response("PRIVATE KEY", { status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8" } });
+      Object.defineProperty(response, "url", { value: target });
+      return response;
+    });
+    expect(await authorizeOwnerMaterialBeforeSecret({ privateBaseUrl:
+      "https://abcdefghij-vpce-a1b2c3.execute-api.us-east-1.amazonaws.com/staging",
+      region: "us-east-1", endpointId: "vpce-a1b2c3" },
+    { candidateId, runId, leaseToken, taskArn, signingSecretArn },
+    { credentials: async () => ({ accessKeyId: "AKID", secretAccessKey: "SECRET" }),
+      fetcher: fetcher as typeof fetch })).toBe("PRIVATE KEY");
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+});

@@ -56,7 +56,7 @@ export function ownerReadTaskEnvironment(env: NodeJS.ProcessEnv): OwnerReadTaskE
 }
 
 export async function verifyOwnerTaskMetadata(input: OwnerReadTaskEnvironment,
-  fetcher: typeof fetch = fetch): Promise<void> {
+  fetcher: typeof fetch = fetch): Promise<string> {
   const response = await fetcher(input.metadataTaskUrl, { method: "GET",
     redirect: "manual", signal: AbortSignal.timeout(3_000) });
   const declared = response.headers.get("content-length");
@@ -87,6 +87,7 @@ export async function verifyOwnerTaskMetadata(input: OwnerReadTaskEnvironment,
     || !observed.TaskARN.startsWith(`${match[1]}:task/${input.expectedClusterArn.split("/").at(-1)}/`)) {
     throw new Error("Dedicated owner ECS task identity changed");
   }
+  return observed.TaskARN;
 }
 
 export async function runOwnerReadTask(env: NodeJS.ProcessEnv = process.env,
