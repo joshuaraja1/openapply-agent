@@ -73,3 +73,14 @@ recreates the fixture employer draft and matches the saved PDF hash before
 completing the simulated intervention. This verifies workflow checkpoint
 transfer and does not exercise the hosted broker, browser cookie import, or
 the public employer submission path.
+
+
+Provision a dedicated storage stack using
+`deploy/aws/fictional-replacement-storage-staging.yaml` and the existing staging
+private subnet and VPC. The runner expects it to be named
+`openapply-staging-fictional-replacement-storage`. Build the reviewed source
+into the staging ECR repository under the full source SHA. Run
+`bash scripts/aws-fictional-replacement-drill.sh <full-source-sha>`. The
+runner resolves the digest, registers a dedicated task definition, and starts
+a replacement only after the first task has stopped and logged a parked
+checkpoint. Use a fresh storage stack for another run.
