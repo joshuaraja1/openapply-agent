@@ -21,3 +21,18 @@ export async function stopCandidateOwnerTasksViaLambda(candidateId: string,
   catch { throw new Error("Owner stop acknowledgement unavailable"); }
   return responseSchema.parse(decoded).outcome;
 }
+
+/** Attempt every configured owner-task stop before deciding whether purge may proceed. */
+export async function stopCandidateOwnerTasksViaLambdas(candidateId: string,
+  launcherArns: readonly string[], lambda: Pick<LambdaClient, "send">):
+    Promise<"stopped" | "pending"> {
+  if (!launcherArns.length || launcherArns.length > 2
+    || new Set(launcherArns).size !== launcherArns.length)
+    throw new Error("Owner stop targets unavailable");
+  const outcomes = await Promise.allSettled(launcherArns.map(arn =>
+    stopCandidateOwnerTasksViaLambda(candidateId, arn, lambda)));
+  if (outcomes.some(outcome => outcome.status === "rejected"))
+    throw new Error("Owner stop acknowledgement unavailable");
+  return outcomes.some(outcome => outcome.status === "fulfilled"
+    && outcome.value === "pending") ? "pending" : "stopped";
+}
