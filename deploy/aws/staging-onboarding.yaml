@@ -10,6 +10,10 @@ Parameters:
     Type: String
     AllowedValues: ['true', 'false']
     Default: 'false'
+  EnableProfileHistory:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
   OfficialSourcesJson:
     Type: String
     Default: ''
@@ -86,6 +90,9 @@ Conditions:
   JobDiscoveryEnabled: !And
     - !Condition OnboardingEnabled
     - !Equals [!Ref EnableJobDiscovery, 'true']
+  ProfileHistoryEnabled: !And
+    - !Condition OnboardingEnabled
+    - !Equals [!Ref EnableProfileHistory, 'true']
   DeletionEnabled: !And
     - !Condition OnboardingEnabled
     - !Equals [!Ref EnableCandidateDeletion, 'true']
@@ -106,6 +113,11 @@ Conditions:
     - !Equals [!Ref EnableQuestionApproval, 'true']
 
 Rules:
+  ProfileHistoryConfiguration:
+    RuleCondition: !Equals [!Ref EnableProfileHistory, 'true']
+    Assertions:
+      - Assert: !Equals [!Ref EnableOnboarding, 'true']
+        AssertDescription: Profile history requires onboarding.
   JobDiscoveryConfiguration:
     RuleCondition: !Equals [!Ref EnableJobDiscovery, 'true']
     Assertions:
@@ -217,7 +229,7 @@ Resources:
         Variables:
           ONBOARDING_ENABLED: 'true'
           JOB_DISCOVERY_ENABLED: !If [JobDiscoveryEnabled, 'true', 'false']
-          PROFILE_HISTORY_ENABLED: 'false'
+          PROFILE_HISTORY_ENABLED: !If [ProfileHistoryEnabled, 'true', 'false']
           OFFICIAL_SOURCES_JSON: !Ref OfficialSourcesJson
           CANDIDATE_DELETION_ENABLED: 'false'
           APP_ORIGIN: !Ref AppOrigin
@@ -533,7 +545,7 @@ Resources:
 
   ProfileHistoryRoute:
     Type: AWS::ApiGatewayV2::Route
-    Condition: OnboardingEnabled
+    Condition: ProfileHistoryEnabled
     Properties:
       ApiId: !Ref OnboardingApi
       RouteKey: 'GET /api/candidates/profiles'
@@ -670,7 +682,7 @@ Resources:
 
   ProfileHistoryInvokePermission:
     Type: AWS::Lambda::Permission
-    Condition: OnboardingEnabled
+    Condition: ProfileHistoryEnabled
     Properties:
       Action: lambda:InvokeFunction
       FunctionName: !Ref OnboardingFunction
