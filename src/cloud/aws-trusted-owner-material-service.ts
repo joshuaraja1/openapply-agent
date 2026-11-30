@@ -11,7 +11,8 @@ import { DynamoFactBackedManifestLedger } from "./aws-fact-backed-manifest-ledge
 import { KmsDataKeys, S3ArtifactStore } from "./aws-artifact-store.js";
 import { boundJob } from "./hosted-pre-submit-preview.js";
 import { issueProviderMaterialAttestation, type ProviderMaterialWriterPorts,
-  type SignedProviderCapture, type VerifiedJobPdfSource } from "./provider-material-attestation.js";
+  type ProviderCapturePayload, type SignedProviderCapture,
+  type VerifiedJobPdfSource } from "./provider-material-attestation.js";
 import { renderTrustedJobPdf } from "./trusted-job-pdf-source.js";
 import { officialLeadReviewFingerprint } from "./real-submission-permit.js";
 import { validatePrivateGreenhouseReadConfig,
@@ -34,13 +35,17 @@ export interface AwsTrustedOwnerMaterialConfig {
   tectonicBinary: string;
   tectonicCache: string;
   attestedBy: string;
-  /** Inject only inside a separately isolated owner process, never a browser task. */
-  ownerPrivateKeyPem: string;
+  /** Production signs one exact payload through an IAM-bound private broker. */
+  signCapture?: (payload: ProviderCapturePayload) => Promise<string>;
+  /** Local fixture only. Never pass a reusable key to a production task. */
+  ownerPrivateKeyPem?: string;
   reviewerPublicKeys: ReadonlyMap<string, string>;
   ownerPublicKeys: ReadonlyMap<string, string>;
   /** Exact private API endpoint for the separately isolated owner task. Omit to
    * leave real owner capture disabled. Never accept this from a browser run. */
   privateRead?: PrivateGreenhouseReadConfig;
+  /** Distinct private API used only for brokered material signing and data operations. */
+  privateBroker?: PrivateGreenhouseReadConfig;
 }
 
 export interface TrustedOwnerMaterialTestPorts {
@@ -83,13 +88,18 @@ export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMate
     throw new Error("Private Greenhouse owner read binding is unavailable");
   }
   if (trusted.privateRead) validatePrivateGreenhouseReadConfig(trusted.privateRead);
-  const privateKey = createPrivateKey(trusted.ownerPrivateKeyPem);
   const expectedPublic = trusted.ownerPublicKeys.get(trusted.attestedBy);
-  if (privateKey.type !== "private" || privateKey.asymmetricKeyType !== "ed25519"
-    || !expectedPublic || createPublicKey(privateKey).export({ type: "spki", format: "der" })
-      .toString("base64") !== createPublicKey(expectedPublic)
-        .export({ type: "spki", format: "der" }).toString("base64")) {
+  if (!expectedPublic || !trusted.signCapture && !trusted.ownerPrivateKeyPem
+    || trusted.ownerPrivateKeyPem && process.env.NODE_ENV !== "test") {
     throw new Error("Dedicated owner signing identity is unavailable");
+  }
+  if (trusted.ownerPrivateKeyPem) {
+    const privateKey = createPrivateKey(trusted.ownerPrivateKeyPem);
+    if (privateKey.type !== "private" || privateKey.asymmetricKeyType !== "ed25519"
+      || createPublicKey(privateKey).export({ type: "spki", format: "der" })
+        .toString("base64") !== createPublicKey(expectedPublic)
+          .export({ type: "spki", format: "der" }).toString("base64"))
+      throw new Error("Dedicated owner signing identity is unavailable");
   }
   const db = testOnly?.db ?? DynamoDBDocumentClient.from(new DynamoDBClient({ region: trusted.region }));
   const vault = testOnly?.vault ?? new CandidateVault(
@@ -116,7 +126,9 @@ export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMate
   };
   const capture = testOnly?.capture ?? (async (run: FactBackedRun, postingUrl: string) =>
     captureTrustedGreenhouseOwner({ privateRoot: trusted.privateRoot, run, postingUrl,
-      attestedBy: trusted.attestedBy, ownerPrivateKeyPem: trusted.ownerPrivateKeyPem,
+      attestedBy: trusted.attestedBy,
+      ...(trusted.signCapture ? { signCapture: trusted.signCapture } : {}),
+      ...(trusted.ownerPrivateKeyPem ? { ownerPrivateKeyPem: trusted.ownerPrivateKeyPem } : {}),
       pdfFilename: "resume.pdf", privateRead: { config: trusted.privateRead!,
         scope: { candidateId: run.candidateId, runId: run.runId,
           leaseToken: run.leaseToken } } }));

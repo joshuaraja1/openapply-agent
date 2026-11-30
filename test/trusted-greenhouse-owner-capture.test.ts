@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { mkdtemp, readdir, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,7 +7,7 @@ import type { BrowserContext, Route } from "playwright";
 import { describe, expect, it } from "vitest";
 import { captureTrustedGreenhouseOwner, type OwnerFetchedResponse }
   from "../src/browser/trusted-greenhouse-owner-capture.js";
-import { verifySignedProviderCapture }
+import { canonicalProviderCapture, verifySignedProviderCapture }
   from "../src/cloud/provider-material-attestation.js";
 import { officialJobKey } from "../src/cloud/durable-journal.js";
 
@@ -65,6 +65,25 @@ it("requires a matching private-read run binding before launching Chromium", asy
 
 describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")(
   "private Greenhouse owner capture", () => {
+    it("captures and signs via a per-payload callback without a task private key", async () => {
+      const f = await fixture();
+      const signedPayloads: string[] = [];
+      try {
+        const { ownerPrivateKeyPem: _unused, ...withoutKey } = owner;
+        const signed = await captureTrustedGreenhouseOwner({
+          ...withoutKey,
+          signCapture: async payload => {
+            signedPayloads.push(payload.runId);
+            return sign(null, canonicalProviderCapture(payload), privateKey).toString("base64");
+          },
+          privateRoot: f.privateRoot, testOnly: { fetchRequest: f.fetchRequest },
+        });
+        expect(signedPayloads).toEqual([runId]);
+        expect(verifySignedProviderCapture(signed, new Map([["owner-1", publicPem]])))
+          .toEqual(signed);
+      } finally { await f.close(); }
+    }, 30_000);
+
     it("renders posting and exact embed through two signed private reads", async () => {
       const f = await fixture();
       const requested: string[] = [];

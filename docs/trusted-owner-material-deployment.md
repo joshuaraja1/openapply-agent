@@ -5,7 +5,7 @@ task definition, API route, role, secret, or scheduler points to them. Real
 submission stays disabled. Do not add material access to the existing
 read-only owner task or the browser task.
 
-## Dedicated task and pre-secret gate
+## Dedicated task and per-signature gate
 
 Create a separate immutable-image ECS/Fargate task definition and execution
 role. The task definition must use the material CLI, its own task role, no
@@ -25,8 +25,8 @@ task-start reconciliation must revoke that row. Browser tasks must have no
 
 The material task role should have only:
 
-* `execute-api:Invoke` on the one private `POST
-  /staging/owner-material/authorize/{candidateId}/{runId}` method ARN and the
+* `execute-api:Invoke` on the one private signing `POST
+  /staging/owner-material/sign/{candidateId}/{runId}` method ARN and the
   exact private Greenhouse read methods needed for the run;
 * `lambda:InvokeFunction` on one future owner-material broker ARN, if that
   broker uses Lambda. Do not grant broad Lambda invoke.
@@ -34,11 +34,11 @@ The material task role should have only:
 The **private authorization broker role alone** may call
 `secretsmanager:GetSecretValue` on one exact signing secret ARN under
 `openapply/staging/owner-material/`, plus strongly consistent `dynamodb:GetItem`
-for the run ledger. It must never return a key before exact task and lease
+for the run ledger. It must never sign before exact task and lease
 authorization. The material task role must have **no direct Secrets Manager,
 DynamoDB, S3, or KMS grant**. API Gateway execution logging must not capture
-request headers or the key-bearing response body; application logging must
-not capture either. The key response uses TLS, no-store, and a bounded body.
+request headers or captured form payloads; application logging must not
+capture them either. The response contains only a bounded signature.
 
 Its execution role may pull the pinned ECR image and write only its own
 CloudWatch log group. Set short log retention; logs contain generic outcome
@@ -47,11 +47,12 @@ Private API Gateway must require `AWS_IAM`, the exact VPC endpoint resource
 policy, and the dedicated task role. The handler in
 `src/cloud/private-owner-material-authorization.ts` reads the strongly
 consistent `OWNER_TASK#run` row and compares the API Gateway IAM session's
-task ID, exact task ARN, definition, role, lease, and expiry, then fetches the
-pinned secret. A matching ECS
+task ID, exact task ARN, definition, role, lease, and expiry. It validates
+the captured payload against the current run, then fetches the pinned secret,
+signs once inside the broker, and returns only a signature. A matching ECS
 metadata response alone is insufficient. Any denial must occur **before**
 `GetSecretValue`. The material service rechecks the current run after this
-probe, since authorization may change between the probe and issuance.
+signature, since authorization may change between capture and signing.
 The broker also strongly checks `DELETED`, `LEASE`, `RUN#run`,
 `CONSENT#run`, `REAL_SUBMISSION_PERMIT#run`, `REVIEWED_FORM_ACTION#run`, the
 browser `TASK#run`, the official `LEAD#leadId/VERIFIED` row, and the exact-job
@@ -60,12 +61,11 @@ match both RUN and OWNER_TASK; its reviewed browser task definition must
 match TASK, while the separate owner definition matches OWNER_TASK. A
 task whose owner row lingers after lease rotation or deletion is denied.
 An expired or closed lead, expired reviewed action, or exact-job confirmed
-receipt also denies key release.
-These separate reads cannot remove every race after key release. The current
-reusable Ed25519 key stays in the task's memory until exit, so **do not enable
-this path for real submissions**. Production should move attestation signing
-behind a broker operation that rechecks the run for each signature and never
-returns reusable private key material to the task.
+receipt also denies a signature. The broker rechecks for every signature and
+never returns reusable private key material to the task. A revocation can
+still race an already-issued signature, so the later conditional material
+commit and one-send boundary must recheck the run. This path remains disabled
+until the broker and cloud drill prove those checks together.
 
 ## Per-run data access still needs a broker
 

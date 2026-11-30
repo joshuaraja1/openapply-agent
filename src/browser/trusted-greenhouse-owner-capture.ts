@@ -10,7 +10,8 @@ import { isExactGreenhouseEmbed } from "./greenhouse-frame.js";
 import { officialJobKey } from "../cloud/durable-journal.js";
 import { exactClassicGreenhousePost } from "../cloud/reviewed-form-action.js";
 import { assertProviderCaptureBinding, canonicalProviderCapture,
-  providerCapturePayloadSchema, type SignedProviderCapture }
+  providerCapturePayloadSchema, type ProviderCapturePayload,
+  type SignedProviderCapture }
   from "../cloud/provider-material-attestation.js";
 import type { FactBackedRun } from "../cloud/fact-backed-form-manifest.js";
 import { readPrivateGreenhousePosting, type PrivateGreenhouseReadConfig,
@@ -78,7 +79,8 @@ async function noBrowserSession(page: Page): Promise<boolean> {
  * not navigate, submit, or issue a permit. It is not wired to Fargate. */
 async function captureLoadedTrustedGreenhouseOwner(input: {
   page: Page; run: FactBackedRun; postingUrl: string;
-  attestedBy: string; ownerPrivateKeyPem: string;
+  attestedBy: string; ownerPrivateKeyPem?: string;
+  signCapture?: (payload: ProviderCapturePayload) => Promise<string>;
   pdfFilename?: string; nowEpoch?: number;
 }): Promise<SignedProviderCapture> {
   const { page, run } = input;
@@ -129,10 +131,8 @@ async function captureLoadedTrustedGreenhouseOwner(input: {
   if (!ownerId.safeParse(input.attestedBy).success) {
     throw new Error("Trusted owner key ID is invalid");
   }
-  const key: KeyObject = createPrivateKey(input.ownerPrivateKeyPem);
-  if (key.asymmetricKeyType !== "ed25519" || key.type !== "private") {
-    throw new Error("Ed25519 owner signing key required");
-  }
+  if (!input.signCapture && (process.env.NODE_ENV !== "test" || !input.ownerPrivateKeyPem))
+    throw new Error("Private owner signing broker is unavailable");
   const payload = providerCapturePayloadSchema.parse({ version: 1,
     candidateId: run.candidateId, runId: run.runId,
     jobKey: officialJobKey(run.job), leadId: run.leadId,
@@ -144,15 +144,23 @@ async function captureLoadedTrustedGreenhouseOwner(input: {
       filename: input.pdfFilename!, contentType: "application/pdf" as const })),
     attestedBy: input.attestedBy });
   assertProviderCaptureBinding(payload, run, now);
-  return { payload,
-    signatureBase64: sign(null, canonicalProviderCapture(payload), key).toString("base64") };
+  let signatureBase64: string;
+  if (input.signCapture) signatureBase64 = await input.signCapture(payload);
+  else {
+    const key: KeyObject = createPrivateKey(input.ownerPrivateKeyPem!);
+    if (key.asymmetricKeyType !== "ed25519" || key.type !== "private")
+      throw new Error("Ed25519 owner signing key required");
+    signatureBase64 = sign(null, canonicalProviderCapture(payload), key).toString("base64");
+  }
+  return { payload, signatureBase64 };
 }
 
 /** Creates a unique private browser profile for this run, installs context
  * request gates before navigation, then destroys the entire profile. */
 export async function captureTrustedGreenhouseOwner(input: {
   privateRoot: string; run: FactBackedRun; postingUrl: string;
-  attestedBy: string; ownerPrivateKeyPem: string;
+  attestedBy: string; ownerPrivateKeyPem?: string;
+  signCapture?: (payload: ProviderCapturePayload) => Promise<string>;
   pdfFilename?: string; nowEpoch?: number;
   /** The only production employer read path. API Gateway derives both URLs
    * from the exact reviewed lead and authenticates this owner task. */
@@ -175,7 +183,8 @@ export async function captureTrustedGreenhouseOwner(input: {
     scope: Object.freeze({ ...input.privateRead.scope }),
   });
   const captureInput = { run, postingUrl, attestedBy: input.attestedBy,
-    ownerPrivateKeyPem: input.ownerPrivateKeyPem,
+    ...(input.ownerPrivateKeyPem ? { ownerPrivateKeyPem: input.ownerPrivateKeyPem } : {}),
+    ...(input.signCapture ? { signCapture: input.signCapture } : {}),
     ...(input.pdfFilename === undefined ? {} : { pdfFilename: input.pdfFilename }),
     ...(input.nowEpoch === undefined ? {} : { nowEpoch: input.nowEpoch }) };
   if (testOnly && process.env.NODE_ENV !== "test") {
