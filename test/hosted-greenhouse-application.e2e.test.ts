@@ -9,6 +9,7 @@ import { officialJobKey } from "../src/cloud/durable-journal.js";
 import { verifiedOfficialLead } from "../src/cloud/official-lead-sync.js";
 import { GreenhouseReceiptVerifier, HostedSubmissionBlocked,
   prepareHostedGreenhouseApplication } from "../src/cloud/hosted-greenhouse-application.js";
+import { inspectModernGreenhouseForm } from "../src/cloud/modern-greenhouse-preflight.js";
 import type { ResumeSource } from "../src/resume/jake.js";
 
 const candidateId = "ec5a592a-a5ea-409f-b21b-0064558c72bb";
@@ -26,11 +27,11 @@ const profile = candidateProfileSchema.parse({
       allowedUses: ["matching", "resume", "application"] }] }], quarantinedClaims: [],
 });
 
-function lead() {
+function lead(applicationUrl = url) {
   return verifiedOfficialLead({ provider: "greenhouse", boardToken: "acme", company: "Acme" }, {
     id: "greenhouse:acme:123456", provider: "greenhouse", company: "Acme",
-    title: "Backend Engineer", descriptionText: "Python services", applicationUrl: url,
-    sourceUrl: url, location: null, department: null, employmentType: null,
+    title: "Backend Engineer", descriptionText: "Python services", applicationUrl,
+    sourceUrl: applicationUrl, location: null, department: null, employmentType: null,
     workplaceType: null, compensation: null, sourcePublishedAt: null, sourceUpdatedAt: null,
   }, new Date("2026-11-27T12:00:00Z"));
 }
@@ -63,7 +64,9 @@ ${extra}<button type="submit">Submit Application</button></form></body></html>`;
 async function fixture(options: { unknown?: boolean; wrongReceipt?: boolean; errorReceipt?: boolean;
   xhr?: boolean; crossHost?: boolean; duplicatePost?: boolean; redirect?: boolean;
   preexistingReceipt?: boolean; delayedButton?: boolean; mismatchedControl?: boolean;
-  validationError?: boolean } = {}) {
+  validationError?: boolean; modern?: boolean } = {}) {
+  const applicationUrl = options.modern
+    ? "https://job-boards.greenhouse.io/acme/jobs/123456" : url;
   const root = await mkdtemp(join(tmpdir(), "openapply-greenhouse-fixture-"));
   const work = join(root, "work");
   await mkdir(work, { mode: 0o700 });
@@ -73,7 +76,7 @@ async function fixture(options: { unknown?: boolean; wrongReceipt?: boolean; err
   { mode: 0o600 });
   let posts = 0;
   const prepare = () => prepareHostedGreenhouseApplication({ candidateId, runJob: job,
-    lead: lead(), profilePath, privateWorkDirectory: work,
+    lead: lead(applicationUrl), profilePath, privateWorkDirectory: work,
     privateBrowserDirectory: join(root, "browser") }, {
     now: new Date("2026-11-27T12:01:00Z"),
     async renderResume(source, _job, _profile, directory) {
@@ -86,7 +89,7 @@ async function fixture(options: { unknown?: boolean; wrongReceipt?: boolean; err
       return { context, close: () => context.close() };
     },
     async fetchRequest(route) {
-      expect(route.request().url()).toBe(url);
+      expect(route.request().url()).toBe(applicationUrl);
       if (route.request().method() === "POST") {
         posts++;
         const success = options.wrongReceipt ? "Application received for requisition 999999"
@@ -108,7 +111,7 @@ async function fixture(options: { unknown?: boolean; wrongReceipt?: boolean; err
             : "";
       const extra = `${options.unknown ? '<label>Security clearance level<input required name="clearance"></label>' : ""}
         ${options.preexistingReceipt ? '<p>Application received for requisition 123456</p>' : ""}${script}`;
-      const html = formHtml(extra)
+      const html = (options.modern ? modernFormHtml(applicationUrl) : formHtml(extra))
         .replace(options.delayedButton ? '<button type="submit">' : '__never__',
           '<button disabled type="submit">')
         .replace(options.mismatchedControl ? '<button type="submit">' : '__never__',
@@ -121,7 +124,53 @@ async function fixture(options: { unknown?: boolean; wrongReceipt?: boolean; err
   return { prepare, getPosts: () => posts, cleanup: () => rm(root, { recursive: true, force: true }) };
 }
 
+function modernFormHtml(applicationUrl: string): string {
+  return `<!doctype html><html><title>Acme application</title><body>
+    <h1>Backend Engineer at Acme</h1>
+    <form id="application-form" method="get" action="${applicationUrl}">
+      <label>First Name<input required name="first_name"></label>
+      <label>Last Name<input required name="last_name"></label>
+      <label>Email<input required name="email" type="email"></label>
+      <label>Resume<input required name="resume" type="file"></label>
+      <span id="country-label">Country</span>
+      <div role="combobox" aria-labelledby="country-label" aria-required="true"
+        aria-controls="country-options" tabindex="0"></div>
+      <div role="listbox" id="country-options" hidden><div role="option">United States</div></div>
+      <label>Why this role?<textarea required name="essay"></textarea></label>
+      <button type="submit">Submit application</button>
+    </form></body></html>`;
+}
+
 describe.runIf(process.env.OPENAPPLY_RUN_BROWSER_E2E === "1")("hosted Greenhouse application", () => {
+  it("recognizes a modern scripted form and saves a handoff before any employer POST", async () => {
+    const f = await fixture({ modern: true });
+    try {
+      let failure: unknown;
+      try { await f.prepare(); } catch (error) { failure = error; }
+      expect(failure).toBeInstanceOf(HostedSubmissionBlocked);
+      expect((failure as HostedSubmissionBlocked).blockerCodes).toContain("modern-greenhouse-scripted-form");
+      expect((failure as HostedSubmissionBlocked).blockerCodes).toContain("custom-combobox-unreviewed");
+      expect((failure as HostedSubmissionBlocked).blockerCodes).toContain("required-textarea-unreviewed");
+      expect(f.getPosts()).toBe(0);
+    } finally { await f.cleanup(); }
+  });
+
+  it("reads modern combobox labels and choices without opening or selecting them", async () => {
+    const context = await chromium.launchPersistentContext("", { headless: true });
+    const applicationUrl = "https://job-boards.greenhouse.io/acme/jobs/123456";
+    try {
+      const page = context.pages()[0]!;
+      await page.route(applicationUrl, route => route.fulfill({ status: 200,
+        contentType: "text/html", body: modernFormHtml(applicationUrl) }));
+      await page.goto(applicationUrl);
+      const review = await inspectModernGreenhouseForm(page, applicationUrl);
+      expect(review?.comboboxes).toEqual([{ name: "Country", required: true,
+        options: ["United States"] }]);
+      expect(review?.requiredTextareas).toBe(1);
+      expect(review?.blockerCodes).toContain("modern-greenhouse-scripted-form");
+    } finally { await context.close(); }
+  });
+
   it("performs one final POST and verifies a requisition-bound receipt", async () => {
     const f = await fixture();
     try {

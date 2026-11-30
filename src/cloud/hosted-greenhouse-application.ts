@@ -17,6 +17,7 @@ import type { DiscoveredJob } from "../types.js";
 import type { CloudRunPorts, PreparedApplication, VerifiedReceipt } from "./queued-run.js";
 import { HostedSubmissionBlocked } from "./hosted-submission-blocked.js";
 import { MAX_RECEIPT_TEXT, receiptLine } from "./greenhouse-receipt.js";
+import { inspectModernGreenhouseForm } from "./modern-greenhouse-preflight.js";
 export { HostedSubmissionBlocked } from "./hosted-submission-blocked.js";
 export { GreenhouseReceiptVerifier } from "./greenhouse-receipt.js";
 
@@ -167,6 +168,14 @@ export async function prepareHostedGreenhouseApplication(input: GreenhouseApplic
         formUrl, browserState: state, resumeSha256: artifact.pdfSha256, job: input.runJob,
       });
     };
+    // The newer job-boards UI uses a GET-rendered form and a scripted submit.
+    // Inspect its accessible controls without filling or invoking that script.
+    // The classic native-POST adapter must never silently handle this surface.
+    const surfaces = context.pages().filter(page => page.url() === initial.url);
+    if (surfaces.length === 1) {
+      const modern = await inspectModernGreenhouseForm(surfaces[0]!, job.applicationUrl);
+      if (modern) throw await blocked(modern.blockerCodes, initial.url);
+    }
     let filled: Awaited<ReturnType<typeof fillApplicationForm>>;
     try {
       filled = await fillApplicationForm(browser, initial, candidate, rendered,
