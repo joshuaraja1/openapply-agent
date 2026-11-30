@@ -23,6 +23,8 @@ const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const ownerId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 
 export interface AwsTrustedOwnerMaterialConfig {
+  /** Immutable one-run launcher scope. A successor lease must use a new task. */
+  expectedScope: { candidateId: string; runId: string; leaseToken: string };
   region: string;
   ledgerTable: string;
   entitlementTable: string;
@@ -59,6 +61,7 @@ export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMate
     issue(candidateId: string, runId: string): Promise<VerifiedProviderMaterials>;
   } {
   const trusted = { ...config,
+    expectedScope: Object.freeze({ ...config.expectedScope }),
     privateRead: config.privateRead && Object.freeze({ ...config.privateRead }),
     reviewerPublicKeys: new Map(config.reviewerPublicKeys),
     ownerPublicKeys: new Map(config.ownerPublicKeys) };
@@ -66,6 +69,9 @@ export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMate
     throw new Error("Trusted owner fixture ports are unavailable outside tests");
   }
   ownerId.parse(trusted.attestedBy);
+  uuid.parse(trusted.expectedScope.candidateId);
+  uuid.parse(trusted.expectedScope.runId);
+  uuid.parse(trusted.expectedScope.leaseToken);
   if (trusted.ledgerTable !== "openapply-staging-run-ledger"
     || !trusted.entitlementTable || trusted.entitlementTable === trusted.ledgerTable
     || !trusted.region || !trusted.artifactBucket || !trusted.kmsKeyArn
@@ -92,6 +98,12 @@ export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMate
   const ledger = testOnly?.ledger ?? new DynamoFactBackedManifestLedger(db, trusted.ledgerTable,
     trusted.entitlementTable, vault as CandidateVault, trusted.reviewerPublicKeys, undefined,
     trusted.ownerPublicKeys);
+  const loadScopedRun = async (candidateId: string, runId: string) => {
+    if (candidateId !== trusted.expectedScope.candidateId
+      || runId !== trusted.expectedScope.runId) return null;
+    const run = await ledger.loadCurrentRun(candidateId, runId);
+    return run?.leaseToken === trusted.expectedScope.leaseToken ? run : null;
+  };
   const loadOfficialLead = async (leadIdInput: string): Promise<OfficialLeadRow | null> => {
     const leadId = uuid.parse(leadIdInput);
     const result = await db.send(new GetCommand({ TableName: trusted.ledgerTable,
@@ -109,13 +121,12 @@ export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMate
         scope: { candidateId: run.candidateId, runId: run.runId,
           leaseToken: run.leaseToken } } }));
   const renderPdf = testOnly?.renderPdf ?? (async (run: FactBackedRun) =>
-    renderTrustedJobPdf(run, { loadCurrentRun: (candidateId, runId) =>
-      ledger.loadCurrentRun(candidateId, runId), loadOfficialLead,
+    renderTrustedJobPdf(run, { loadCurrentRun: loadScopedRun, loadOfficialLead,
     readApprovedProfile: (candidateId, artifactId) => vault.read(candidateId, artifactId),
     }, { privateRoot: trusted.privateRoot, tectonicBinary: trusted.tectonicBinary,
       tectonicCache: trusted.tectonicCache }));
   const ports: ProviderMaterialWriterPorts = {
-    loadCurrentRun: (candidateId, runId) => ledger.loadCurrentRun(candidateId, runId),
+    loadCurrentRun: loadScopedRun,
     async captureSignedProviderInputs(run) {
       const lead = await loadOfficialLead(run.leadId);
       if (!lead) throw new Error("Exact current Greenhouse lead unavailable");
@@ -140,6 +151,11 @@ export function createAwsTrustedOwnerMaterialService(config: AwsTrustedOwnerMate
     commitProviderMaterials: (record, artifactId, digest) =>
       ledger.commitProviderMaterials(record, artifactId, digest),
   };
-  return { issue: (candidateId, runId) => issueProviderMaterialAttestation(
-    candidateId, runId, trusted.ownerPublicKeys, ports) };
+  return { issue: async (candidateId: string, runId: string) => {
+    if (candidateId !== trusted.expectedScope.candidateId
+      || runId !== trusted.expectedScope.runId)
+      throw new Error("Owner material run scope changed");
+    return issueProviderMaterialAttestation(candidateId, runId,
+      trusted.ownerPublicKeys, ports);
+  } };
 }
