@@ -205,7 +205,7 @@ describe('staging login Worker', () => {
       const savedUrl = 'https://test.workers.dev/api/jobs/saved?cursor=00000000-0000-5000-8000-000000000001';
       expect((await worker.fetch(new Request(savedUrl, { headers }), env)).status).toBe(404);
       expect(upstream).not.toHaveBeenCalled();
-      const enabled = { ...env, SAVED_JOBS_ENABLED: 'true' };
+      const enabled = { ...env, SAVED_JOBS_ENABLED: 'true', JOB_DISCOVERY_ENABLED: 'true' };
       expect((await worker.fetch(new Request(savedUrl, { headers }), enabled)).status).toBe(200);
       expect(String(upstream.mock.calls[0]?.[0])).toBe(
         'https://candidate.example.com/api/jobs/saved?cursor=00000000-0000-5000-8000-000000000001');
