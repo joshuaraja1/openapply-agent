@@ -82,8 +82,9 @@ describe.runIf(process.env.OPENAPPLY_RUN_BROWSER_E2E === "1")("hosted pre-submit
     { unknown: false, autoPost: false, autoSocket: true, applicationUrl: url },
     { unknown: false, autoPost: false, autoSocket: false, applicationUrl: `${url}/apply` },
     { unknown: false, autoPost: false, autoSocket: false, applicationUrl: `${url}/application` },
+    { unknown: false, autoPost: false, autoSocket: false, applicationUrl: url, restore: true },
   ])("fills controlled employer fixture without a write: %o", async ({ unknown, autoPost,
-    autoSocket, applicationUrl }) => {
+    autoSocket, applicationUrl, restore }) => {
     const root = await mkdtemp(join(tmpdir(), "openapply-preview-"));
     const work = join(root, "work");
     const browser = join(root, "browser");
@@ -94,9 +95,15 @@ describe.runIf(process.env.OPENAPPLY_RUN_BROWSER_E2E === "1")("hosted pre-submit
       const bytes = profileBytes();
       const selectedLead = lead();
       selectedLead.canonicalUrl = applicationUrl;
+      const resumedUrl = restore ? `${applicationUrl}/apply` : applicationUrl;
+      const checkpoint = restore ? { version: 1 as const, candidateId,
+        runId: "00000000-0000-4000-8000-000000000009", job: identity,
+        formUrl: resumedUrl, resumeSha256: "a".repeat(64),
+        capturedAt: "2026-11-27T12:00:00Z", blockerCodes: ["form-needs-review"],
+        browserState: { cookies: [], origins: [] } } : undefined;
       const result = await runHostedPreSubmitPreview({ candidateId, runJob: identity,
         lead: selectedLead, profileBytes: bytes, privateWorkDirectory: work,
-        privateBrowserDirectory: browser }, {
+        privateBrowserDirectory: browser, ...(checkpoint ? { checkpoint } : {}) }, {
         now: new Date("2026-11-27T12:01:00Z"),
         async renderResume(source, job, profile, directory) {
           expect(job.id).toBe("greenhouse:acme:123456");
@@ -117,7 +124,7 @@ describe.runIf(process.env.OPENAPPLY_RUN_BROWSER_E2E === "1")("hosted pre-submit
         },
         async fetchRequest(route) {
           if (route.request().method() === "POST") submitRequests++;
-          if (route.request().url() !== applicationUrl) {
+          if (route.request().url() !== resumedUrl) {
             throw new Error("Controlled fixture received a request outside its employer URL");
           }
           return { status: 200, headers: { "content-type": "text/html" },
