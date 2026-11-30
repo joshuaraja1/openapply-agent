@@ -24,18 +24,23 @@ export interface OwnerReadTaskEnvironment {
   metadataTaskUrl: string;
 }
 
+/** ECS metadata is a link-local identity hint, never a caller-supplied URL. */
+export function ownerTaskMetadataUrl(env: NodeJS.ProcessEnv): string {
+  const metadataBase = new URL(env.ECS_CONTAINER_METADATA_URI_V4 ?? "");
+  if (metadataBase.protocol !== "http:" || metadataBase.hostname !== "169.254.170.2"
+    || metadataBase.port || !/^\/v4\/[a-f0-9-]{16,80}$/.test(metadataBase.pathname)
+    || metadataBase.search || metadataBase.hash) {
+    throw new Error("Dedicated owner ECS metadata is unavailable");
+  }
+  return `${metadataBase.href}/task`;
+}
+
 /** The task definition is disabled by default. The private API independently
  * checks the IAM caller, exact OWNER_TASK row, permit, lease and paid access. */
 export function ownerReadTaskEnvironment(env: NodeJS.ProcessEnv): OwnerReadTaskEnvironment {
   if (env.OPENAPPLY_OWNER_TASK_MODE !== "greenhouse-read"
     || env.OPENAPPLY_SUBMISSION_MODE !== "disabled") {
     throw new Error("Dedicated owner read task is disabled");
-  }
-  const metadataBase = new URL(env.ECS_CONTAINER_METADATA_URI_V4 ?? "");
-  if (metadataBase.protocol !== "http:" || metadataBase.hostname !== "169.254.170.2"
-    || metadataBase.port || !/^\/v4\/[a-f0-9-]{16,80}$/.test(metadataBase.pathname)
-    || metadataBase.search || metadataBase.hash) {
-    throw new Error("Dedicated owner ECS metadata is unavailable");
   }
   return {
     config: { privateBaseUrl: String(env.OPENAPPLY_PRIVATE_READ_BASE_URL ?? ""),
@@ -46,12 +51,12 @@ export function ownerReadTaskEnvironment(env: NodeJS.ProcessEnv): OwnerReadTaskE
       leaseToken: uuid.parse(env.OPENAPPLY_LEASE_TOKEN) },
     expectedTaskDefinitionArn: definitionArn.parse(env.OPENAPPLY_OWNER_TASK_DEFINITION_ARN),
     expectedClusterArn: clusterArn.parse(env.OPENAPPLY_OWNER_CLUSTER_ARN),
-    metadataTaskUrl: `${metadataBase.href}/task`,
+    metadataTaskUrl: ownerTaskMetadataUrl(env),
   };
 }
 
 export async function verifyOwnerTaskMetadata(input: OwnerReadTaskEnvironment,
-  fetcher: typeof fetch = fetch): Promise<void> {
+  fetcher: typeof fetch = fetch): Promise<string> {
   const response = await fetcher(input.metadataTaskUrl, { method: "GET",
     redirect: "manual", signal: AbortSignal.timeout(3_000) });
   const declared = response.headers.get("content-length");
@@ -82,6 +87,7 @@ export async function verifyOwnerTaskMetadata(input: OwnerReadTaskEnvironment,
     || !observed.TaskARN.startsWith(`${match[1]}:task/${input.expectedClusterArn.split("/").at(-1)}/`)) {
     throw new Error("Dedicated owner ECS task identity changed");
   }
+  return observed.TaskARN;
 }
 
 export async function runOwnerReadTask(env: NodeJS.ProcessEnv = process.env,

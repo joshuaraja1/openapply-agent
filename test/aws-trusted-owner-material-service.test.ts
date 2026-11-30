@@ -77,7 +77,8 @@ function fixture() {
   const renderPdf = vi.fn(async () => { events.push("render"); return {
     candidateId, runId, jobKey, leadId, profileArtifactId,
     filename: "resume.pdf", sha256: pdfSha256, bytes: Buffer.from(pdf) }; });
-  const config: AwsTrustedOwnerMaterialConfig = { region: "us-east-1", ledgerTable: "openapply-staging-run-ledger",
+  const config: AwsTrustedOwnerMaterialConfig = { expectedScope: { candidateId, runId, leaseToken },
+    region: "us-east-1", ledgerTable: "openapply-staging-run-ledger",
     entitlementTable: "openapply-staging-entitlements", artifactBucket: "private-test",
     kmsKeyArn: "arn:aws:kms:us-east-1:123456789012:key/test", privateRoot: "/tmp/owner",
     tectonicBinary: "/tmp/tectonic", tectonicCache: "/tmp/cache", attestedBy: "owner-1",
@@ -125,6 +126,7 @@ describe("private trusted owner material composition", () => {
     const service = f.service();
     f.config.ownerPrivateKeyPem = "replaced after validation";
     f.config.ledgerTable = "other-table";
+    f.config.expectedScope.leaseToken = "00000000-0000-4000-8000-000000000099";
     const result = await service.issue(candidateId, runId);
     expect(result.jobKey).toBe(jobKey);
   });
@@ -168,5 +170,24 @@ describe("private trusted owner material composition", () => {
     f.config.privateRead = { privateBaseUrl: "https://evil.example/staging",
       region: "us-east-1", endpointId: "vpce-a1b2c3" };
     expect(() => f.service()).toThrow("Private Greenhouse read endpoint is unavailable");
+  });
+
+  it("rejects a stale task lease before capture or artifact writes", async () => {
+    const f = fixture();
+    f.ledger.loadCurrentRun.mockResolvedValueOnce({ ...run,
+      leaseToken: "00000000-0000-4000-8000-000000000099" });
+    await expect(f.service().issue(candidateId, runId))
+      .rejects.toThrow("Current exact-job run unavailable");
+    expect(f.capture).not.toHaveBeenCalled();
+    expect(f.ledger.reserveProviderAttempt).not.toHaveBeenCalled();
+    expect(f.vault.putProviderInputs).not.toHaveBeenCalled();
+  });
+
+  it("rejects a different run before loading ledger state", async () => {
+    const f = fixture();
+    await expect(f.service().issue(candidateId,
+      "00000000-0000-4000-8000-000000000099"))
+      .rejects.toThrow("Owner material run scope changed");
+    expect(f.ledger.loadCurrentRun).not.toHaveBeenCalled();
   });
 });
