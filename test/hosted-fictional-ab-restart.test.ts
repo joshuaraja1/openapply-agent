@@ -35,7 +35,7 @@ function message(runId: string) {
 }
 
 /** Shared state stands in for durable dispatch, journal and encrypted vault;
- * each runtime below is reconstructed, with no retained browser object. */
+ * each set of task ports below is reconstructed, with no retained browser object. */
 function durableFixture() {
   const runs = new Map<string, Run>([
     [firstRunId, { job: jobA, profileArtifactId: oldProfileId, status: "launched" }],
@@ -152,8 +152,8 @@ function durableFixture() {
   };
 }
 
-describe("fictional hosted A/B handoff across task reconstruction", () => {
-  it("parks A, completes B, and restarts A from reviewed facts without replaying browser edits", async () => {
+describe("fictional hosted A/B handoff across task-port reconstruction", () => {
+  it("parks A, completes B, and retries A with reviewed facts without replaying browser edits", async () => {
     const store = durableFixture();
     expect(await handleQueuedApplication(message(firstRunId), store.task(firstRunId))).toBe("needs_human");
     expect(store.events).toContain(`park:${firstRunId}`);
@@ -172,8 +172,8 @@ describe("fictional hosted A/B handoff across task reconstruction", () => {
       profileArtifactId: reviewedProfileId, job: jobA });
     expect(store.runs.get(retryRunId)?.reviewedFromRunId).toBe(firstRunId);
 
-    // A new task object represents a restarted Fargate worker. It opens a fresh
-    // fictional form and re-reads the approved profile rather than replaying DOM.
+    // Fresh task ports simulate rebuilding the worker's dependencies. They open
+    // a new fictional form and read approved facts without replaying DOM edits.
     expect(await handleQueuedApplication(message(retryRunId), store.task(retryRunId))).toBe("confirmed");
     expect(store.events).toContain(`snapshot:${retryRunId}:${reviewedProfileId}`);
     expect(store.events).not.toContain(`snapshot:${retryRunId}:${oldProfileId}`);
