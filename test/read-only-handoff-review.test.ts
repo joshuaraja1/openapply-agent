@@ -64,6 +64,32 @@ describe.runIf(process.env.OPENAPPLY_BROWSER_E2E === "1")("read-only hosted hand
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it("restores approved unsaved text only to an unchanged read-only form", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-handoff-edits-"));
+    let changed = false;
+    const launch: typeof launchBrowser = async options => {
+      const runtime = await launchBrowser(options);
+      await runtime.context.route(formUrl, route => route.fulfill({
+        contentType: "text/html",
+        body: `<label>Answer <textarea name="answer" ${changed ? "required" : ""}></textarea></label>`,
+      }));
+      return runtime;
+    };
+    try {
+      const baseline = await inspectReadOnlyHandoff({ state: state(), expected,
+        privateBrowserDirectory: join(root, "baseline") }, launch);
+      const checkpoint = { ...state(), formManifestHash: baseline.formManifestHash!,
+        textEdits: [{ htmlName: "answer", value: "Fictional unsaved answer" }] };
+      const restored = await inspectReadOnlyHandoff({ state: checkpoint, expected,
+        privateBrowserDirectory: join(root, "replacement") }, launch);
+      expect(restored.controls.find(field => field.reviewContext?.htmlName === "answer")?.value)
+        .toBe("Fictional unsaved answer");
+      changed = true;
+      await expect(inspectReadOnlyHandoff({ state: checkpoint, expected,
+        privateBrowserDirectory: join(root, "changed") }, launch)).rejects.toThrow("no longer matches");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("rejects stale or mismatched state before launching Chromium", async () => {
     const old = state(new Date("2026-11-20T00:00:00Z"));
     let launched = false;

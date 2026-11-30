@@ -24,6 +24,8 @@ The architecture document's Temporal/PostgreSQL/Next.js/Docker Compose stack is 
 
 ## Phase progress
 
+- Encrypted handoffs can carry explicitly approved unsaved text edits bound to a form manifest. Synthetic read-only Chromium review restores them to uniquely identified plain text controls and rejects a changed form. This is covered by local Chromium tests. Hosted capture of user edits and real employer session restore still require the private egress path and staging acceptance.
+
 - A linked replacement preview can now read the encrypted handoff through its lease-scoped broker, verify the posting and checkpoint age, recheck submit intent, and reopen the saved requisition step using newly reviewed profile answers. This does not replay the old login or unsaved field edits. The change is undeployed and has not been proven across live ECS tasks.
 
 - Blocked hosted previews now pass portable browser state to the existing encrypted handoff store before closing Chromium when the form remains bound to the original requisition. The broker links it to the live lease, and the runtime records a human handoff instead of overwriting it with a preview outcome. Focused tests verify write ordering and lease cleanup. This does not yet replay browser form inputs or prove recovery across two Fargate tasks, and the change has not been deployed.
