@@ -328,7 +328,7 @@ Resources:
   ReadDeploymentMaterialV1:
     Type: AWS::ApiGateway::Deployment
     Condition: MaterialReadEnabled
-    DependsOn: [ReadGet, ReadHead]
+    DependsOn: [PrivateApi, ReadGet, ReadHead]
     Properties:
       RestApiId: !Ref PrivateApi
   ReadStage:

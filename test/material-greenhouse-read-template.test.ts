@@ -25,6 +25,7 @@ describe("disabled material task Greenhouse read authorization", () => {
     expect(signedClient).toContain('"x-openapply-lease-token": leaseToken');
     expect(template).toContain("ReadDeploymentLeaseHeaderV2:");
     expect(template).toContain("ReadDeploymentMaterialV1:");
+    expect(template).toContain("DependsOn: [PrivateApi, ReadGet, ReadHead]");
     expect(template).toContain("DeploymentId: !If [MaterialReadEnabled, !Ref ReadDeploymentMaterialV1,");
   });
 });
