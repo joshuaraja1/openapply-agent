@@ -102,7 +102,7 @@
     "@aws-sdk/credential-provider-node": "^3.972.99",
     "@aws-sdk/lib-dynamodb": "^3.1178.0",
     "@modelcontextprotocol/sdk": "^1.26.0",
-    "@napi-rs/canvas": "^1.2.0",
+    "@napi-rs/canvas": "^1.2.1",
     "@napi-rs/keyring": "^2.1.2",
     "@smithy/signature-v4": "^5.7.5",
     "@smithy/types": "^4.20.0",
