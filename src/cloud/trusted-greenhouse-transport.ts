@@ -49,7 +49,8 @@ function exactDestination(raw: string): URL {
   return url;
 }
 
-async function resolvePinned(hostname: string, resolver: TrustedTransport["resolve4"]): Promise<string> {
+export async function resolvePinnedGreenhouseIPv4(hostname: string,
+  resolver: TrustedTransport["resolve4"] = resolve4): Promise<string> {
   let deadline: ReturnType<typeof setTimeout> | undefined;
   try {
     const addresses = await Promise.race([
@@ -146,7 +147,7 @@ export async function sendGreenhousePostOnce(url: string, body: Uint8Array,
   // Snapshot mutable browser-supplied bytes before the first await.
   const outbound = Buffer.from(body);
   try {
-    const address = await resolvePinned(destination.hostname, transport.resolve4);
+    const address = await resolvePinnedGreenhouseIPv4(destination.hostname, transport.resolve4);
     const response = await transport.postPinned(destination, address, outbound,
       headers, SEND_TIMEOUT_MS);
     if (response.url !== destination.href || !Number.isInteger(response.status)

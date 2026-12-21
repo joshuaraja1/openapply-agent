@@ -112,3 +112,8 @@ pre { background: #edf2eb; }
   .welcome-art i { height: .6rem; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } button { transition: none; } }
+
+.site-browser { margin-top: 1.1rem; padding-top: .9rem; border-top: 1px solid var(--line); }
+.site-browser canvas { width: 100%; height: auto; border: 1px solid var(--line); border-radius: .5rem; cursor: crosshair; }
+.site-browser canvas:focus-visible { outline: 2px solid var(--accent, #9c472e); outline-offset: 4px; }
+.site-browser .actions { margin-top: .85rem; }

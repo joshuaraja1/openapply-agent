@@ -1,8 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { CandidateVault } from "../cloud/candidate-vault.js";
 import type { DynamoHostedSiteSessionRegistry } from "../cloud/aws-hosted-site-session-registry.js";
 import type { DynamoSiteConnectIntents } from "../cloud/aws-site-connect-intent.js";
-import { canonicalSiteHost, encodeHostedSiteSession } from "../cloud/hosted-site-session.js";
+import { canonicalSiteHost, encodeHostedSiteSession, SITE_DRAFT_LIFETIME_MS,
+  type SiteSessionDraft } from "../cloud/hosted-site-session.js";
+import type { HostedHandoffState } from "../cloud/hosted-handoff-state.js";
+import { officialJobKey } from "../cloud/durable-journal.js";
 import { verifySiteCaptureProof, type SiteCaptureProof }
   from "../cloud/site-capture-attestation.js";
 
@@ -20,7 +24,11 @@ export async function saveHostedSiteSession(candidateId: string, handoffId: stri
     vault: Pick<CandidateVault, "putSiteSession" | "deleteSiteSession">;
     assertCandidateActive(candidateId: string): Promise<void>;
     capture(candidateId: string, handoffId: string,
-      siteHost: string, expectedTaskArn: string): Promise<TrustedSiteBrowserCapture>;
+      siteHost: string, expectedTaskArn: string): Promise<TrustedSiteBrowserCapture | {
+        siteCapture: TrustedSiteBrowserCapture; draftCheckpoint: HostedHandoffState;
+      }>;
+    /** Resolved from the trusted job/run binding by the account service. */
+    expectedDraft?: Pick<HostedHandoffState, "runId" | "job" | "formUrl" | "resumeSha256">;
     /** Must return only after this exact sign-in owner is ECS STOPPED. */
     stopOwner(candidateId: string, ownerTaskArn: string): Promise<void>;
   }, clock: () => Date = () => new Date()): Promise<{ artifactId: string; expiresAt: string }> {
@@ -36,7 +44,8 @@ export async function saveHostedSiteSession(candidateId: string, handoffId: stri
   if (prior && (prior.state !== "revoked" || !prior.purgeComplete)) {
     throw new Error("Site session is already active or being purged");
   }
-  const captured = await ports.capture(candidateId, handoffId, siteHost, intent.ownerTaskArn);
+  const result = await ports.capture(candidateId, handoffId, siteHost, intent.ownerTaskArn);
+  const captured = "siteCapture" in result ? result.siteCapture : result;
   // Capture callbacks may retain and mutate their return value while the save
   // waits on account/intent checks. Verify and encrypt the same private copy.
   const browserState = structuredClone(captured.browserState);
@@ -45,6 +54,23 @@ export async function saveHostedSiteSession(candidateId: string, handoffId: stri
     signature: captured.signature, browserState }, { candidateId, handoffId, siteHost,
     taskArn: intent.ownerTaskArn, publicKey: intent.capturePublicKey,
     nonce: intent.captureNonce }, clock());
+  let draft: SiteSessionDraft | undefined;
+  const expectedDraft = ports.expectedDraft;
+  if ("draftCheckpoint" in result) {
+    const checkpoint = structuredClone(result.draftCheckpoint);
+    if (!expectedDraft || checkpoint.candidateId !== candidateId || checkpoint.capturedAt !== capturedAt
+      || checkpoint.runId !== expectedDraft.runId || officialJobKey(checkpoint.job) !== officialJobKey(expectedDraft.job)
+      || checkpoint.formUrl !== expectedDraft.formUrl || checkpoint.resumeSha256 !== expectedDraft.resumeSha256
+      || !isDeepStrictEqual(checkpoint.browserState, browserState)
+      || !checkpoint.formManifestHash || !checkpoint.textEdits?.length) {
+      throw new Error("Captured draft does not match the approved application");
+    }
+    draft = { runId: checkpoint.runId, job: checkpoint.job, formUrl: checkpoint.formUrl,
+      resumeSha256: checkpoint.resumeSha256, formManifestHash: checkpoint.formManifestHash,
+      textEdits: checkpoint.textEdits, sourceTaskArn: intent.ownerTaskArn, sourceHandoffId: handoffId };
+  } else if (expectedDraft) {
+    throw new Error("Captured draft is unavailable");
+  }
   await ports.assertCandidateActive(candidateId);
   const stillConsented = await ports.intents.requireConsented(candidateId, handoffId,
     siteHost, Math.floor(clock().getTime() / 1000));
@@ -55,10 +81,10 @@ export async function saveHostedSiteSession(candidateId: string, handoffId: stri
   }
   const artifactId = randomUUID();
   const capturedEpoch = Date.parse(capturedAt);
-  const expiresAt = new Date(capturedEpoch + 30 * 86400 * 1000).toISOString();
+  const expiresAt = new Date(capturedEpoch + (draft ? SITE_DRAFT_LIFETIME_MS : 30 * 86400 * 1000)).toISOString();
   const plaintext = encodeHostedSiteSession({ version: 1, candidateId, artifactId,
     siteHost, capturedAt, expiresAt,
-    browserState }, { candidateId, artifactId, siteHost }, clock());
+    browserState, ...(draft ? { draft } : {}) }, { candidateId, artifactId, siteHost }, clock());
   try {
     await ports.intents.reserveSave(candidateId, handoffId, siteHost, artifactId, nowEpoch);
   } catch (error) { plaintext.fill(0); throw error; }

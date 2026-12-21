@@ -277,6 +277,29 @@ describe("durable application outbox dispatch", () => {
     expect(h.store.markLaunched).toHaveBeenCalledWith(secondCandidate, secondRun);
     expect(h.store.markLaunched).not.toHaveBeenCalledWith(candidateId, runId);
   });
+  it("launches a second job seeker while an earlier application is paused", async () => {
+    const h = harness();
+    const secondCandidate = "aa77d7c8-a697-4f49-932b-aa6ca45a4054";
+    const secondRun = "cbc6b581-287c-42f5-b56c-a4ee75eb4196";
+    const secondEnvelope = encodeCloudRunEnvelope({ version: 1,
+      candidateId: secondCandidate, runId: secondRun,
+      kind: "apply", scheduledAt: "2026-11-26T20:01:00.000Z" });
+    const rows: DurableDispatchRecord[] = [
+      { ...h.row, state: "queued" },
+      { ...h.row, pk: `CANDIDATE#${secondCandidate}`, sk: `DISPATCH#${secondRun}`,
+        candidateId: secondCandidate, runId: secondRun, body: secondEnvelope.body,
+        groupId: secondEnvelope.groupId, deduplicationId: secondEnvelope.deduplicationId,
+        createdAt: "2026-11-26T20:01:00.000Z", state: "queued" },
+    ];
+    h.store.listPendingWindow = vi.fn(async () => rows);
+    const isPaused = vi.fn(async (_candidate: string, application: string) => application === runId);
+    h.launch.mockResolvedValue("started");
+    expect(await dispatchOnePendingApplication({ ...h, isPaused })).toBe("started");
+    expect(h.launch).toHaveBeenCalledOnce();
+    expect(h.launch).toHaveBeenCalledWith(secondCandidate, secondRun);
+    expect(h.store.markLaunched).toHaveBeenCalledWith(secondCandidate, secondRun);
+    expect(h.store.markLaunched).not.toHaveBeenCalledWith(candidateId, runId);
+  });
 
   it("pages past more than 25 queued runs for one busy seeker", async () => {
     const h = harness();

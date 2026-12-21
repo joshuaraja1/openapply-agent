@@ -12,6 +12,10 @@ export interface HostedHandoffState {
   job: OfficialJobIdentity;
   formUrl: string;
   resumeSha256: string;
+  formManifestHash?: string;
+  // Explicitly approved text edits. File uploads, credentials, and hidden
+  // controls are excluded by the caller and by the restore target checks.
+  textEdits?: Array<{ htmlName: string; value: string }>;
   capturedAt: string;
   blockerCodes: string[];
   browserState: { cookies: unknown[]; origins: unknown[] };
@@ -79,10 +83,19 @@ export function verifyExactHostBrowserState(value: HostedHandoffState["browserSt
 export function encodeHostedHandoff(state: HostedHandoffState): Buffer {
   if (state.version !== 1 || !UUID.test(state.candidateId) || !UUID.test(state.runId)
     || !/^[a-f0-9]{64}$/.test(state.resumeSha256)
+    || (state.formManifestHash !== undefined && !/^[a-f0-9]{64}$/.test(state.formManifestHash))
     || !Array.isArray(state.blockerCodes) || state.blockerCodes.length > 25
     || state.blockerCodes.some(code => !/^[a-z][a-z0-9-]{0,79}$/.test(code))
     || !Number.isFinite(Date.parse(state.capturedAt))) {
     throw new Error("Handoff metadata is invalid");
+  }
+  if (state.textEdits !== undefined && (!state.formManifestHash
+    || !Array.isArray(state.textEdits) || state.textEdits.length > 20
+    || state.textEdits.some(edit => !edit || typeof edit.htmlName !== "string"
+      || !/^[a-zA-Z0-9_.\[\]-]{1,150}$/.test(edit.htmlName)
+      || typeof edit.value !== "string" || edit.value.length > 4000)
+    || new Set(state.textEdits.map(edit => edit.htmlName)).size !== state.textEdits.length)) {
+    throw new Error("Handoff text edits are invalid");
   }
   officialJobKey(state.job);
   const url = officialOrigin(state.formUrl);

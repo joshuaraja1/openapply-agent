@@ -82,8 +82,10 @@ describe.runIf(process.env.OPENAPPLY_RUN_BROWSER_E2E === "1")("hosted pre-submit
     { unknown: false, autoPost: false, autoSocket: true, applicationUrl: url },
     { unknown: false, autoPost: false, autoSocket: false, applicationUrl: `${url}/apply` },
     { unknown: false, autoPost: false, autoSocket: false, applicationUrl: `${url}/application` },
+    { unknown: false, autoPost: false, autoSocket: false, applicationUrl: url, restore: true },
+    { unknown: false, autoPost: false, autoSocket: false, applicationUrl: url, restore: true, changed: true },
   ])("fills controlled employer fixture without a write: %o", async ({ unknown, autoPost,
-    autoSocket, applicationUrl }) => {
+    autoSocket, applicationUrl, restore, changed }) => {
     const root = await mkdtemp(join(tmpdir(), "openapply-preview-"));
     const work = join(root, "work");
     const browser = join(root, "browser");
@@ -94,9 +96,16 @@ describe.runIf(process.env.OPENAPPLY_RUN_BROWSER_E2E === "1")("hosted pre-submit
       const bytes = profileBytes();
       const selectedLead = lead();
       selectedLead.canonicalUrl = applicationUrl;
+      const resumedUrl = restore ? `${applicationUrl}/apply` : applicationUrl;
+      const checkpoint = restore ? { version: 1 as const, candidateId,
+        runId: "00000000-0000-4000-8000-000000000009", job: identity,
+        formUrl: resumedUrl, resumeSha256: "a".repeat(64),
+        capturedAt: "2026-11-27T12:00:00Z", blockerCodes: ["form-needs-review"],
+        browserState: { cookies: [], origins: [] },
+        ...(changed ? { formManifestHash: "0".repeat(64) } : {}) } : undefined;
       const result = await runHostedPreSubmitPreview({ candidateId, runJob: identity,
         lead: selectedLead, profileBytes: bytes, privateWorkDirectory: work,
-        privateBrowserDirectory: browser }, {
+        privateBrowserDirectory: browser, ...(checkpoint ? { checkpoint } : {}) }, {
         now: new Date("2026-11-27T12:01:00Z"),
         async renderResume(source, job, profile, directory) {
           expect(job.id).toBe("greenhouse:acme:123456");
@@ -117,18 +126,19 @@ describe.runIf(process.env.OPENAPPLY_RUN_BROWSER_E2E === "1")("hosted pre-submit
         },
         async fetchRequest(route) {
           if (route.request().method() === "POST") submitRequests++;
-          if (route.request().url() !== applicationUrl) {
+          if (route.request().url() !== resumedUrl) {
             throw new Error("Controlled fixture received a request outside its employer URL");
           }
           return { status: 200, headers: { "content-type": "text/html" },
             body: Buffer.from(fixtureHtml(applicationUrl, unknown, autoPost, autoSocket)) };
         },
       });
-      expect(result.status).toBe(unknown || autoPost || autoSocket ? "needs-human" : "ready-for-review");
+      expect(result.status).toBe(unknown || autoPost || autoSocket || changed ? "needs-human" : "ready-for-review");
       expect(result.blockers.some(value => value.includes("Security clearance"))).toBe(unknown);
       expect(result.blockers.some(value => value.includes("attempted a write"))).toBe(autoPost);
       expect(result.blockers.some(value => value.includes("WebSocket"))).toBe(autoSocket);
-      expect(result.uploaded).toBe(!unknown);
+      expect(result.uploaded).toBe(!unknown && !changed);
+      if (changed) expect(result.blockers).toContain("The employer form changed since the saved preview");
       expect(submitRequests).toBe(0);
       expect(socketConnections).toBe(0);
       expect(bytes.every(value => value === 0)).toBe(true);

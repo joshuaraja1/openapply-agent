@@ -452,6 +452,23 @@ describe("bounded Fargate run launch", () => {
     expect(await sweepFargateSlot(config, h, 1_800_000_920)).toBe("idle");
   });
 
+  it("stops only a paused preview and waits for ECS before releasing its slot", async () => {
+    const h = harness();
+    const ports = { ...h, signingKey: Buffer.alloc(32, 7), authorize: async () => true };
+    await launchQueuedFargateRun(candidateId, runId, config, ports, 1_800_000_000);
+    const shouldPausePreview = vi.fn(async () => true);
+    const onStopped = vi.fn(async () => true);
+    const sweep = { ...h, shouldPausePreview, onStopped };
+    expect(await sweepFargateSlot(config, sweep, 1_800_000_020)).toBe("stopping");
+    expect(shouldPausePreview).toHaveBeenCalledWith(candidateId, runId);
+    expect(onStopped).not.toHaveBeenCalled();
+    expect(await h.store.readActiveSlot()).toBeDefined();
+    h.setStopped(true);
+    expect(await sweepFargateSlot(config, sweep, 1_800_000_030)).toBe("stopped");
+    expect(onStopped).toHaveBeenCalledWith(candidateId, runId, 0);
+    expect(await h.store.readActiveSlot()).toBeUndefined();
+  });
+
   it("retains the slot if stopped-task reconciliation fails transiently", async () => {
     const h = harness();
     const ports = { ...h, signingKey: Buffer.alloc(32, 7), authorize: async () => true };

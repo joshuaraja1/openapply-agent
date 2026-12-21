@@ -1,9 +1,15 @@
 import { isIP } from "node:net";
-import { verifyExactHostBrowserState } from "./hosted-handoff-state.js";
+import { encodeHostedHandoff, verifyExactHostBrowserState, type HostedHandoffState } from "./hosted-handoff-state.js";
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const MAX_BYTES = 128 * 1024;
 const MAX_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
+export const SITE_DRAFT_LIFETIME_MS = 24 * 60 * 60 * 1000;
+const ECS_TASK = /^arn:aws[a-z-]*:ecs:[a-z0-9-]+:\d{12}:task\/[A-Za-z0-9_-]+\/[A-Za-z0-9-]+$/;
+export type SiteSessionDraft = Pick<HostedHandoffState,
+  "runId" | "job" | "formUrl" | "resumeSha256" | "formManifestHash" | "textEdits"> & {
+    sourceTaskArn: string; sourceHandoffId: string;
+  };
 
 /** Portable credentials captured only after an explicit, authenticated save action.
  * This is a site login, never evidence that a job application was submitted. */
@@ -15,6 +21,17 @@ export interface HostedSiteSession {
   capturedAt: string;
   expiresAt: string;
   browserState: { cookies: unknown[]; origins: unknown[] };
+  draft?: SiteSessionDraft;
+}
+
+export function siteSessionHandoff(session: HostedSiteSession): HostedHandoffState | undefined {
+  const draft = session.draft;
+  if (!draft) return undefined;
+  return { version: 1, candidateId: session.candidateId, runId: draft.runId,
+    job: draft.job, formUrl: draft.formUrl, resumeSha256: draft.resumeSha256,
+    ...(draft.formManifestHash === undefined ? {} : { formManifestHash: draft.formManifestHash }),
+    ...(draft.textEdits === undefined ? {} : { textEdits: draft.textEdits }),
+    capturedAt: session.capturedAt, blockerCodes: ["user-draft"], browserState: session.browserState };
 }
 
 export function canonicalSiteHost(host: string): string {
@@ -38,7 +55,7 @@ export function encodeHostedSiteSession(session: HostedSiteSession,
   now = new Date()): Buffer {
   if (!session || typeof session !== "object" || Array.isArray(session)
     || Object.keys(session).some(key => !["version", "candidateId", "artifactId", "siteHost",
-      "capturedAt", "expiresAt", "browserState"].includes(key))
+      "capturedAt", "expiresAt", "browserState", "draft"].includes(key))
     || session.version !== 1 || !UUID.test(session.candidateId) || !UUID.test(session.artifactId)
     || session.candidateId !== expected.candidateId || session.artifactId !== expected.artifactId
     || canonicalSiteHost(session.siteHost) !== canonicalSiteHost(expected.siteHost)) {
@@ -52,6 +69,20 @@ export function encodeHostedSiteSession(session: HostedSiteSession,
     throw new Error("Site session lifetime is invalid");
   }
   verifyExactHostBrowserState(session.browserState, session.siteHost);
+  if (session.draft !== undefined) {
+    const draft = session.draft;
+    if (!draft || typeof draft !== "object" || Array.isArray(draft)
+      || Object.keys(draft).some(key => !["runId", "job", "formUrl", "resumeSha256",
+        "formManifestHash", "textEdits", "sourceTaskArn", "sourceHandoffId"].includes(key))
+      || !ECS_TASK.test(draft.sourceTaskArn) || !UUID.test(draft.sourceHandoffId)
+      || new URL(draft.formUrl).hostname !== session.siteHost
+      || !draft.formManifestHash || !draft.textEdits?.length || expiresAt - capturedAt > SITE_DRAFT_LIFETIME_MS) {
+      throw new Error("Site session draft is invalid");
+    }
+    const handoff = siteSessionHandoff(session);
+    if (!handoff) throw new Error("Site session draft is unavailable");
+    encodeHostedHandoff(handoff).fill(0);
+  }
   const bytes = Buffer.from(JSON.stringify(session), "utf8");
   if (bytes.byteLength > MAX_BYTES) {
     bytes.fill(0);

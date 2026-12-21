@@ -55,7 +55,8 @@ export function ownerReadTaskEnvironment(env: NodeJS.ProcessEnv): OwnerReadTaskE
   };
 }
 
-export async function verifyOwnerTaskMetadata(input: OwnerReadTaskEnvironment,
+export async function verifyOwnerTaskMetadata<T extends Pick<OwnerReadTaskEnvironment,
+  "metadataTaskUrl" | "expectedTaskDefinitionArn" | "expectedClusterArn">>(input: T,
   fetcher: typeof fetch = fetch): Promise<string> {
   const response = await fetcher(input.metadataTaskUrl, { method: "GET",
     redirect: "manual", signal: AbortSignal.timeout(3_000) });

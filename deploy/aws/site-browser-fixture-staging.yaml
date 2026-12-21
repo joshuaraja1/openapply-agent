@@ -1,0 +1,243 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private AWS registration and Fargate browser for the fictional OpenApply sign-in fixture.
+Parameters:
+  VpcId: { Type: AWS::EC2::VPC::Id }
+  PrivateSubnet: { Type: AWS::EC2::Subnet::Id }
+  ClusterArn: { Type: String }
+  BrowserImage:
+    Type: String
+    AllowedPattern: '[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/.+@sha256:[0-9a-f]{64}'
+  CodeBucket: { Type: String }
+  CodeKey: { Type: String }
+  CodeVersion: { Type: String }
+  BrokerPublicCertificateBase64:
+    Type: String
+    AllowedPattern: '[A-Za-z0-9+/=]{128,4096}'
+  RegistryName: { Type: String, Default: openapply-staging-site-sessions }
+  RunLedgerName: { Type: String, Default: openapply-staging-run-ledger }
+Resources:
+  BrowserLog:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /openapply/staging/site-browser-fixture
+      RetentionInDays: 7
+  TaskGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Fictional browser with HTTPS for task image and private bootstrap
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+  EndpointGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Private registration ingress from the fixture task group
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId: !Ref TaskGroup
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRole
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRole
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy'
+  ApiEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcEndpointType: Interface
+      VpcId: !Ref VpcId
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.execute-api'
+      PrivateDnsEnabled: false
+      SubnetIds: [!Ref PrivateSubnet]
+      SecurityGroupIds: [!Ref EndpointGroup]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: '*'
+            Action: execute-api:Invoke
+            Resource: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:*/staging/POST/site-browser-bootstrap'
+            Condition:
+              StringEquals:
+                aws:PrincipalArn: !GetAtt TaskRole.Arn
+  PrivateApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: openapply-staging-site-browser-bootstrap
+      EndpointConfiguration:
+        Types: [PRIVATE]
+        VpcEndpointIds: [!Ref ApiEndpoint]
+      Policy:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !GetAtt TaskRole.Arn }
+            Action: execute-api:Invoke
+            Resource: 'execute-api:/staging/POST/site-browser-bootstrap'
+            Condition:
+              StringEquals:
+                aws:SourceVpce: !Ref ApiEndpoint
+  TaskInvokePolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: BootstrapRegisterOnly
+      Roles: [!Ref TaskRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: execute-api:Invoke
+            Resource: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateApi}/staging/POST/site-browser-bootstrap'
+  BrowserTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: openapply-staging-site-browser-fixture
+      Cpu: '512'
+      Memory: '1024'
+      NetworkMode: awsvpc
+      RequiresCompatibilities: [FARGATE]
+      RuntimePlatform: { CpuArchitecture: X86_64, OperatingSystemFamily: LINUX }
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      ContainerDefinitions:
+        - Name: site-browser
+          Image: !Ref BrowserImage
+          Essential: true
+          StopTimeout: 10
+          Environment:
+            - { Name: OPENAPPLY_CLOUD_TASK_MODE, Value: site-browser-fixture }
+            - { Name: OPENAPPLY_SITE_BROWSER_FIXTURE_ONLY, Value: '1' }
+            - { Name: OPENAPPLY_SUBMISSION_MODE, Value: disabled }
+            - { Name: OPENAPPLY_SITE_BROWSER_CLUSTER, Value: !Ref ClusterArn }
+            - { Name: OPENAPPLY_SITE_BOOTSTRAP_VPCE, Value: !Ref ApiEndpoint }
+            - Name: OPENAPPLY_SITE_BOOTSTRAP_URL
+              Value: !Sub 'https://${PrivateApi}-${ApiEndpoint}.execute-api.${AWS::Region}.amazonaws.com/staging'
+            - { Name: OPENAPPLY_SITE_BROKER_CERT_B64, Value: !Ref BrokerPublicCertificateBase64 }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref BrowserLog
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: fixture
+  LambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRole
+            Principal: { Service: lambda.amazonaws.com }
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: ExactStagingRegistry
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RegistryName}'
+              - Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${RunLedgerName}'
+              - Effect: Allow
+                Action: ecs:DescribeTasks
+                Resource: !Sub
+                  - 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${ClusterName}/*'
+                  - ClusterName: !Select [1, !Split ['/', !Ref ClusterArn]]
+  BootstrapLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: openapply-staging-site-browser-bootstrap
+      Role: !GetAtt LambdaRole.Arn
+      Runtime: nodejs22.x
+      Handler: aws-site-browser-bootstrap-lambda.handler
+      MemorySize: 256
+      Timeout: 8
+      Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey, S3ObjectVersion: !Ref CodeVersion }
+      Environment:
+        Variables:
+          SITE_BROWSER_FIXTURE_ONLY: 'true'
+          SITE_BROWSER_CLUSTER_ARN: !Ref ClusterArn
+          SITE_BROWSER_TASK_DEFINITION: !Ref BrowserTask
+          SITE_BROWSER_SUBNET: !Ref PrivateSubnet
+          SITE_BROWSER_SECURITY_GROUP: !Ref TaskGroup
+          SITE_BROWSER_ROLE_ARN: !GetAtt TaskRole.Arn
+          SITE_BROWSER_VPCE_ID: !Ref ApiEndpoint
+          SITE_BROWSER_TABLE: !Ref RegistryName
+          RUN_LEDGER_TABLE: !Ref RunLedgerName
+  BootstrapResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ParentId: !GetAtt PrivateApi.RootResourceId
+      PathPart: site-browser-bootstrap
+  BootstrapMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref PrivateApi
+      ResourceId: !Ref BootstrapResource
+      HttpMethod: POST
+      AuthorizationType: AWS_IAM
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${BootstrapLambda.Arn}/invocations'
+  BootstrapPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref BootstrapLambda
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateApi}/staging/POST/site-browser-bootstrap'
+  BootstrapDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn: BootstrapMethod
+    Properties:
+      RestApiId: !Ref PrivateApi
+  BootstrapStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      RestApiId: !Ref PrivateApi
+      DeploymentId: !Ref BootstrapDeployment
+      StageName: staging
+      MethodSettings:
+        - ResourcePath: '/*'
+          HttpMethod: '*'
+          DataTraceEnabled: false
+          ThrottlingRateLimit: 2
+          ThrottlingBurstLimit: 4
+Outputs:
+  TaskRoleArn: { Value: !GetAtt TaskRole.Arn }
+  ExecutionRoleArn: { Value: !GetAtt ExecutionRole.Arn }
+  ClusterArn: { Value: !Ref ClusterArn }
+  PrivateSubnet: { Value: !Ref PrivateSubnet }
+  RegistryName: { Value: !Ref RegistryName }
+  TaskDefinitionArn: { Value: !Ref BrowserTask }
+  TaskSecurityGroup: { Value: !Ref TaskGroup }
+  PrivateEndpointId: { Value: !Ref ApiEndpoint }
+  PrivateApiId: { Value: !Ref PrivateApi }

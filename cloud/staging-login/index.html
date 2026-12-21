@@ -56,6 +56,17 @@
           <p>Your reviewed profile guides job matching. An application is marked submitted only after an employer receipt is verified.</p>
         </div>
         <p id="workspace-empty" class="empty-workspace" hidden>Features for this staging account are being prepared.</p>
+    <section id="voice-controls" hidden aria-labelledby="voice-title">
+      <h2 id="voice-title">Application controls</h2>
+      <p>Record a short command: pause, resume, stop, or status. Stop pauses new work.</p>
+      <p id="voice-target" aria-live="polite">Target: all applications</p>
+      <button id="voice-clear-target" type="button" hidden>Control all applications</button>
+      <button id="voice-record" type="button">Start recording</button>
+      <button id="voice-pause" type="button">Stop new work</button>
+      <button id="voice-resume" type="button">Resume</button>
+      <button id="voice-status" type="button">Check status</button>
+      <p id="voice-message" role="status"></p>
+    </section>
     <section id="candidate-setup" hidden aria-labelledby="setup-heading">
       <h2 id="setup-heading">Your profile</h2>
       <p class="note">Enter the facts the application agent may use. Your PDFs stay private; their text is not turned into claims without your review.</p>
@@ -184,6 +195,12 @@
         <button id="handoffs-create-retry" type="button" disabled>Create a new run from my reviewed profile</button>
       </div>
     </section>
+    <section id="site-browser-sandbox" hidden aria-labelledby="site-browser-sandbox-heading">
+      <h2 id="site-browser-sandbox-heading">Private browser sandbox</h2>
+      <p class="note">Type a sample answer in the fictional application. Save it and check that it appears after the cloud browser restarts.</p>
+      <p id="site-browser-sandbox-status" role="status" aria-live="polite"></p>
+      <button id="site-browser-sandbox-open" type="button">Open sandbox</button>
+    </section>
     <section id="site-connections" hidden aria-labelledby="site-connections-heading">
       <h2 id="site-connections-heading">Connected job sites</h2>
       <p class="note">Connect a supported site in your private cloud browser. OpenApply never asks for the site's password here. You can disconnect a saved session at any time.</p>
@@ -195,6 +212,16 @@
       <div class="actions">
         <button id="site-connections-connect" type="button" disabled>Connect site</button>
         <button id="site-connections-refresh" type="button" class="secondary">Refresh sites</button>
+      </div>
+      <div id="site-browser" hidden aria-labelledby="site-browser-heading" class="site-browser">
+        <h3 id="site-browser-heading">Private browser</h3>
+        <p id="site-browser-status" role="status" aria-live="polite"></p>
+        <canvas id="site-browser-screen" hidden tabindex="0"
+          aria-label="Employer browser. Click the page, then type or use Tab."></canvas>
+        <div class="actions">
+          <button id="site-browser-save" type="button" disabled>Save site session</button>
+          <button id="site-browser-close" class="secondary" type="button">Close view</button>
+        </div>
       </div>
     </section>
     <section id="candidate-deletion" hidden aria-labelledby="deletion-heading">

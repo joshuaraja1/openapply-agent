@@ -123,6 +123,7 @@ export async function startFixtureAtsServer(options: {
             <p>Resume uploaded: <strong id="resume-name">${htmlEscape(draft.resumeName)}</strong></p>
             ${challenge ? `<section id="challenge"><h2>Simulated CAPTCHA</h2>
               <p>Human action required. The agent must park this application.</p>
+              <label>Fictional draft note <textarea id="draft-note"></textarea></label>
               <button id="solve" type="button">I completed the simulated challenge</button></section>` : ""}
             ${emailChallenge ? `<section id="email-challenge"><h2>Email verification required</h2>
               <label>Verification code<input id="verification-code" inputmode="numeric" autocomplete="one-time-code"></label>

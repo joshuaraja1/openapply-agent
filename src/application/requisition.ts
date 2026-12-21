@@ -26,7 +26,7 @@ export function hasStableRequisitionPath(job: Pick<DiscoveredJob, "id" | "applic
 }
 
 /** A changed application step must still identify the original requisition. */
-export function isOriginalRequisition(page: BrowserSnapshot, job: DiscoveredJob): boolean {
+export function isOriginalRequisition(page: Pick<BrowserSnapshot, "url">, job: DiscoveredJob): boolean {
   const current = new URL(page.url);
   const original = new URL(job.applicationUrl);
   if (current.protocol !== "https:" || current.origin !== original.origin) return false;

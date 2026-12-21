@@ -73,6 +73,105 @@ describe("cloud employer-form preview task", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it("saves a blocked browser checkpoint under the live run lease before cleanup", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-preview-handoff-"));
+    try {
+      const path = join(root, "profile.json");
+      await writeFile(path, "{}");
+      const p = ports(path);
+      const persist = vi.fn(async () => {
+        expect(p.release).not.toHaveBeenCalled();
+        expect(p.cleanup).not.toHaveBeenCalled();
+      });
+      p.saveHandoff = persist;
+      const snapshot = { formUrl: lead.canonicalUrl, browserState: { cookies: [], origins: [] },
+        resumeSha256: "b".repeat(64) };
+      const result = await runCloudPreSubmitPreview(scope,
+        { work: root, browser: join(root, "browser") }, p, async (_input, _paused, save) => {
+          await save!(snapshot);
+          return { status: "needs-human", blockers: ["Unknown field"], job,
+            resumeSha256: snapshot.resumeSha256, uploaded: true };
+        });
+      expect(result.status).toBe("needs-human");
+      expect(persist).toHaveBeenCalledWith("lease-id", expect.objectContaining({
+        ...scope, ...snapshot, job, blockerCodes: ["form-needs-review"],
+      }));
+      expect(p.outcome).not.toHaveBeenCalled();
+      expect(p.release).toHaveBeenCalledOnce();
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("closes a paused in-flight preview without recording completion", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-preview-pause-"));
+    try {
+      const path = join(root, "profile.json");
+      await writeFile(path, "{}");
+      const p = ports(path);
+      let paused = false;
+      p.preview.isPaused = async () => paused;
+      const close = vi.fn();
+      const result = await runCloudPreSubmitPreview(scope,
+        { work: root, browser: join(root, "browser") }, p, async (_input, checkPaused) => {
+          try {
+            paused = true;
+            await checkPaused();
+            throw new Error("Preview continued after pause");
+          } finally { close(); }
+        });
+      expect(result).toEqual({ status: "paused" });
+      expect(close).toHaveBeenCalledOnce();
+      expect(p.outcome).not.toHaveBeenCalled();
+      expect(p.cleanup).toHaveBeenCalledOnce();
+      expect(p.release).toHaveBeenCalledWith(candidateId, "lease-id");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("passes the saved step to the replacement preview only after acquiring its lease", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openapply-preview-restore-"));
+    try {
+      const path = join(root, "profile.json");
+      await writeFile(path, "{}");
+      const p = ports(path);
+      const checkpoint = { version: 1 as const, candidateId,
+        runId: "00000000-0000-4000-8000-000000000009", job,
+        formUrl: `${lead.canonicalUrl}/apply`, resumeSha256: "f".repeat(64),
+        capturedAt: new Date().toISOString(), blockerCodes: ["form-needs-review"],
+        browserState: { cookies: [], origins: [] } };
+      const load = vi.fn(async () => checkpoint);
+      p.loadHandoff = load;
+      const result = await runCloudPreSubmitPreview(scope,
+        { work: root, browser: join(root, "browser") }, p, async input => {
+          expect(input.checkpoint).toEqual(checkpoint);
+          expect(input.runJob).toEqual(job);
+          return { status: "ready-for-review", blockers: [], job,
+            resumeSha256: "a".repeat(64), uploaded: true };
+        });
+      expect(load).toHaveBeenCalledWith("lease-id", job, lead);
+      expect(result.status).toBe("ready-for-review");
+      expect(p.release).toHaveBeenCalledOnce();
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("rechecks submit intent after reading a replacement task checkpoint", async () => {
+    const p = ports("/no/profile");
+    let loaded = false;
+    p.journal.readSubmission = async () => ({
+      status: loaded ? "needs_reconciliation" : "not_started",
+    });
+    p.loadHandoff = async () => {
+      loaded = true;
+      return { version: 1, candidateId, runId: "00000000-0000-4000-8000-000000000009",
+        job, formUrl: lead.canonicalUrl, resumeSha256: "b".repeat(64),
+        browserState: { cookies: [], origins: [] }, capturedAt: new Date().toISOString(),
+        blockerCodes: ["form-needs-review"] };
+    };
+    const preview = vi.fn();
+    await expect(runCloudPreSubmitPreview(scope, { work: "/tmp", browser: "/tmp/browser" },
+      p, preview)).rejects.toThrow("checkpoint is no longer eligible");
+    expect(preview).not.toHaveBeenCalled();
+    expect(p.release).toHaveBeenCalledOnce();
+  });
+
   it("refuses a prior submit intent before acquiring a lease or reading artifacts", async () => {
     const p = ports("/no/profile");
     const acquire = vi.fn(async () => "lease-id");

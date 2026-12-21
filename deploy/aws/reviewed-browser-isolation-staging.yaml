@@ -8,6 +8,26 @@ Parameters:
     AllowedValues: ['true', 'false']
   VpcId:
     Type: AWS::EC2::VPC::Id
+    Description: Existing staging VPC, used only when CreateDedicatedVpc is false.
+  CreateDedicatedVpc:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  DedicatedVpcCidr:
+    Type: String
+    Default: 10.251.0.0/16
+  EnableDedicatedRelayPath:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  RelaySubnetCidr:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^(?:[0-9]{1,3}\.){3}[0-9]{1,3}/(?:1[6-9]|2[0-9]|3[0-2])$'
+  RelayRouteTableId:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^rtb-[a-f0-9]+$'
   AvailabilityZone:
     Type: AWS::EC2::AvailabilityZone::Name
   PrivateSubnetCidr:
@@ -21,6 +41,8 @@ Parameters:
 
 Conditions:
   Enabled: !Equals [!Ref EnableReviewedIsolation, 'true']
+  Dedicated: !And [!Condition Enabled, !Equals [!Ref CreateDedicatedVpc, 'true']]
+  DedicatedRelay: !And [!Condition Dedicated, !Equals [!Ref EnableDedicatedRelayPath, 'true']]
 
 Rules:
   EnabledConfiguration:
@@ -28,13 +50,31 @@ Rules:
     Assertions:
       - Assert: !Not [!Equals [!Ref S3PrefixListId, '']]
         AssertDescription: S3 gateway endpoint prefix list ID is required.
+  RelayConfiguration:
+    RuleCondition: !Equals [!Ref EnableDedicatedRelayPath, 'true']
+    Assertions:
+      - Assert: !And [!Equals [!Ref EnableReviewedIsolation, 'true'], !Equals [!Ref CreateDedicatedVpc, 'true']]
+        AssertDescription: The private relay path requires the dedicated browser VPC.
+      - Assert: !And [!Not [!Equals [!Ref RelaySubnetCidr, '']], !Not [!Equals [!Ref RelayRouteTableId, '']]]
+        AssertDescription: Use the exact route table and CIDR of the staging relay subnet.
+      - Assert: !Not [!Equals [!Ref PrivateSubnetCidr, '0.0.0.0/0']]
+        AssertDescription: The relay route must use the browser subnet, never a default CIDR.
 
 Resources:
+  IsolatedVpc:
+    Type: AWS::EC2::VPC
+    Condition: Dedicated
+    Properties:
+      CidrBlock: !Ref DedicatedVpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{ Key: Name, Value: openapply-staging-browser-isolated }]
+
   IsolatedSubnet:
     Type: AWS::EC2::Subnet
     Condition: Enabled
     Properties:
-      VpcId: !Ref VpcId
+      VpcId: !If [Dedicated, !Ref IsolatedVpc, !Ref VpcId]
       AvailabilityZone: !Ref AvailabilityZone
       CidrBlock: !Ref PrivateSubnetCidr
       MapPublicIpOnLaunch: false
@@ -44,7 +84,7 @@ Resources:
     Type: AWS::EC2::RouteTable
     Condition: Enabled
     Properties:
-      VpcId: !Ref VpcId
+      VpcId: !If [Dedicated, !Ref IsolatedVpc, !Ref VpcId]
 
   IsolatedRouteAssociation:
     Type: AWS::EC2::SubnetRouteTableAssociation
@@ -58,7 +98,7 @@ Resources:
     Condition: Enabled
     Properties:
       GroupDescription: Private AWS endpoints for isolated reviewed browser tasks
-      VpcId: !Ref VpcId
+      VpcId: !If [Dedicated, !Ref IsolatedVpc, !Ref VpcId]
       SecurityGroupEgress:
         - { IpProtocol: '-1', CidrIp: 127.0.0.1/32 }
 
@@ -67,7 +107,7 @@ Resources:
     Condition: Enabled
     Properties:
       GroupDescription: Reviewed browser tasks may reach only private AWS endpoints and S3
-      VpcId: !Ref VpcId
+      VpcId: !If [Dedicated, !Ref IsolatedVpc, !Ref VpcId]
       SecurityGroupEgress:
         - IpProtocol: tcp
           FromPort: 443
@@ -88,11 +128,55 @@ Resources:
       ToPort: 443
       SourceSecurityGroupId: !GetAtt ReviewedTaskSecurityGroup.GroupId
 
+  RelayPeering:
+    Type: AWS::EC2::VPCPeeringConnection
+    Condition: DedicatedRelay
+    Properties:
+      VpcId: !Ref IsolatedVpc
+      PeerVpcId: !Ref VpcId
+      Tags: [{ Key: Name, Value: openapply-staging-private-browser-relay }]
+  RelayToBrowserRoute:
+    Type: AWS::EC2::Route
+    Condition: DedicatedRelay
+    Properties:
+      RouteTableId: !Ref RelayRouteTableId
+      DestinationCidrBlock: !Ref PrivateSubnetCidr
+      VpcPeeringConnectionId: !Ref RelayPeering
+  BrowserToRelayRoute:
+    Type: AWS::EC2::Route
+    Condition: DedicatedRelay
+    Properties:
+      RouteTableId: !Ref IsolatedRouteTable
+      DestinationCidrBlock: !Ref RelaySubnetCidr
+      VpcPeeringConnectionId: !Ref RelayPeering
+  LiveRelaySecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: DedicatedRelay
+    DependsOn: RelayPeering
+    Properties:
+      VpcId: !Ref VpcId
+      GroupDescription: Dedicated staging live relay private browser traffic
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 9443
+          ToPort: 9443
+          DestinationSecurityGroupId: !GetAtt ReviewedTaskSecurityGroup.GroupId
+  BrowserRelayIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: DedicatedRelay
+    DependsOn: RelayPeering
+    Properties:
+      GroupId: !GetAtt ReviewedTaskSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 9443
+      ToPort: 9443
+      SourceSecurityGroupId: !GetAtt LiveRelaySecurityGroup.GroupId
+
   S3GatewayEndpoint:
     Type: AWS::EC2::VPCEndpoint
     Condition: Enabled
     Properties:
-      VpcId: !Ref VpcId
+      VpcId: !If [Dedicated, !Ref IsolatedVpc, !Ref VpcId]
       VpcEndpointType: Gateway
       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
       RouteTableIds: [!Ref IsolatedRouteTable]
@@ -109,7 +193,7 @@ Resources:
     Type: AWS::EC2::VPCEndpoint
     Condition: Enabled
     Properties:
-      VpcId: !Ref VpcId
+      VpcId: !If [Dedicated, !Ref IsolatedVpc, !Ref VpcId]
       VpcEndpointType: Interface
       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ecr.api'
       PrivateDnsEnabled: true
@@ -120,7 +204,7 @@ Resources:
     Type: AWS::EC2::VPCEndpoint
     Condition: Enabled
     Properties:
-      VpcId: !Ref VpcId
+      VpcId: !If [Dedicated, !Ref IsolatedVpc, !Ref VpcId]
       VpcEndpointType: Interface
       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ecr.dkr'
       PrivateDnsEnabled: true
@@ -131,7 +215,7 @@ Resources:
     Type: AWS::EC2::VPCEndpoint
     Condition: Enabled
     Properties:
-      VpcId: !Ref VpcId
+      VpcId: !If [Dedicated, !Ref IsolatedVpc, !Ref VpcId]
       VpcEndpointType: Interface
       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.logs'
       PrivateDnsEnabled: true
@@ -142,14 +226,46 @@ Resources:
     Type: AWS::EC2::VPCEndpoint
     Condition: Enabled
     Properties:
-      VpcId: !Ref VpcId
+      VpcId: !If [Dedicated, !Ref IsolatedVpc, !Ref VpcId]
       VpcEndpointType: Interface
       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.lambda'
       PrivateDnsEnabled: true
       SubnetIds: [!Ref IsolatedSubnet]
       SecurityGroupIds: [!GetAtt EndpointSecurityGroup.GroupId]
+  BrowserBootstrapEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: DedicatedRelay
+    Properties:
+      VpcId: !Ref IsolatedVpc
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.execute-api'
+      PrivateDnsEnabled: false
+      SubnetIds: [!Ref IsolatedSubnet]
+      SecurityGroupIds: [!GetAtt EndpointSecurityGroup.GroupId]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: '*'
+            Action: execute-api:Invoke
+            Resource: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:*/staging/POST/site-browser-bootstrap'
+            Condition:
+              StringEquals:
+                aws:PrincipalAccount: !Ref AWS::AccountId
 
 Outputs:
+  IsolatedVpcId:
+    Condition: Enabled
+    Value: !If [Dedicated, !Ref IsolatedVpc, !Ref VpcId]
+  IsolatedRouteTableId:
+    Condition: Enabled
+    Value: !Ref IsolatedRouteTable
+  LiveRelaySecurityGroupId:
+    Condition: DedicatedRelay
+    Value: !GetAtt LiveRelaySecurityGroup.GroupId
+  BrowserBootstrapEndpointId:
+    Condition: DedicatedRelay
+    Value: !Ref BrowserBootstrapEndpoint
   IsolatedSubnetId:
     Condition: Enabled
     Value: !Ref IsolatedSubnet

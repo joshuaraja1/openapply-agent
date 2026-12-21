@@ -138,6 +138,22 @@ proof, a confirmed alert path, and account-deletion integration. A failed
 cleanup leaves a tombstone and causes the scheduled invocation to fail, so it
 cannot silently claim complete deletion.
 
+## Staging handoff for an authorized provider test
+
+OpenApply's staging dashboard shows the private Fargate browser in the signed-in
+tab. The job seeker uses that view to enter their sign-in details and make edits
+in the browser that owns the application. Saving transfers the approved draft
+to the replacement task. The fictional staging drill exercised Save through
+the same dashboard route. The restore library also checks that the active
+vault session and the draft belong to the same capture.
+
+A provider test needs the applicant-facing test posting and sign-in entry URL
+from an organization that authorizes the exercise. Use a disposable test
+applicant with a draft that can be edited. Record the exact origins and routes
+the provider needs for sign-in before enabling the private browser. The job
+seeker enters credentials and verification codes directly in the provider's
+page in the private browser. Keep the test at the draft restore step.
+
 ## Previously applied jobs
 
 Cookies and cache do not reliably say whether a job application was submitted.

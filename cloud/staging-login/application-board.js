@@ -15,7 +15,7 @@ const labels = {
 
 /** Online-only application history. The server derives candidate identity from
  * the verified sign-in token and returns only safe status metadata. */
-export function attachApplicationBoard(auth) {
+export function attachApplicationBoard(auth, runVoiceEnabled = false) {
   const section = document.querySelector('#application-board');
   const list = document.querySelector('#application-board-list');
   const status = document.querySelector('#application-board-status');
@@ -59,6 +59,17 @@ export function attachApplicationBoard(auth) {
           const link = document.createElement('a'); link.href = url.href;
           link.target = '_blank'; link.rel = 'noopener noreferrer';
           link.textContent = 'View exact employer posting'; article.append(link);
+        }
+        if (runVoiceEnabled && ['pending_queue', 'queued'].includes(app.state)) {
+          const target = document.createElement('button');
+          target.type = 'button';
+          target.textContent = 'Control this application by voice';
+          target.addEventListener('click', () => {
+            window.dispatchEvent(new CustomEvent('openapply:voice-target', {
+              detail: { runId: app.runId, label: `${heading.textContent} at ${company.textContent}` },
+            }));
+          });
+          article.append(target);
         }
         cards.push(article);
       }

@@ -61,6 +61,7 @@ jobs:
           test/local-demo-email.e2e.test.ts
           test/local-demo-browser-restart.e2e.test.ts
           test/fixture-browser.e2e.test.ts
+          test/hosted-pre-submit-preview.e2e.test.ts
           test/local-demo-workflow.test.ts
           test/local-demo-email-retry.test.ts
           test/verification-service.test.ts
@@ -68,5 +69,6 @@ jobs:
           test/trusted-greenhouse-submit-bridge.e2e.test.ts
         env:
           OPENAPPLY_BROWSER_E2E: "1"
+          OPENAPPLY_RUN_BROWSER_E2E: "1"
       - run: docker compose -f compose.demo.yaml build
       - run: docker compose -f compose.demo.yaml run --rm fictional-demo

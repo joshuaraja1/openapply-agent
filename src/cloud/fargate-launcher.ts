@@ -184,6 +184,11 @@ export class DynamoFargateLaunchStore {
     if (!Number.isInteger(maxConcurrentTasks) || maxConcurrentTasks < 1 || maxConcurrentTasks > 32) {
       throw new Error("Invalid Fargate capacity");
     }
+    const pauseChecks = ["DISPATCH_CONTROL", `DISPATCH_CONTROL#${row.runId}`].map(sk => ({
+      ConditionCheck: { TableName: this.table, Key: { pk: row.pk, sk },
+        ConditionExpression: "attribute_not_exists(pk) OR paused = :resumed",
+        ExpressionAttributeValues: { ":resumed": false } },
+    }));
     const existing = await this.read(row.candidateId, row.runId);
     if (existing?.state === "stopped") {
       if (existing.generation >= 2) return "existing";
@@ -215,6 +220,7 @@ export class DynamoFargateLaunchStore {
             Key: { pk: row.pk, sk: "LEASE" },
             ConditionExpression: "attribute_not_exists(pk) OR expiresAt<=:now",
             ExpressionAttributeValues: { ":now": row.reservedAt } } },
+          ...pauseChecks,
         ] }));
         return "created";
       } catch (error) {
@@ -247,6 +253,7 @@ export class DynamoFargateLaunchStore {
           Key: { pk: row.pk, sk: "LEASE" },
           ConditionExpression: "attribute_not_exists(pk) OR expiresAt<=:now",
           ExpressionAttributeValues: { ":now": row.reservedAt } } },
+        ...pauseChecks,
       ] }));
       return "created";
     } catch (error) {
@@ -436,6 +443,7 @@ export async function stopFargateRun(candidateId: string, runId: string,
  * after ECS confirms STOPPED. Missing/ambiguous ECS state stays fenced. */
 export async function sweepFargateSlot(config: FargateLaunchConfig,
   ports: { store: DynamoFargateLaunchStore; ecs: Pick<ECSClient, "send">;
+    shouldPausePreview?(candidateId: string, runId: string): Promise<boolean>;
     onStopped?(candidateId: string, runId: string, generation: number): Promise<boolean> },
   nowEpoch = Math.floor(Date.now() / 1000), slotIndex = 0): Promise<"idle" | "waiting" | "stopping" | "stopped"> {
   validated(config);
@@ -488,6 +496,12 @@ export async function sweepFargateSlot(config: FargateLaunchConfig,
     const retry = await ports.onStopped?.(row.candidateId, row.runId, row.generation);
     await ports.store.markStopped(row, retry ?? false);
     return "stopped";
+  }
+  if (row.realSubmission === false && row.generation < 2
+    && await ports.shouldPausePreview?.(row.candidateId, row.runId)) {
+    await ports.ecs.send(new StopTaskCommand({ cluster: config.clusterArn,
+      task: row.taskArn, reason: "OpenApply user paused the application preview" }));
+    return "stopping";
   }
   if (nowEpoch - row.reservedAt >= 900) {
     await ports.ecs.send(new StopTaskCommand({ cluster: config.clusterArn,

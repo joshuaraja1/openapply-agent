@@ -86,6 +86,39 @@ describe('staging login Worker', () => {
       expect(upstream).toHaveBeenCalledTimes(4);
     } finally { vi.unstubAllGlobals(); }
   });
+  it('forwards only authenticated browser relay commands and private JPEG frames', async () => {
+    const env = { ...assets(), SITE_CONNECTIONS_ENABLED: 'true', SITE_BROWSER_RELAY_ENABLED: 'true',
+      SITE_BROWSER_RELAY_API_ORIGIN: 'https://relay.example.com' };
+    const upstream = vi.fn(async (_url: URL, options: RequestInit) => options.method === 'POST'
+      ? new Response(null, { status: 204 })
+      : new Response(new Uint8Array([255, 216, 255]), { headers: { 'content-type': 'image/jpeg',
+        'set-cookie': 'internal=x', 'cache-control': 'public' } }));
+    vi.stubGlobal('fetch', upstream);
+    const path = '/api/site-browser/00000000-0000-4000-8000-000000000001';
+    const url = 'https://test.workers.dev' + path;
+    const headers = { authorization: 'Bearer a.b.c', origin: 'https://test.workers.dev',
+      'content-type': 'application/json', cookie: 'local=secret' };
+    try {
+      expect((await worker.fetch(new Request(url, { headers }),
+        { ...env, SITE_BROWSER_RELAY_ENABLED: 'false' })).status).toBe(404);
+      expect((await worker.fetch(new Request(url), env)).status).toBe(403);
+      expect((await worker.fetch(new Request(url + '?taskArn=foreign', { headers }), env)).status).toBe(400);
+      expect(await worker.fetch(new Request(url, { method: 'POST', headers, body: 'x'.repeat(8193) }), env))
+        .toHaveProperty('status', 413);
+      const frame = await worker.fetch(new Request(url, { headers }), env);
+      expect(frame.status).toBe(200);
+      expect(frame.headers.get('content-type')).toBe('image/jpeg');
+      expect(frame.headers.get('cache-control')).toBe('no-store, private');
+      expect(frame.headers.has('set-cookie')).toBe(false);
+      expect(new Uint8Array(await frame.arrayBuffer())).toEqual(new Uint8Array([255, 216, 255]));
+      expect((await worker.fetch(new Request(url, { method: 'POST', headers,
+        body: '{"kind":"key","key":"Tab"}' }), env)).status).toBe(204);
+      expect(upstream.mock.calls.map(([target]) => String(target))).toEqual([
+        'https://relay.example.com' + path, 'https://relay.example.com' + path,
+      ]);
+      expect(upstream.mock.calls[1]?.[1].headers).not.toHaveProperty('cookie');
+    } finally { vi.unstubAllGlobals(); }
+  });
   it('gates exact-question review and forwards only bounded signed-in calls', async () => {
     const env = { ...assets(), ONBOARDING_API_ORIGIN: 'https://candidate.example.com',
       QUESTION_APPROVAL_ENABLED: 'true' };

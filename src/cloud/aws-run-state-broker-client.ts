@@ -44,7 +44,7 @@ export function createBrokeredRunState(lambda: Pick<LambdaClient, "send">, funct
         | "needs_human" | "completed" | "blocked" | "needs_reconciliation">;
       markNeedsHuman(leaseToken: string, target: z.infer<typeof job>,
         blockerCodes: readonly string[]): Promise<void> };
-    preview: { loadBinding(leaseToken: string): Promise<z.infer<typeof previewBinding>>;
+    preview: { isPaused(leaseToken: string): Promise<boolean>; loadBinding(leaseToken: string): Promise<z.infer<typeof previewBinding>>;
       recordOutcome(leaseToken: string, target: z.infer<typeof job>, outcome: {
         status: "ready-for-review" | "needs-human"; blockerCount: number;
         resumeSha256: string; uploaded: boolean;
@@ -137,7 +137,12 @@ export function createBrokeredRunState(lambda: Pick<LambdaClient, "send">, funct
           job: job.parse(target), blockerCodes: [...blockerCodes] });
       },
     },
-    preview: { async loadBinding(leaseToken) {
+    preview: {
+      async isPaused(leaseToken) {
+        return z.boolean().parse(await call({ operation: "isPreviewPaused",
+          leaseToken: uuid.parse(leaseToken) }));
+      },
+      async loadBinding(leaseToken) {
       return previewBinding.parse(await call({ operation: "loadPreviewBinding",
         leaseToken: uuid.parse(leaseToken) }));
     }, async recordOutcome(leaseToken, target, outcome) {
