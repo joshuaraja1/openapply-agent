@@ -36,7 +36,7 @@ jobs:
         run: node dist/src/browser/benchmark-cli.js 30 > browser-benchmark.json
       - run: node scripts/assert-browser-benchmark.mjs browser-benchmark.json 30 "$RUNNER_OS"
         shell: bash
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: browser-benchmark-${{ matrix.os }}
           path: browser-benchmark.json

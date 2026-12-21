@@ -40,7 +40,7 @@ jobs:
         run: node scripts/benchmark-application-stage.mjs > application-benchmark.json
       - run: node scripts/assert-application-benchmark.mjs application-benchmark.json "$RUNNER_OS"
         shell: bash
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: queue-benchmark-${{ matrix.os }}
           path: |
