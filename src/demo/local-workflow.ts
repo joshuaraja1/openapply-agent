@@ -107,6 +107,12 @@ export class LocalDemoWorkflow {
       .get(userId) as { dispatch_enabled: number; revoked: number } | undefined;
   }
 
+  dispatchStatus(userId: string): "running" | "paused" | "revoked" {
+    if (!userId) throw new Error("Missing user ID");
+    const control = this.control(userId);
+    return control?.revoked ? "revoked" : control?.dispatch_enabled === 0 ? "paused" : "running";
+  }
+
   /** Pausing persists across workers and only stops new work at a safe boundary. */
   pauseUser(userId: string): void {
     if (!userId) throw new Error("Missing user ID");
@@ -155,6 +161,18 @@ export class LocalDemoWorkflow {
     const row = this.db.prepare("SELECT * FROM demo_applications WHERE id=?")
       .get(id) as unknown as DbApplicationRow | undefined;
     return row ? parseRow(row) : undefined;
+  }
+
+  /** A spoken skip may only stop work that has not begun a submit attempt. */
+  skipQueued(userId: string, id: string): DemoApplicationRecord {
+    if (!userId || !id) throw new Error("Missing skip identity");
+    const changed = this.db.prepare(`UPDATE demo_applications SET stage='CANCELLED',
+      blocker='Skipped by job seeker',lease_owner=NULL,lease_expires_at=NULL,
+      version=version+1,updated_at=? WHERE id=? AND user_id=?
+      AND stage IN ('QUEUED','WAITING_HUMAN','WAITING_EMAIL')
+      AND attempt_id IS NULL`).run(new Date().toISOString(), id, userId);
+    if (changed.changes !== 1) throw new Error("Application cannot be skipped at this stage");
+    return this.get(id)!;
   }
 
   list(): DemoApplicationRecord[] {
